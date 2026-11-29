@@ -70,3 +70,31 @@ body {
 *::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* Stage B (parity pass): cursor modes. klinecharts sets an inline
+   `cursor` style on its own widget container on every mousemove
+   (setCursor('crosshair') / 'pointer'), so only `!important` rules
+   win. Scoped to the chart container subtree (the floating
+   selection toolbar and the top-right buttons are siblings of it,
+   so their own cursors are untouched). The wrapper carries
+   data-cursor-mode from Chart (effective mode: an armed tool always
+   reports 'cross'). Dot / Eraser use SVG data-URI cursors with a
+   centred hotspot. */
+[data-cursor-mode='arrow'] [data-testid='chart-container'],
+[data-cursor-mode='arrow'] [data-testid='chart-container'] * {
+  cursor: default !important;
+}
+[data-cursor-mode='dot'] [data-testid='chart-container'],
+[data-cursor-mode='dot'] [data-testid='chart-container'] * {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Ccircle cx='8' cy='8' r='4' fill='%23d1d4dc' stroke='%230b0e11' stroke-width='1'/%3E%3C/svg%3E")
+      8 8,
+    crosshair !important;
+}
+[data-cursor-mode='eraser'] [data-testid='chart-container'],
+[data-cursor-mode='eraser'] [data-testid='chart-container'] * {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Cg transform='rotate(-45 8 8)'%3E%3Crect x='2' y='4.5' width='12' height='7' rx='1.5' fill='%23d1d4dc' stroke='%230b0e11'/%3E%3Cline x1='6.5' y1='4.5' x2='6.5' y2='11.5' stroke='%230b0e11'/%3E%3C/g%3E%3C/svg%3E")
+      8 8,
+    default !important;
+}

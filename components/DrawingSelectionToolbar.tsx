@@ -27,6 +27,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useRef,
   useState,
   type RefObject,
 } from 'react';
@@ -62,6 +63,11 @@ export interface DrawingSelectionToolbarProps {
   barIgnoreClicksUntilRef: RefObject<number>;
   onApplyEdit: (patch: SelectionEditPatch, pushHistory?: boolean) => void;
   onDelete: () => void;
+  /** Stage B: clone the selection in place (copySelected). */
+  onClone: () => void;
+  /** Stage B: visual order (bring to front / send to back). */
+  onBringToFront: () => void;
+  onSendToBack: () => void;
   onDeselect: () => void;
   onOpenDialog: (id: string, tab: DialogTab) => void;
   /** Opacity-slider history guard (one push per drag, owned by Chart). */
@@ -193,6 +199,123 @@ function BarTrashIcon() {
   );
 }
 
+/** 6-dot grip (2×3), drags the floating bar. */
+function BarGripIcon() {
+  return (
+    <svg {...BAR_ICON_PROPS} aria-hidden="true">
+      <g fill="currentColor" stroke="none">
+        <circle cx="7.5" cy="6" r="1.2" />
+        <circle cx="12.5" cy="6" r="1.2" />
+        <circle cx="7.5" cy="10" r="1.2" />
+        <circle cx="12.5" cy="10" r="1.2" />
+        <circle cx="7.5" cy="14" r="1.2" />
+        <circle cx="12.5" cy="14" r="1.2" />
+      </g>
+    </svg>
+  );
+}
+
+/** Copy / clone icon (two overlapping squares). */
+function BarCopyIcon() {
+  return (
+    <svg {...BAR_ICON_PROPS} aria-hidden="true">
+      <rect x="7" y="7" width="10" height="10" rx="1.5" />
+      <path d="M13 7V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h1" />
+    </svg>
+  );
+}
+
+/** Text icon (T). */
+function BarTextIcon() {
+  return (
+    <svg {...BAR_ICON_PROPS} aria-hidden="true">
+      <path d="M4.5 5.5h11M10 5.5v9" />
+    </svg>
+  );
+}
+
+/** Fill icon (half-filled square). */
+function BarFillIcon() {
+  return (
+    <svg {...BAR_ICON_PROPS} aria-hidden="true">
+      <rect x="4" y="4" width="12" height="12" rx="2" />
+      <path
+        d="M4 12h12v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2z"
+        fill="currentColor"
+        stroke="none"
+      />
+    </svg>
+  );
+}
+
+/** Horizontal "⋯" (more menu). */
+function BarDotsIcon() {
+  return (
+    <svg {...BAR_ICON_PROPS} aria-hidden="true">
+      <g fill="currentColor" stroke="none">
+        <circle cx="4.5" cy="10" r="1.4" />
+        <circle cx="10" cy="10" r="1.4" />
+        <circle cx="15.5" cy="10" r="1.4" />
+      </g>
+    </svg>
+  );
+}
+
+/** Line-width rows in the line-style panel (TV: width lives with the style). */
+const LINE_WIDTH_OPTIONS = [1, 2, 3, 4];
+
+/** Closed shapes with a fill switch (mirrors the settings dialog):
+ *  rectangle (rectFill), ellipse / triangle (fill), retracement
+ *  (fibBackground). The fill colour is the main line colour
+ *  (stylesForOverlay: rect colour = colour + fillOpacity), so the
+ *  panel only carries the on/off switch + the opacity slider. */
+type FillKind = 'rect' | 'shape' | 'fib' | null;
+function fillKindFor(name: string): FillKind {
+  if (name === 'rectangle') return 'rect';
+  if (name === 'ellipse' || name === 'triangle') return 'shape';
+  if (name === 'fibonacciRetracement') return 'fib';
+  return null;
+}
+
+// Stage B: floating-bar position (centre-x + top, px, relative to
+// the chart wrapper). Persisted in localStorage; default top-centre.
+const SELECTION_BAR_POS_KEY = 'ptt:selection-bar-pos';
+const SELECTION_BAR_DEFAULT_TOP = 8;
+
+function loadSelectionBarPos(): { x: number; y: number } | null {
+  try {
+    const raw = localStorage.getItem(SELECTION_BAR_POS_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as { x?: unknown; y?: unknown };
+    if (typeof p.x !== 'number' || typeof p.y !== 'number') return null;
+    return { x: p.x, y: p.y };
+  } catch {
+    return null;
+  }
+}
+
+function saveSelectionBarPos(p: { x: number; y: number }): void {
+  try {
+    localStorage.setItem(SELECTION_BAR_POS_KEY, JSON.stringify(p));
+  } catch {
+    // Private mode / quota: the bar still drags, just not persisted.
+  }
+}
+
+/** Clamp the bar (left = centre x) inside the wrapper. */
+function clampSelectionBarPos(
+  p: { x: number; y: number },
+  parentW: number,
+  parentH: number,
+  barW: number,
+  barH: number,
+): { x: number; y: number } {
+  return {
+    x: Math.min(Math.max(p.x, barW / 2), Math.max(barW / 2, parentW - barW / 2)),
+    y: Math.min(Math.max(p.y, 0), Math.max(0, parentH - barH)),
+  };
+}
+
 // Floating-bar position: one compact icon bar, docked at the
 // bottom centre of the chart on every screen width (desktop now
 // matches mobile). It covers the bottom ~50px of the chart while
@@ -208,6 +331,9 @@ const DrawingSelectionToolbar = forwardRef<
     barIgnoreClicksUntilRef,
     onApplyEdit,
     onDelete,
+    onClone,
+    onBringToFront,
+    onSendToBack,
     onDeselect,
     onOpenDialog,
     onOpacitySliderStart,
@@ -222,7 +348,7 @@ const DrawingSelectionToolbar = forwardRef<
 ) {
   /** Which floating-bar popover is open, if any. */
   const [openPanel, setOpenPanel] = useState<
-    'color' | 'lineStyle' | 'template' | null
+    'color' | 'lineStyle' | 'template' | 'fill' | 'more' | null
   >(null);
   /** Overlay style templates, grouped by overlay name (tool type). */
   const [templates, setTemplates] =
@@ -235,6 +361,125 @@ const DrawingSelectionToolbar = forwardRef<
   const [templateName, setTemplateName] = useState('');
   /** The save-as name row only shows after "儲存繪圖模板為...". */
   const [showSaveAs, setShowSaveAs] = useState(false);
+  /** Stage B: bar position (centre-x + top, px, relative to the
+   *  chart wrapper). Null until the mount-sync effect below runs
+   *  (the parent size is only known on the client); the render
+   *  falls back to the old bottom-centre dock until then. */
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  /** Latest position for event handlers (resize / drag end). Written
+   *  in effects and event handlers only, never during render. */
+  const posRef = useRef(pos);
+  /** Stage B: popovers open downward while the bar sits in the top
+   *  half of the chart (default position), upward otherwise. */
+  const [popoversBelow, setPopoversBelow] = useState(true);
+  /** Stage B: active grip drag (pointer capture on the grip). */
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+
+  /** Stage B: position the bar on first selection (saved position,
+   *  else top-centre), clamped to the wrapper. Runs once per mount
+   *  (pos stays non-null afterwards, so a later selection keeps the
+   *  dragged spot); the state is dropped when the bar unmounts on
+   *  deselect, and the next mount re-reads storage. */
+  useEffect(() => {
+    if (selected === null || pos !== null) return;
+    const parent = barRef.current?.parentElement;
+    const bar = barRef.current;
+    if (!parent || !bar) return;
+    const next = clampSelectionBarPos(
+      loadSelectionBarPos() ?? {
+        x: parent.clientWidth / 2,
+        y: SELECTION_BAR_DEFAULT_TOP,
+      },
+      parent.clientWidth,
+      parent.clientHeight,
+      bar.offsetWidth,
+      bar.offsetHeight,
+    );
+    posRef.current = next;
+    setPos(next);
+  }, [selected, pos, barRef]);
+
+  /** Stage B: keep the bar inside the wrapper on resize / rotation. */
+  useEffect(() => {
+    if (selected === null) return;
+    const onResize = () => {
+      const parent = barRef.current?.parentElement;
+      const bar = barRef.current;
+      const cur = posRef.current;
+      if (!parent || !bar || !cur) return;
+      const next = clampSelectionBarPos(
+        cur,
+        parent.clientWidth,
+        parent.clientHeight,
+        bar.offsetWidth,
+        bar.offsetHeight,
+      );
+      posRef.current = next;
+      setPos(next);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [selected, barRef]);
+
+  /** Stage B: flip the popover direction with the bar's height. */
+  useEffect(() => {
+    const parent = barRef.current?.parentElement;
+    if (selected === null || pos === null || !parent) return;
+    setPopoversBelow(pos.y < parent.clientHeight / 2);
+  }, [selected, pos, barRef]);
+
+  /** Stage B: grip drag (Pointer Events + setPointerCapture, same
+   *  pattern as DrawingBar's floating-bars drag). Position is the
+   *  bar centre-x + top, clamped to the wrapper; saved on release. */
+  const onGripPointerDown = (e: React.PointerEvent) => {
+    const cur = posRef.current;
+    if (!cur) return;
+    // Pointer capture retargets moves to the grip even when the
+    // pointer leaves it; if the pointer is already gone (synthetic
+    // events in tests), the drag still tracks by pointerId — same
+    // guard as the floating tools bar in DrawingBar.
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // Pointer already gone; the drag still tracks by pointerId.
+    }
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: cur.x,
+      origY: cur.y,
+    };
+  };
+  const onGripPointerMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    const parent = barRef.current?.parentElement;
+    const bar = barRef.current;
+    if (!parent || !bar) return;
+    const next = clampSelectionBarPos(
+      { x: d.origX + (e.clientX - d.startX), y: d.origY + (e.clientY - d.startY) },
+      parent.clientWidth,
+      parent.clientHeight,
+      bar.offsetWidth,
+      bar.offsetHeight,
+    );
+    posRef.current = next;
+    setPos(next);
+  };
+  const onGripPointerUp = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    const cur = posRef.current;
+    if (cur) saveSelectionBarPos(cur);
+  };
 
   /** Deselect closes any open popover (was setOpenPanel(null) in
    *  Chart's setSelectedState; the bar unmounts with the selection,
@@ -258,7 +503,9 @@ const DrawingSelectionToolbar = forwardRef<
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [openPanel, barRef]);
 
-  const togglePanel = (panel: 'color' | 'lineStyle' | 'template') => {
+  const togglePanel = (
+    panel: 'color' | 'lineStyle' | 'template' | 'fill' | 'more',
+  ) => {
     setOpenPanel((cur) => (cur === panel ? null : panel));
     // The save-as name row only lives inside the template menu:
     // switching panels (or closing) hides it.
@@ -366,6 +613,32 @@ const DrawingSelectionToolbar = forwardRef<
 
   if (selected === null) return null;
 
+  /** Stage B: fill switch for closed shapes (null for line tools). */
+  const fillKind = fillKindFor(selected.name);
+  const fillOn =
+    fillKind === 'rect'
+      ? selected.rectFill
+      : fillKind === 'shape'
+        ? selected.fill
+        : fillKind === 'fib'
+          ? selected.fibBackground
+          : false;
+  const toggleFill = () => {
+    if (fillKind === 'rect') onApplyEdit({ rectFill: !selected.rectFill });
+    else if (fillKind === 'shape') onApplyEdit({ fill: !selected.fill });
+    else if (fillKind === 'fib')
+      onApplyEdit({ fibBackground: !selected.fibBackground });
+  };
+  /** Stage B: popovers open downward while the bar sits in the
+   *  top half of the chart (its default spot), upward otherwise. */
+  const panelClass = popoversBelow
+    ? 'absolute left-0 top-full z-40 mt-1'
+    : 'absolute bottom-full left-0 z-40 mb-1';
+  /** Stage B: the ⋯ menu opens the settings dialog on the same tab
+   *  as the gear button. */
+  const settingsTab: DialogTab =
+    selected.name === TEXT_ANNOTATION_NAME ? 'text' : 'style';
+
   return (
     <div
       ref={barRef}
@@ -380,9 +653,32 @@ const DrawingSelectionToolbar = forwardRef<
           e.preventDefault();
         }
       }}
-      className="absolute z-20 flex max-w-full flex-nowrap items-center gap-1 rounded-md border border-tv-border bg-[#1e222d]/75 px-2 py-1.5 text-xs text-[#d1d4dc] shadow-lg backdrop-blur-xl"
-      style={{ left: '50%', bottom: 8, transform: 'translateX(-50%)' }}
+      className="absolute z-20 flex max-w-full flex-nowrap items-center gap-1 rounded-md border border-tv-border bg-[#1e222d]/75 px-2 py-1.5 text-xs text-[#d1d4dc] shadow-lg backdrop-blur-xl max-md:flex-wrap"
+      // Stage B: draggable (grip) — left is the bar centre-x, top
+      // is the bar top, both px relative to the chart wrapper.
+      // Before the mount-sync effect runs, fall back to the old
+      // bottom-centre dock.
+      style={
+        pos !== null
+          ? { left: pos.x, top: pos.y, transform: 'translateX(-50%)' }
+          : { left: '50%', bottom: 8, transform: 'translateX(-50%)' }
+      }
     >
+      {/* Stage B: drag grip (pointer capture, same pattern as
+          DrawingBar's floating bars). */}
+      <div
+        data-testid="floating-bar-grip"
+        role="button"
+        aria-label="拖動選取列"
+        title="拖動選取列"
+        onPointerDown={onGripPointerDown}
+        onPointerMove={onGripPointerMove}
+        onPointerUp={onGripPointerUp}
+        onPointerCancel={onGripPointerUp}
+        className="flex h-9 w-5 shrink-0 cursor-grab touch-none items-center justify-center text-[#787b86] active:cursor-grabbing"
+      >
+        <BarGripIcon />
+      </div>
       {/* A standalone text annotation has no line to style: hide
           the colour / line-style controls for it. */}
       {selected.name !== TEXT_ANNOTATION_NAME && (
@@ -441,8 +737,65 @@ const DrawingSelectionToolbar = forwardRef<
               }}
             />
           </button>
+          {/* Stage B: fill switch for closed shapes only (line tools
+              have nothing to fill). The fill colour is the main line
+              colour (see fillKindFor); this button only toggles the
+              fill + opens the opacity slider. */}
+          {fillKind !== null && (
+            <button
+              title={
+                fillKind === 'fib'
+                  ? `背景填色${fillOn ? '（已開啟）' : '（已關閉）'}`
+                  : `填色${fillOn ? '（已開啟）' : '（已關閉）'}`
+              }
+              aria-label={fillKind === 'fib' ? '背景填色' : '填色'}
+              aria-pressed={fillOn}
+              data-testid="floating-bar-fill"
+              onClick={() => togglePanel('fill')}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-sm hover:bg-tv-elevated ${
+                openPanel === 'fill' ? 'bg-white/10' : ''
+              } ${fillOn ? 'text-[#2962ff]' : ''}`}
+            >
+              <BarFillIcon />
+            </button>
+          )}
         </>
       )}
+      {/* Stage B: text button (opens the dialog on the text tab) and
+          clone button (copySelected, in place). Both show for every
+          tool type, including text annotations. */}
+      <button
+        title="文字"
+        aria-label="文字"
+        data-testid="floating-bar-text"
+        onClick={() => onOpenDialog(selected.id, 'text')}
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm hover:bg-tv-elevated"
+      >
+        <BarTextIcon />
+      </button>
+      <button
+        title="複製"
+        aria-label="複製"
+        data-testid="floating-bar-clone"
+        onClick={onClone}
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm hover:bg-tv-elevated"
+      >
+        <BarCopyIcon />
+      </button>
+      {/* Stage B: "⋯" menu — visual order, clone, lock, hide,
+          settings, delete. */}
+      <button
+        title="更多"
+        aria-label="更多"
+        aria-expanded={openPanel === 'more'}
+        data-testid="floating-bar-more"
+        onClick={() => togglePanel('more')}
+        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-sm hover:bg-tv-elevated ${
+          openPanel === 'more' ? 'bg-white/10' : ''
+        }`}
+      >
+        <BarDotsIcon />
+      </button>
       {/* Icon-only lock / hide / settings / delete. */}
       <button
         title={selected.lock ? '已鎖定（點按解鎖）' : '鎖定（點按鎖定）'}
@@ -489,7 +842,7 @@ const DrawingSelectionToolbar = forwardRef<
         ✕
       </button>
       {openPanel === 'color' && (
-        <div className="absolute bottom-full left-0 z-40 mb-1">
+        <div className={panelClass}>
           <ColorPicker
             color={selected.color}
             opacity={selected.opacity}
@@ -508,7 +861,9 @@ const DrawingSelectionToolbar = forwardRef<
         </div>
       )}
       {openPanel === 'lineStyle' && (
-        <div className="absolute bottom-full left-0 z-40 mb-1 w-44 rounded-md border border-tv-border bg-[#1e222d]/80 p-1 shadow-xl backdrop-blur-xl">
+        <div
+          className={`${panelClass} w-44 rounded-md border border-tv-border bg-[#1e222d]/80 p-1 shadow-xl backdrop-blur-xl`}
+        >
           {LINE_STYLE_OPTIONS.map((opt) => (
             <button
               key={opt.id}
@@ -536,10 +891,46 @@ const DrawingSelectionToolbar = forwardRef<
               )}
             </button>
           ))}
+          {/* Stage B: line width 1–4px (TV puts width with the style).
+              Writes `size` via applyEdit; the sample shows the width
+              in the current line colour. */}
+          <div className="border-t border-tv-border pt-1">
+            <div className="px-2 pb-1 pt-1 text-xs text-tv-muted">
+              線寬
+            </div>
+            {LINE_WIDTH_OPTIONS.map((w) => (
+              <button
+                key={w}
+                data-testid={`floating-bar-width-${w}`}
+                onClick={() => {
+                  onApplyEdit({ size: w });
+                  setOpenPanel(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-tv-elevated max-md:py-2.5"
+              >
+                <span
+                  className="block w-8 rounded-full"
+                  style={{
+                    height: w,
+                    backgroundColor: hexToRgba(
+                      selected.color,
+                      selected.opacity,
+                    ),
+                  }}
+                />
+                <span>{w}px</span>
+                {selected.size === w && (
+                  <span className="ml-auto text-[#2962ff]">✓</span>
+                )}
+              </button>
+            ))}
+          </div>
         </div>
       )}
       {openPanel === 'template' && (
-        <div className="absolute bottom-full left-0 z-40 mb-1 w-60 rounded-md border border-tv-border bg-[#1e222d]/80 p-1 shadow-xl backdrop-blur-xl">
+        <div
+          className={`${panelClass} w-60 rounded-md border border-tv-border bg-[#1e222d]/80 p-1 shadow-xl backdrop-blur-xl`}
+        >
           {/* TV-style menu: save-as + apply default first. */}
           <button
             onClick={() => setShowSaveAs((v) => !v)}
@@ -651,6 +1042,132 @@ const DrawingSelectionToolbar = forwardRef<
               尚未儲存範本
             </div>
           )}
+        </div>
+      )}
+      {/* Stage B: fill panel for closed shapes (rectangle / ellipse /
+          triangle / retracement). The fill colour is the main line
+          colour; the panel carries the on/off switch + the opacity
+          slider (same one-push-per-drag guard as the colour panel's
+          opacity slider). */}
+      {openPanel === 'fill' && fillKind !== null && (
+        <div
+          className={`${panelClass} w-56 rounded-md border border-tv-border bg-[#1e222d]/80 p-2 shadow-xl backdrop-blur-xl`}
+        >
+          <label className="flex cursor-pointer items-center gap-2 rounded-sm px-1 py-1.5 text-sm hover:bg-tv-elevated">
+            <input
+              type="checkbox"
+              checked={fillOn}
+              onChange={toggleFill}
+              className="accent-[#2962ff]"
+            />
+            {fillKind === 'fib' ? '背景填色' : '填色'}
+          </label>
+          {fillOn && (
+            <div className="px-1 pb-1 pt-1">
+              <div className="mb-1 text-xs text-tv-muted">
+                填色不透明度 {Math.round(selected.fillOpacity * 100)}%
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={selected.fillOpacity}
+                aria-label="填色不透明度"
+                data-testid="floating-bar-fill-opacity"
+                onPointerDown={onOpacitySliderStart}
+                onPointerUp={onOpacitySliderEnd}
+                onChange={(e) =>
+                  onApplyEdit(
+                    { fillOpacity: Number(e.target.value) },
+                    false,
+                  )
+                }
+                className="w-full accent-[#2962ff]"
+              />
+            </div>
+          )}
+          <div className="px-1 pb-1 pt-1 text-xs text-tv-muted">
+            填色使用線條顏色
+          </div>
+        </div>
+      )}
+      {/* Stage B: "⋯" menu — visual order, clone, lock, hide,
+          settings, delete. Each action closes the menu. */}
+      {openPanel === 'more' && (
+        <div
+          className={`${panelClass} w-48 rounded-md border border-tv-border bg-[#1e222d]/80 p-1 shadow-xl backdrop-blur-xl`}
+        >
+          <button
+            data-testid="floating-bar-more-front"
+            onClick={() => {
+              onBringToFront();
+              setOpenPanel(null);
+            }}
+            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated max-md:py-2.5"
+          >
+            移到最前
+          </button>
+          <button
+            data-testid="floating-bar-more-back"
+            onClick={() => {
+              onSendToBack();
+              setOpenPanel(null);
+            }}
+            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated max-md:py-2.5"
+          >
+            移到最後
+          </button>
+          <button
+            data-testid="floating-bar-more-clone"
+            onClick={() => {
+              onClone();
+              setOpenPanel(null);
+            }}
+            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated max-md:py-2.5"
+          >
+            複製
+          </button>
+          <button
+            data-testid="floating-bar-more-lock"
+            onClick={() => {
+              onApplyEdit({ lock: !selected.lock });
+              setOpenPanel(null);
+            }}
+            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated max-md:py-2.5"
+          >
+            {selected.lock ? '解鎖' : '鎖定'}
+          </button>
+          <button
+            data-testid="floating-bar-more-hide"
+            onClick={() => {
+              onApplyEdit({ visible: !selected.visible });
+              setOpenPanel(null);
+            }}
+            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated max-md:py-2.5"
+          >
+            {selected.visible ? '隱藏' : '顯示'}
+          </button>
+          <button
+            data-testid="floating-bar-more-settings"
+            onClick={() => {
+              onOpenDialog(selected.id, settingsTab);
+              setOpenPanel(null);
+            }}
+            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated max-md:py-2.5"
+          >
+            設定
+          </button>
+          <button
+            data-testid="floating-bar-more-delete"
+            onClick={() => {
+              onDelete();
+              setOpenPanel(null);
+            }}
+            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm text-[#ef5350] hover:bg-tv-elevated max-md:py-2.5"
+          >
+            刪除
+          </button>
         </div>
       )}
     </div>

@@ -96,6 +96,17 @@ export interface InteractionModeController {
    * React state — and is shared with Chart as a plain box.
    */
   measureJustDrawnRef: { current: boolean };
+  /**
+   * Stage B (parity pass): true only between an interactive draw
+   * ending and the click event that follows it (set in onDrawEnd,
+   * consumed by handleContainerClick, cleared by the next
+   * pointerdown on the container). Without it, the click that
+   * completes a draw in Eraser mode would delete the line it just
+   * created: the tool is already disarmed by then, so the eraser
+   * branch sees a plain click on the new line's endpoint. Same
+   * shape and lifetime as measureJustDrawnRef.
+   */
+  drawJustEndedRef: { current: boolean };
   /** Current mode (same value as modeRef.current). */
   getMode: () => InteractionMode;
   /**
@@ -134,6 +145,7 @@ export function createInteractionModeController(
    *  the overlay state restores it on close instead of assuming Idle. */
   const previousModeRef: { current: InteractionMode } = { current: 'Idle' };
   const measureJustDrawnRef: { current: boolean } = { current: false };
+  const drawJustEndedRef: { current: boolean } = { current: false };
 
   /**
    * Dev-only mode mirror for CDP verification (window.__pttMode /
@@ -278,6 +290,7 @@ export function createInteractionModeController(
   return {
     modeRef,
     measureJustDrawnRef,
+    drawJustEndedRef,
     getMode: () => modeRef.current,
     transitionMode,
     enterOverlayMode,

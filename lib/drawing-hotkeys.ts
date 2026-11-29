@@ -3,7 +3,7 @@
  *
  * Owns the drawing hotkeys that did not exist yet: Ctrl/Cmd+Y redo,
  * Ctrl/Cmd+C copy, Ctrl/Cmd+V paste (offset copy), Alt+tool hotkeys
- * (TV defaults) and Alt+C return to cursor. Escape / Delete /
+ * (TV defaults) and Alt+C cross cursor (Stage B). Escape / Delete /
  * Backspace / Ctrl/Cmd+Z / Ctrl/Cmd+Shift+Z stay in Chart.tsx's
  * existing keydown handler — this module handles only the disjoint
  * set, so the two listeners never double-fire.
@@ -27,9 +27,10 @@
  */
 import type { DrawingTool } from '@/lib/chart-config';
 import type { InteractionMode } from '@/lib/chart-interaction-mode';
+import type { CursorMode } from '@/lib/cursor-mode';
 import type { SavedOverlay } from '@/lib/store';
 
-/** Alt+tool hotkeys (TV defaults). Alt+C returns to the cursor. */
+/** Alt+tool hotkeys (TV defaults). Alt+C selects the cross cursor. */
 export const TOOL_HOTKEYS: Array<{
   key: string;
   shift?: boolean;
@@ -65,6 +66,8 @@ export interface DrawingHotkeysDeps {
   selectTool: (tool: DrawingTool) => void;
   /** Return to the cursor (page onToolDone). */
   disarm: () => void;
+  /** Stage B: switch the cursor mode (Alt+C selects Cross). */
+  setCursorMode: (mode: CursorMode) => void;
 }
 
 export interface DrawingHotkeys {
@@ -130,9 +133,10 @@ export function createDrawingHotkeys(deps: DrawingHotkeysDeps): DrawingHotkeys {
     if (e.altKey && !mod) {
       const k = e.key.toLowerCase();
       if (k === 'c' && !e.shiftKey) {
-        // Alt+C: cross cursor in TV; cursor modes land in Stage B,
-        // so for now this returns to the cursor (disarm).
+        // Alt+C: cross cursor (TV). Selecting a cursor exits any
+        // armed drawing tool, like the cursor button in DrawingBar.
         e.preventDefault();
+        deps.setCursorMode('cross');
         deps.disarm();
         return;
       }

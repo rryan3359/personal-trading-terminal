@@ -70,6 +70,7 @@ import {
 // watchlist); the chart mounts on hydration.
 const Chart = dynamic(() => import('@/components/Chart'), { ssr: false });
 import { STORAGE_KEYS, getChartAppearance, getKeepDrawing, loadJSON, loadLayouts, loadString, newOverlayId, saveChartAppearance, saveJSON, saveKeepDrawing, saveLayouts, saveString, type SavedLayout } from '@/lib/store';
+import { loadCursorMode, saveCursorMode, type CursorMode } from '@/lib/cursor-mode';
 import { fetchSymbolList, isKnownSymbol, type SymbolInfo } from '@/lib/symbols';
 import type { Interval } from '@/lib/types';
 import { isInterval } from '@/lib/types';
@@ -87,6 +88,10 @@ export default function Home() {
   const [stockWatchlist, setStockWatchlist] = useState<string[]>([]);
   const [activeTool, setActiveTool] = useState<DrawingTool | null>(null);
   const [drawContinuous, setDrawContinuous] = useState(false);
+  /** Stage B (parity pass): cursor mode (Cross / Dot / Arrow /
+   *  Eraser), persisted in localStorage (`ptt:cursor-mode`).
+   *  'cross' is the default (the historical behaviour). */
+  const [cursorMode, setCursorMode] = useState<CursorMode>('cross');
   /** TV Stay-in-drawing-mode (Keep drawing, Phase A P1): when on,
    *  finishing any drawing re-arms the tool instead of disarming.
    *  Persisted in localStorage (`ptt:keep-drawing`). */
@@ -153,6 +158,7 @@ export default function Home() {
     );
     setAppearance(getChartAppearance());
     setKeepDrawing(getKeepDrawing());
+    setCursorMode(loadCursorMode());
     setLayouts(loadLayouts());
     setHydrated(true);
     // Validate the restored list against the real Binance universe once
@@ -209,6 +215,10 @@ export default function Home() {
     if (!hydrated) return;
     saveKeepDrawing(keepDrawing);
   }, [keepDrawing, hydrated]);
+  useEffect(() => {
+    if (!hydrated) return;
+    saveCursorMode(cursorMode);
+  }, [cursorMode, hydrated]);
 
   // A symbol / interval change reloads the chart, so any range fit
   // from before no longer applies. Reset in the change handlers
@@ -368,6 +378,8 @@ export default function Home() {
         <DrawingBar
           activeTool={activeTool}
           onToolChange={handleToolChange}
+          cursorMode={cursorMode}
+          onCursorModeChange={setCursorMode}
           keepDrawing={keepDrawing}
           onToggleKeepDrawing={toggleKeepDrawing}
           onClear={() => chartRef.current?.clearDrawings()}
@@ -385,6 +397,8 @@ export default function Home() {
               activeTool={activeTool}
               onToolDone={() => setActiveTool(null)}
               onSelectTool={(tool) => handleToolChange(tool, false)}
+              cursorMode={cursorMode}
+              onCursorModeChange={setCursorMode}
               indicators={indicators}
               chartType={chartType}
               appearance={appearance}

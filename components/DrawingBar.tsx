@@ -51,6 +51,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DRAWING_TOOLS, type DrawingTool } from '@/lib/chart-config';
 import { TOOL_HOTKEY_LABELS } from '@/lib/drawing-hotkeys';
+import { CURSOR_MODES, type CursorMode } from '@/lib/cursor-mode';
+import CursorFlyout, { CursorModeIcon } from '@/components/CursorFlyout';
 import { getMagnetMode, saveMagnetMode, type MagnetMode } from '@/lib/store';
 
 /**
@@ -166,6 +168,11 @@ export interface DrawingBarProps {
   activeTool: DrawingTool | null;
   /** Second arg: keep the tool armed after each drawing (double-click / Shift-click). */
   onToolChange: (tool: DrawingTool | null, continuous: boolean) => void;
+  /** Stage B (parity pass): cursor mode (Cross / Dot / Arrow /
+   *  Eraser), owned by the page and persisted `ptt:cursor-mode`. */
+  cursorMode: CursorMode;
+  /** Stage B: switch the cursor mode (flyout pick, Alt+C). */
+  onCursorModeChange: (mode: CursorMode) => void;
   /** Remove all drawings on the current symbol. */
   onClear: () => void;
   /** Mobile full-tools sheet, controlled mode: when given, the sheet
@@ -579,20 +586,6 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
         </svg>
       );
   }
-}
-
-function CursorIcon() {
-  return (
-    <svg
-      width={20}
-      height={20}
-      viewBox="0 0 20 20"
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      <path d="M5.5 3.5 L15.5 12 L11.3 12.8 L13.4 18 L11 19 L8.9 13.8 L5.5 17.2 Z" />
-    </svg>
-  );
 }
 
 function MagnetIcon() {
@@ -1410,6 +1403,8 @@ function ActiveBar() {
 export default function DrawingBar({
   activeTool,
   onToolChange,
+  cursorMode,
+  onCursorModeChange,
   onClear,
   sheetOpen: sheetOpenProp,
   onSheetOpenChange,
@@ -1433,6 +1428,23 @@ export default function DrawingBar({
     if (sheetOpenProp === undefined) setInternalSheetOpen(open);
     onSheetOpenChange?.(open);
   };
+  /** Stage B (parity pass): cursor-group flyout open. One state
+   *  for both floating bars (only one is visible at a time). */
+  const [cursorFlyoutOpen, setCursorFlyoutOpen] = useState(false);
+  /** Cursor button: exits drawing mode (the historical contract)
+   *  and toggles the flyout. */
+  const toggleCursorFlyout = () => {
+    if (activeTool !== null) onToolChange(null, false);
+    setCursorFlyoutOpen((v) => !v);
+  };
+  /** Flyout pick: apply the mode, exit drawing mode, close. */
+  const pickCursorMode = (mode: CursorMode) => {
+    onCursorModeChange(mode);
+    if (activeTool !== null) onToolChange(null, false);
+    setCursorFlyoutOpen(false);
+  };
+  const cursorLabel =
+    CURSOR_MODES.find((m) => m.id === cursorMode)?.label ?? '游標';
   /** Mobile floating tools bar position (viewport px). Null until
    *  mounted: the default (right edge, ~35% down) needs the
    *  viewport size, and the page is prerendered — a window read
@@ -1743,15 +1755,17 @@ export default function DrawingBar({
           <GripIcon />
         </div>
         <button
-          title="游標／選取（退出繪製模式）"
-          aria-label="游標／選取"
-          onClick={() => onToolChange(null, false)}
+          title={`游標：${cursorLabel}（點按選擇游標；Alt+C 切換十字游標）`}
+          aria-label={`游標：${cursorLabel}`}
+          aria-expanded={cursorFlyoutOpen}
+          data-testid="desktop-cursor-button"
+          onClick={toggleCursorFlyout}
           className={`${FLOAT_BUTTON_BASE} ${
             activeTool === null ? 'bg-tv-active text-tv-accent' : ''
           }`}
         >
           {activeTool === null && <ActiveBar />}
-          <CursorIcon />
+          <CursorModeIcon mode={cursorMode} />
         </button>
         <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
         {compactTools.map((id) => {
@@ -1833,6 +1847,15 @@ export default function DrawingBar({
       >
         <UndoIcon />
       </button>
+      {/* Stage B: cursor-group flyout, anchored to the right of the bar. */}
+      {cursorFlyoutOpen && (
+        <CursorFlyout
+          idPrefix="desktop"
+          current={cursorMode}
+          onSelect={pickCursorMode}
+          onClose={() => setCursorFlyoutOpen(false)}
+        />
+      )}
     </div>
     )}
     {deskPanelOpen && deskFloatPos && (
@@ -1896,15 +1919,17 @@ export default function DrawingBar({
           <GripIcon />
         </div>
         <button
-          title="游標／選取（退出繪製模式）"
-          aria-label="游標／選取"
-          onClick={() => onToolChange(null, false)}
+          title={`游標：${cursorLabel}（點按選擇游標；Alt+C 切換十字游標）`}
+          aria-label={`游標：${cursorLabel}`}
+          aria-expanded={cursorFlyoutOpen}
+          data-testid="mobile-cursor-button"
+          onClick={toggleCursorFlyout}
           className={`${FLOAT_BUTTON_BASE} ${
             activeTool === null ? 'bg-tv-active text-tv-accent' : ''
           }`}
         >
           {activeTool === null && <ActiveBar />}
-          <CursorIcon />
+          <CursorModeIcon mode={cursorMode} />
         </button>
         <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
         {compactTools.map((id) => {
@@ -1965,6 +1990,15 @@ export default function DrawingBar({
       >
         <UndoIcon />
       </button>
+      {/* Stage B: cursor-group flyout, anchored to the right of the bar. */}
+      {cursorFlyoutOpen && (
+        <CursorFlyout
+          idPrefix="mobile"
+          current={cursorMode}
+          onSelect={pickCursorMode}
+          onClose={() => setCursorFlyoutOpen(false)}
+        />
+      )}
     </div>
     )}
     </>

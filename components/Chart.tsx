@@ -119,6 +119,7 @@ import {
   createDrawingHotkeys,
   type DrawingHotkeys,
 } from '@/lib/drawing-hotkeys';
+import type { CursorMode } from '@/lib/cursor-mode';
 import {
   applyShiftConstrain,
   isConstrainableTool,
@@ -165,6 +166,14 @@ export interface ChartProps {
    * Alt+Shift+R) through the same set path the toolbar uses.
    */
   onSelectTool?: (tool: DrawingTool) => void;
+  /**
+   * Stage B (parity pass): cursor mode (Cross / Dot / Arrow /
+   * Eraser), owned by the page and persisted `ptt:cursor-mode`.
+   * The effective pointer is Cross while a tool is armed.
+   */
+  cursorMode: CursorMode;
+  /** Stage B: switch the cursor mode (flyout pick, Alt+C). */
+  onCursorModeChange: (mode: CursorMode) => void;
   /** Indicator names currently enabled, e.g. ["MA", "VOL"]. */
   indicators: string[];
   /** Candle render style: 蠟燭圖 / 美國線 / 面積圖. */
@@ -239,6 +248,8 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     activeTool,
     onToolDone,
     onSelectTool,
+    cursorMode,
+    onCursorModeChange,
     indicators,
     chartType,
     appearance,
@@ -268,6 +279,8 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const indicatorsRef = useRef(indicators);
   const onToolDoneRef = useRef(onToolDone);
   const onSelectToolRef = useRef(onSelectTool);
+  const cursorModeRef = useRef(cursorMode);
+  const onCursorModeChangeRef = useRef(onCursorModeChange);
   const onConnectionStatusRef = useRef(onConnectionStatus);
   const onLastTickRef = useRef(onLastTick);
   const activeToolRef = useRef(activeTool);
@@ -281,6 +294,8 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   indicatorsRef.current = indicators;
   onToolDoneRef.current = onToolDone;
   onSelectToolRef.current = onSelectTool;
+  cursorModeRef.current = cursorMode;
+  onCursorModeChangeRef.current = onCursorModeChange;
   onConnectionStatusRef.current = onConnectionStatus;
   onLastTickRef.current = onLastTick;
   activeToolRef.current = activeTool;
@@ -395,6 +410,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const interactionMode = interactionModeRef.current;
   const modeRef = interactionMode.modeRef;
   const measureJustDrawnRef = interactionMode.measureJustDrawnRef;
+  const drawJustEndedRef = interactionMode.drawJustEndedRef;
   const transitionMode = interactionMode.transitionMode;
   const enterOverlayMode = interactionMode.enterOverlayMode;
   const exitOverlayMode = interactionMode.exitOverlayMode;
@@ -635,6 +651,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       lastRestoredKeyRef,
       barIgnoreClicksUntilRef,
       measureJustDrawnRef,
+      drawJustEndedRef,
       getObjectListOpen: () => objectListOpenRef.current,
       setObjectListOpen,
       onSelectionChange: setSelected,
@@ -680,6 +697,8 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       redo: () => redo(),
       selectTool: (tool) => onSelectToolRef.current?.(tool),
       disarm: () => onToolDoneRef.current(),
+      setCursorMode: (mode) =>
+        onCursorModeChangeRef.current?.(mode),
     });
   }
 
@@ -1024,6 +1043,27 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     chart.setStyles(buildAppearanceStyles(appearance));
   }, [appearance]);
 
+  // Stage B (parity pass): effective cursor mode. An armed tool
+  // always shows the crosshair (as before); otherwise the stored
+  // cursor mode applies. The wrapper's data-cursor-mode drives the
+  // `!important` pointer rules in globals.css (the library sets an
+  // inline cursor on its own container on every mousemove, so a
+  // plain style.cursor on our container never wins).
+  const effectiveCursorMode: CursorMode =
+    activeTool !== null ? 'cross' : cursorMode;
+
+  // Stage B: crosshair lines follow the effective cursor. Declared
+  // after the appearance effect and depending on `appearance`, so an
+  // appearance change (whose effect always writes show: true) is
+  // re-corrected by this effect running after it.
+  useEffect(() => {
+    const chart = engineRef.current?.getChart() ?? null;
+    if (!chart) return;
+    chart.setStyles({
+      crosshair: { show: effectiveCursorMode === 'cross' },
+    });
+  }, [effectiveCursorMode, appearance]);
+
   // ---- indicators -------------------------------------------------------
 
   /** Bumps after the indicators effect (re)creates indicators, so the
@@ -1054,6 +1094,49 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     if (measureJustDrawnRef.current) {
       measureJustDrawnRef.current = false;
       mouseClickStartRef.current = null;
+      return;
+    }
+    // Stage B: the click that completed a draw must not delete the
+    // line it just created (in Eraser mode the completing click
+    // lands on the new line's endpoint with the tool already
+    // disarmed, so the eraser branch below would remove it at
+    // once) — nor select / dismiss anything else. Consumed here;
+    // a genuinely later press clears it in onContainerPointerDown.
+    if (drawJustEndedRef.current) {
+      drawJustEndedRef.current = false;
+      mouseClickStartRef.current = null;
+      return;
+    }
+    // Stage B (parity pass): Eraser. A short press on a drawing
+    // deletes it (deleteListOverlay: one history step, deselects
+    // when it was the selection); a press on empty space does
+    // nothing — no select, no deselect, no measure dismiss. The
+    // press already ran through the library's press-start (mode
+    // Moving) and move-end (mode Selected) before this click, so
+    // the delete lands with the mode back at Selected and the
+    // deselect inside deleteListOverlay returns it to Idle. A
+    // press-drag in eraser mode still moves the drawing (the
+    // library moves it physically, as in normal mode) — only the
+    // click deletes, as in TradingView.
+    if (cursorModeRef.current === 'eraser') {
+      const press = mouseClickStartRef.current;
+      mouseClickStartRef.current = null;
+      // Clicks on the container's own buttons (appearance gear,
+      // object-list toggle) bubble here too and must never delete
+      // a line passing underneath them (same guard as the P3
+      // fallback below).
+      const target = e.target as HTMLElement | null;
+      if (
+        press &&
+        !activeToolRef.current &&
+        !drawingController.getDrawingId() &&
+        !(target && target.closest('button')) &&
+        Math.hypot(e.clientX - press.x, e.clientY - press.y) < 10 &&
+        Date.now() - press.time < 500
+      ) {
+        const near = nearestOverlayAt(e.clientX, e.clientY, 10);
+        if (near) drawingController.deleteListOverlay(near.id);
+      }
       return;
     }
     // P3: mouse click-to-select fallback. The library's click
@@ -1213,6 +1296,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     // predates the draw end, so only a genuinely later press clears
     // it — the following click may then dismiss the measure.
     measureJustDrawnRef.current = false;
+    // Stage B: same for the draw-just-ended mark (the completing
+    // click must not delete the line it just created in Eraser mode).
+    drawJustEndedRef.current = false;
     if (e.pointerType === 'touch') {
       touchTapStartRef.current = {
         pointerId: e.pointerId,
@@ -1328,7 +1414,11 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   // (Phase 1 step 2b).
 
   return (
-    <div ref={wrapperRef} className="relative h-full w-full">
+    <div
+      ref={wrapperRef}
+      data-cursor-mode={effectiveCursorMode}
+      className="relative h-full w-full"
+    >
       <div
         ref={containerRef}
         onClick={handleContainerClick}
@@ -1450,6 +1540,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         barIgnoreClicksUntilRef={barIgnoreClicksUntilRef}
         onApplyEdit={drawingController.applyEdit}
         onDelete={drawingController.deleteSelected}
+        onClone={drawingController.copySelected}
+        onBringToFront={drawingController.bringToFront}
+        onSendToBack={drawingController.sendToBack}
         onDeselect={drawingController.deselect}
         onOpenDialog={drawingController.openDialogFor}
         onOpacitySliderStart={() => {

@@ -343,6 +343,7 @@ export interface DrawingControllerDeps {
   lastRestoredKeyRef: { current: string | null };
   barIgnoreClicksUntilRef: { current: number };
   measureJustDrawnRef: { current: boolean };
+  drawJustEndedRef: { current: boolean };
   getObjectListOpen: () => boolean;
   setObjectListOpen: (open: boolean) => void;
   onSelectionChange: (selected: SelectedOverlayState | null) => void;
@@ -1447,6 +1448,12 @@ export function createDrawingController(
       },
       onDrawEnd: (e) => {
         if (deps.restoringRef.current) return;
+        // Stage B: mark the completing click so handleContainerClick
+        // does not treat it as an eraser click on the line it just
+        // created (or, for a failed draw, on a nearby line). Only
+        // interactive draws reach onDrawEnd (programmatic creates
+        // never fire it), and the next pointerdown clears the mark.
+        deps.drawJustEndedRef.current = true;
         // P5: the draw leaves the store's hover record pointing at
         // the draft (same id as the finished overlay), which would
         // swallow the first real onMouseEnter onto it — clear the
