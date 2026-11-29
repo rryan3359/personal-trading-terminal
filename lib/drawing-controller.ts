@@ -445,6 +445,32 @@ export function createDrawingController(
     current: new Map(),
   };
   /**
+   * P5 (TV Parity Audit Phase C) hover highlight state. The library
+   * fires the public onMouseEnter/onMouseLeave overlay callbacks
+   * when the hovered overlay changes (klinecharts 10.1.1
+   * index.d.ts); fixedZLevel only suppresses the zLevel raise, not
+   * the callbacks. The highlight bumps the hovered overlay's line
+   * width by 1px and restores the exact saved width on leave — the
+   * user's colour is never touched. Keyed by overlay id; at most
+   * one overlay is hovered at a time. Cleared in onRemoved so a
+   * delete-while-hovered leaves no stale entry.
+   */
+  const hoveredOverlayLineSizeRef: { current: Map<string, number> } = {
+    current: new Map(),
+  };
+  /**
+   * P9 (TV Parity Audit Phase C) position preview state. The
+   * draw-end normaliser used to snap all three control dots to the
+   * stop's timestamp at once (audit R9). Normalising during the
+   * preview instead needs the raw entry timestamp — the box's left
+   * edge (ext.posBoxLeft) — before the first normalisation moves
+   * p0 onto the stop's timestamp. Captured on first sight in
+   * onDrawing, consumed in onDrawEnd, dropped in onRemoved.
+   */
+  const positionDrawEntryTsRef: { current: Map<string, number> } = {
+    current: new Map(),
+  };
+  /**
    * Id of a just-drawn standalone text annotation whose dialog is
    * open. If the user closes it without typing any text, the empty
    * annotation is removed (it would otherwise be invisible and
@@ -578,6 +604,106 @@ export function createDrawingController(
   const clearWeakMagnetGate = (id: string): void => {
     weakMagnetSuppressedRef.current.delete(id);
     weakMagnetCandlesRef.current.clear();
+  };
+
+  /**
+   * P5 hover highlight: bump the hovered overlay's line width by
+   * 1px (size 1 -> 2 for the default style). Only the width is
+   * touched — never the colour — and the exact saved width is
+   * restored on leave, so a hover can never leak a style change
+   * into the persisted drawing. The enter/leave pair is
+   * edge-triggered by the library (one call per hover-target
+   * change), never per frame, so there is no per-frame override
+   * cost. A no-op when the overlay has no numeric line size
+   * (text-only drawings) or is already highlighted.
+   */
+  const applyHoverHighlight = (chart: Chart, overlay: Overlay): void => {
+    if (hoveredOverlayLineSizeRef.current.has(overlay.id)) return;
+    const size = overlay.styles?.line?.size;
+    if (typeof size !== 'number') return;
+    hoveredOverlayLineSizeRef.current.set(overlay.id, size);
+    chart.overrideOverlay({
+      id: overlay.id,
+      styles: { line: { size: size + 1 } },
+    });
+  };
+
+  /** P5: restore the line width saved by applyHoverHighlight. A
+   * no-op when nothing was saved (never highlighted, or already
+   * restored) — in particular when the overlay was deleted while
+   * hovered, the live lookup simply finds nothing to restore. */
+  const clearHoverHighlight = (chart: Chart, overlay: Overlay): void => {
+    const saved = hoveredOverlayLineSizeRef.current.get(overlay.id);
+    if (saved === undefined) return;
+    hoveredOverlayLineSizeRef.current.delete(overlay.id);
+    const live = chart.getOverlays({ id: overlay.id })[0];
+    if (!live) return;
+    chart.overrideOverlay({
+      id: overlay.id,
+      styles: { line: { size: saved } },
+    });
+  };
+
+  /**
+   * P9 position preview normalisation, called from onDrawing (after
+   * the P2 gate). The draw-end normaliser used to snap all three
+   * control dots to the stop's timestamp at once, so a freshly
+   * drawn position visibly jumped at completion (audit R9).
+   * Normalising during the preview instead — entry onto the stop's
+   * timestamp, stop mirrored to the correct side, target appended
+   * at posRR — makes the preview already show the finished shape,
+   * so completion changes nothing.
+   * The live points are mutated in place. NEVER overrideOverlay
+   * points here: OverlayImp.override sets currentStep FINISHED,
+   * which would end the draw on the first preview frame. The
+   * library only writes points[currentStep - 1] (the preview point)
+   * on the next mousemove, so the normalised entry/target survive
+   * it; the next onDrawing re-normalises after each new preview
+   * point (one frame of lag, same pattern as the P2 gate).
+   * The raw entry timestamp is captured on first sight (before any
+   * normalisation moves p0) and kept in positionDrawEntryTsRef:
+   * onDrawEnd needs it for ext.posBoxLeft (the box's left edge).
+   * The box left edge is also written into extendData here: the
+   * position figure callback only snaps p0 onto the right edge
+   * once posBoxLeft is defined (chart-theme.ts), so setting it now
+   * is what keeps the box its width while the dots sit on the
+   * right edge.
+   */
+  const applyPositionPreviewNormalize = (overlay: Overlay): void => {
+    if (!isPositionTool(overlay.name)) return;
+    const pts = overlay.points;
+    if (pts.length < 2) return;
+    if (
+      pts[0].timestamp === undefined ||
+      pts[0].value === undefined ||
+      pts[1].timestamp === undefined ||
+      pts[1].value === undefined
+    ) {
+      return;
+    }
+    let entryTs = positionDrawEntryTsRef.current.get(overlay.id);
+    if (entryTs === undefined) {
+      entryTs = pts[0].timestamp;
+      positionDrawEntryTsRef.current.set(overlay.id, entryTs);
+    }
+    const ext = (overlay.extendData ?? {}) as Record<string, unknown>;
+    if (typeof ext.posBoxLeft !== 'number') ext.posBoxLeft = entryTs;
+    const posRR =
+      typeof ext.posRR === 'number' && ext.posRR > 0 ? ext.posRR : 2;
+    const next = normalizePositionPoints(
+      overlay.name as DrawingTool,
+      pts as Array<{ timestamp: number; value: number }>,
+      posRR,
+    );
+    next.forEach((p, i) => {
+      const live = pts[i];
+      if (live) {
+        live.timestamp = p.timestamp;
+        live.value = p.value;
+      } else {
+        pts.push({ timestamp: p.timestamp, value: p.value });
+      }
+    });
   };
 
   // ---- drawing persistence -------------------------------------------
@@ -745,6 +871,21 @@ export function createDrawingController(
    * (10.1.1), so this is guarded: if a future klinecharts removes it,
    * the reset silently no-ops and selection still recovers after one
    * empty-space click.
+   * P5: the same reset also clears the store's "hovered overlay"
+   * record. During a draw, the progress overlay's figure mouseMove
+   * sets the hover to the draft (point figure); when the draw ends
+   * the draft becomes the finished overlay with the same id, so the
+   * store still records it as hovered — and setHoverOverlayInfo only
+   * fires onMouseEnter when the overlay id CHANGES, so the first
+   * real hover onto the freshly drawn line never fires enter and the
+   * highlight stays dead until the mouse leaves and re-enters (a
+   * headless probe confirmed the stale record and the missing enter).
+   * The leave processor restores any highlight that is actually
+   * active when the reset runs (a hovered line deselected by an
+   * empty-space click), so the reset can never leak a widened line;
+   * the enter processor is a no-op because the reset hovers nothing.
+   * Called at draw end as well as deselect/restore: the stale hover
+   * is created by the draw itself.
    */
   const resetChartClickOverlay = () => {
     const chart = deps.getChart();
@@ -764,6 +905,17 @@ export function createDrawingController(
               onSelected: () => boolean,
               onDeselected: () => boolean,
             ) => void;
+            setHoverOverlayInfo?: (
+              info: {
+                paneId: string;
+                overlay: null;
+                figureType: string;
+                figureIndex: number;
+                figure: null;
+              },
+              onEnter: () => boolean,
+              onLeave: (overlay: Overlay, figure: unknown) => boolean,
+            ) => void;
           };
         }
       ).getChartStore?.();
@@ -777,6 +929,20 @@ export function createDrawingController(
         },
         () => false,
         () => false,
+      );
+      store?.setHoverOverlayInfo?.(
+        {
+          paneId: 'candle_pane',
+          overlay: null,
+          figureType: 'none',
+          figureIndex: -1,
+          figure: null,
+        },
+        () => false,
+        (overlay) => {
+          clearHoverHighlight(chart, overlay);
+          return false;
+        },
       );
     } catch {
       // Internal API unavailable — see comment above.
@@ -1110,9 +1276,17 @@ export function createDrawingController(
       onDrawing: (e) => {
         if (deps.restoringRef.current) return;
         applyWeakMagnetGate(e.chart, e.overlay, e.x, e.y);
+        // P9: normalise a position draw during the preview so the
+        // finished shape is already showing when the draw ends.
+        applyPositionPreviewNormalize(e.overlay);
       },
       onDrawEnd: (e) => {
         if (deps.restoringRef.current) return;
+        // P5: the draw leaves the store's hover record pointing at
+        // the draft (same id as the finished overlay), which would
+        // swallow the first real onMouseEnter onto it — clear the
+        // stale click + hover records now (see resetChartClickOverlay).
+        resetChartClickOverlay();
         // P2: restore the mode the gate may have flipped to 'normal'
         // during this draw, so the finished overlay drags with the
         // effective magnet mode (drag-time magnet is Phase B's P4).
@@ -1150,13 +1324,20 @@ export function createDrawingController(
             // control dots on the right edge), so store it before
             // it is lost. Set even for a zero-risk draw (no target
             // appended below): the stop may be dragged away later.
+            // P9: the preview normaliser already moved p0 onto the
+            // stop's timestamp, so prefer the raw entry timestamp
+            // captured in onDrawing; fall back to p0 (no preview
+            // ran, e.g. two fast clicks) when nothing was captured.
             const ext = (e.overlay.extendData ?? {}) as Record<
               string,
               unknown
             >;
             if (typeof pts[0].timestamp === 'number') {
-              ext.posBoxLeft = pts[0].timestamp;
+              ext.posBoxLeft =
+                positionDrawEntryTsRef.current.get(e.overlay.id) ??
+                pts[0].timestamp;
             }
+            positionDrawEntryTsRef.current.delete(e.overlay.id);
             const posRR =
               typeof ext.posRR === 'number' && ext.posRR > 0
                 ? ext.posRR
@@ -1249,6 +1430,13 @@ export function createDrawingController(
         ) {
           clearWeakMagnetGate(e.overlay.id);
         }
+        // P9: a discarded in-progress position draw drops its
+        // captured entry timestamp with it.
+        positionDrawEntryTsRef.current.delete(e.overlay.id);
+        // P5: a delete-while-hovered leaves no live overlay to
+        // restore — drop the saved line width so it never applies
+        // to a later overlay that reuses the id.
+        hoveredOverlayLineSizeRef.current.delete(e.overlay.id);
         // P4: a drag interrupted by removal (e.g. Delete mid-drag)
         // must not leave a stale saved mode behind.
         dragMagnetSavedRef.current.delete(e.overlay.id);
@@ -1258,6 +1446,39 @@ export function createDrawingController(
       onPressedMoveStart: (e) => {
         if (deps.restoringRef.current) return;
         if (saved.name === MEASURE_NAME) return;
+        // Mode first (P10, audit S10): a press on an overlay starts
+        // a drag. The library fires onSelected only on the click
+        // AFTER the drag (its setClickOverlayInfo runs in the click
+        // handler), so press-start is the mode-level select (Idle ->
+        // Selected via transitionMode's implicit-select allowance),
+        // then Selected -> Moving, or Resizing when the press
+        // grabbed a control point: default point figures carry key
+        // 'overlay_figure_point_*' (klinecharts 10.1.1 bundle,
+        // OverlayView point-figure creation; custom overlays never
+        // emit 'circle' figures of their own).
+        // The transitions run BEFORE the snapshot / magnet switch /
+        // drag mark below, and a refused Moving/Resizing transition
+        // returns early: the mode machine refuses the drag when
+        // another mode owns the interaction (a draw in progress, a
+        // dialog/menu), and nothing here may proceed as if the drag
+        // were mode-tracked. The library still moves the overlay
+        // physically; move end handles the untracked case (no
+        // snapshot -> no history push, no saved mode -> no restore,
+        // and its Selected transition is refused too, so the mode
+        // stays with whoever owns it). The Idle -> Selected step
+        // itself cannot be refused (no guard rejects it); the
+        // refusal that matters is the second one.
+        const isControlPoint =
+          typeof e.figure?.key === 'string' &&
+          e.figure.key.startsWith('overlay_figure_point_');
+        if (deps.mode.modeRef.current === 'Idle') {
+          deps.mode.transitionMode('Selected', 'press:implicit-select');
+        }
+        const modeOk = deps.mode.transitionMode(
+          isControlPoint ? 'Resizing' : 'Moving',
+          isControlPoint ? 'press:resize-start' : 'press:move-start',
+        );
+        if (!modeOk) return;
         // P4: drag with magnet off — save the overlay's live mode
         // and switch to 'normal' for the drag (see ref comment).
         // The library reads the mode per move event, so the switch
@@ -1282,26 +1503,6 @@ export function createDrawingController(
         // would silently consume one undo step.
         deps.history.setMoveStartSnapshot(
           readMergedList(deps.getSymbol(), deps.getInterval()),
-        );
-        // Mode: a press on an overlay starts a drag. The library
-        // fires onSelected only on the click AFTER the drag (its
-        // setClickOverlayInfo runs in the click handler), so
-        // press-start is the mode-level select (Idle -> Selected via
-        // transitionMode's implicit-select allowance), then Selected
-        // -> Moving, or Resizing when the press grabbed a control
-        // point: default point figures carry key
-        // 'overlay_figure_point_*' (klinecharts 10.1.1 bundle,
-        // OverlayView point-figure creation; custom overlays never
-        // emit 'circle' figures of their own).
-        const isControlPoint =
-          typeof e.figure?.key === 'string' &&
-          e.figure.key.startsWith('overlay_figure_point_');
-        if (deps.mode.modeRef.current === 'Idle') {
-          deps.mode.transitionMode('Selected', 'press:implicit-select');
-        }
-        deps.mode.transitionMode(
-          isControlPoint ? 'Resizing' : 'Moving',
-          isControlPoint ? 'press:resize-start' : 'press:move-start',
         );
       },
       onPressedMoveEnd: (e) => {
@@ -1430,6 +1631,25 @@ export function createDrawingController(
       onDeselected: (e) => {
         if (deps.restoringRef.current) return;
         if (selectedRef.current?.id === e.overlay.id) setSelected(null);
+      },
+      // P5 hover highlight (public OverlayEventCollection
+      // callbacks — the audit's "no hover callback" was this site
+      // not defining them, not the library lacking them; the
+      // library fires them on every hover-target change even with
+      // fixedZLevel: true, which only suppresses the zLevel raise).
+      // The in-progress draw's own point figure also routes
+      // through the hover path, so a still-drawing overlay is
+      // skipped: its line must never be widened mid-draw.
+      onMouseEnter: (e) => {
+        if (deps.restoringRef.current) return;
+        if (e.overlay.name === MEASURE_NAME) return;
+        if (e.overlay.currentStep !== -1) return;
+        applyHoverHighlight(e.chart, e.overlay);
+      },
+      onMouseLeave: (e) => {
+        if (deps.restoringRef.current) return;
+        if (e.overlay.name === MEASURE_NAME) return;
+        clearHoverHighlight(e.chart, e.overlay);
       },
     };
   };

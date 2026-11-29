@@ -186,6 +186,13 @@ export const DARK_STYLES: DeepPartial<Styles> = {
       borderColor: '#ffffff',
       activeColor: '#2962ff',
       activeBorderColor: '#ffffff',
+      // P8 (TV Parity Audit Phase C): control-point hit area.
+      // Library defaults are radius 5 / activeRadius 5 (audit R8);
+      // the point figure's hit circle is radius + borderSize
+      // (borderSize 1), i.e. 6px idle / 6px active before this
+      // change. 6 / 7 gives a 7px idle / 8px active grab radius.
+      radius: 6,
+      activeRadius: 7,
     },
     line: { color: '#2962ff' },
     rect: {
