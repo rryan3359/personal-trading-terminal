@@ -116,6 +116,15 @@ import {
   type SelectedOverlayState,
 } from '@/lib/drawing-controller';
 import {
+  createDrawingHotkeys,
+  type DrawingHotkeys,
+} from '@/lib/drawing-hotkeys';
+import {
+  applyShiftConstrain,
+  isConstrainableTool,
+} from '@/lib/drawing-shift-constrain';
+import { attachShiftMeasureGesture } from '@/lib/drawing-shift-measure';
+import {
   getLastOverlayStyle,
   getLastPositionInputs,
   getMagnetMode,
@@ -151,6 +160,11 @@ export interface ChartProps {
   activeTool: DrawingTool | null;
   /** Called when an interactive drawing finishes (so the toolbar can disarm). */
   onToolDone: () => void;
+  /**
+   * Stage A (parity pass): arm a tool from a hotkey (Alt+T/H/J/F,
+   * Alt+Shift+R) through the same set path the toolbar uses.
+   */
+  onSelectTool?: (tool: DrawingTool) => void;
   /** Indicator names currently enabled, e.g. ["MA", "VOL"]. */
   indicators: string[];
   /** Candle render style: 蠟燭圖 / 美國線 / 面積圖. */
@@ -224,6 +238,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     interval,
     activeTool,
     onToolDone,
+    onSelectTool,
     indicators,
     chartType,
     appearance,
@@ -252,6 +267,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const chartTypeRef = useRef(chartType);
   const indicatorsRef = useRef(indicators);
   const onToolDoneRef = useRef(onToolDone);
+  const onSelectToolRef = useRef(onSelectTool);
   const onConnectionStatusRef = useRef(onConnectionStatus);
   const onLastTickRef = useRef(onLastTick);
   const activeToolRef = useRef(activeTool);
@@ -264,6 +280,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   chartTypeRef.current = chartType;
   indicatorsRef.current = indicators;
   onToolDoneRef.current = onToolDone;
+  onSelectToolRef.current = onSelectTool;
   onConnectionStatusRef.current = onConnectionStatus;
   onLastTickRef.current = onLastTick;
   activeToolRef.current = activeTool;
@@ -588,6 +605,15 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   // onDialogOpen / onDialogClose, and the object list is mirrored
   // through onObjectListChange. The context-menu controller below
   // binds its actions to this controller.
+  /**
+   * Stage A (parity pass): drawing hotkeys (Ctrl+Y/C/V, Alt+tool
+   * hotkeys, Shift tracking). Declared before the controller: the
+   * controller deps read it through this ref at call time. The
+   * instance is created after the controller (its deps close over
+   * the controller); attach/detach lives in its own effect next to
+   * the keyboard handler.
+   */
+  const hotkeysRef = useRef<DrawingHotkeys | null>(null);
   const drawingControllerRef = useRef<DrawingController | null>(null);
   if (drawingControllerRef.current === null) {
     drawingControllerRef.current = createDrawingController({
@@ -627,9 +653,35 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         setObjectListChecked(checked);
       },
       onSaveWarning: setSaveWarning,
+      // Stage A (parity pass): live Shift state for the drag-end
+      // constrain + Ctrl+drag clone, and the live-draw preview hook
+      // (Shift constrain) after the P2 gate + P9 normalise.
+      isShiftHeld: () => hotkeysRef.current?.isShiftHeld() ?? false,
+      onDrawingPreview: (chart, overlay) => {
+        if (!hotkeysRef.current?.isShiftHeld()) return;
+        if (!isConstrainableTool(overlay.name)) return;
+        applyShiftConstrain(chart, overlay);
+      },
     });
   }
   const drawingController = drawingControllerRef.current;
+
+  // Stage A (parity pass): drawing hotkeys instance. Created once;
+  // the controller above closes over hotkeysRef, this closes over
+  // the controller — both read at call time, never at construction.
+  if (hotkeysRef.current === null) {
+    hotkeysRef.current = createDrawingHotkeys({
+      getMode: () => modeRef.current,
+      isDialogOpen: () => dialogOpenRef.current,
+      hasSelection: () => drawingController.getSelected() !== null,
+      getSelectedSaved: () => drawingController.getSelectedSaved(),
+      pasteSaved: (saved, offset) =>
+        drawingController.pasteSaved(saved, offset),
+      redo: () => redo(),
+      selectTool: (tool) => onSelectToolRef.current?.(tool),
+      disarm: () => onToolDoneRef.current(),
+    });
+  }
 
   // ---- context menu (Phase 3 Step 4, Phase 0 §6.2 / §7.1) -----------
   //
@@ -945,6 +997,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Stage A (parity pass): drawing hotkeys (Ctrl+Y/C/V, Alt+tool
+  // hotkeys, Shift tracking). Separate listener from the keyboard
+  // handler above: the two handle disjoint key sets, so they never
+  // double-fire. Attached once; the instance is stable (ref).
+  useEffect(() => {
+    const hotkeys = hotkeysRef.current;
+    if (!hotkeys) return;
+    return hotkeys.attach();
+  }, []);
+
   // ---- chart type -------------------------------------------------------
 
   useEffect(() => {
@@ -1106,6 +1168,26 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     }
     return best;
   };
+
+  // Stage A (parity pass): Shift+click-drag from cursor mode starts
+  // the measure tool (TV). The gesture arms the measure synchronously
+  // on the press (capture phase, before the library's own press
+  // handling), so the in-progress press starts the measure draw
+  // instead of a chart pan; the engine's vertical pan cancels on the
+  // first move (mode is Drawing by then).
+  useEffect(() => {
+    return attachShiftMeasureGesture({
+      getChart: () => engineRef.current?.getChart() ?? null,
+      getContainer: () => containerRef.current,
+      getMode: () => modeRef.current,
+      getActiveTool: () => activeToolRef.current,
+      getDrawingId: () => drawingController.getDrawingId(),
+      isDialogOpen: () => dialogOpenRef.current,
+      isNearOverlay: (x, y) => nearestOverlayAt(x, y, 6) !== null,
+      armMeasure: () => drawingController.armOverlay('measure'),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /**
    * Touch tap-to-select fallback (mobile only — mouse/pen never take

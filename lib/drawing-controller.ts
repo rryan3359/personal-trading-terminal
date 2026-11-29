@@ -102,6 +102,10 @@ import {
 } from '@/lib/drawing-model';
 import type { DrawingPersistence } from '@/lib/drawing-persistence';
 import {
+  applyShiftConstrainOnMoveEnd,
+  isConstrainableTool,
+} from '@/lib/drawing-shift-constrain';
+import {
   DEFAULT_OVERLAY_STYLE,
   DEFAULT_OVERLAY_TEXT,
   loadDrawingsStore,
@@ -350,6 +354,18 @@ export interface DrawingControllerDeps {
   onDialogClose: () => void;
   onObjectListChange: (items: ObjectListItem[], checked: string[]) => void;
   onSaveWarning: (warning: string | null) => void;
+  /**
+   * Stage A (parity pass): live-draw preview hook, called from
+   * onDrawing after the P2 gate + P9 normalise, with the live
+   * preview overlay. The hook mutates preview points in place (same
+   * pattern as the P9 normaliser); it never overrideOverlays.
+   */
+  onDrawingPreview?: (chart: Chart, overlay: Overlay) => void;
+  /**
+   * Stage A (parity pass): live Shift-held state (hotkeys module).
+   * Used for the drag-end constrain and Ctrl+drag clone.
+   */
+  isShiftHeld?: () => boolean;
 }
 
 export interface DrawingController {
@@ -369,6 +385,16 @@ export interface DrawingController {
   ) => void;
   deleteSelected: () => void;
   copySelected: () => void;
+  /** Stage A (parity pass): the selected drawing as a SavedOverlay (for Ctrl+C). */
+  getSelectedSaved: () => SavedOverlay | null;
+  /**
+   * Stage A (parity pass): paste a SavedOverlay copy shifted by
+   * offsetPx (Ctrl+V). New id, lock cleared, one history step.
+   */
+  pasteSaved: (
+    saved: SavedOverlay,
+    offsetPx: { x: number; y: number },
+  ) => void;
   bringToFront: () => void;
   sendToBack: () => void;
   syncTextAnnotation: (mainId: string) => void;
@@ -474,6 +500,19 @@ export function createDrawingController(
   const dragPressRawRef: {
     current: Map<string, { x: number; y: number }>;
   } = { current: new Map() };
+  /**
+   * Stage A (parity pass): Ctrl/Cmd+drag clone state. At press start
+   * the clone is created at the press position WITHOUT a history
+   * push; the drag moves the original, and onPressedMoveEnd hands
+   * the final points to the clone and restores the original to its
+   * pre-drag points — one history step for the whole gesture (the
+   * push is forced: the points comparison would otherwise see the
+   * original unchanged and skip it). Cleared at move end and on
+   * removal.
+   */
+  const cloneDragRef: {
+    current: { cloneId: string; originalId: string } | null;
+  } = { current: null };
   /**
    * P5 (TV Parity Audit Phase C) hover highlight state. The library
    * fires the public onMouseEnter/onMouseLeave overlay callbacks
@@ -1402,6 +1441,9 @@ export function createDrawingController(
         // P9: normalise a position draw during the preview so the
         // finished shape is already showing when the draw ends.
         applyPositionPreviewNormalize(e.overlay);
+        // Stage A: live-draw preview hook (Shift constrain). Mutates
+        // preview points in place; never overrideOverlays.
+        deps.onDrawingPreview?.(e.chart, e.overlay);
       },
       onDrawEnd: (e) => {
         if (deps.restoringRef.current) return;
@@ -1570,6 +1612,8 @@ export function createDrawingController(
         dragMagnetSavedRef.current.delete(e.overlay.id);
         // Item 4: same for the raw press point of an interrupted drag.
         dragPressRawRef.current.delete(e.overlay.id);
+        // Stage A: same for a Ctrl+drag clone of an interrupted drag.
+        cloneDragRef.current = null;
         if (deps.restoringRef.current || deps.suppressSaveRef.current) return;
         persistDrawings(deps.getSymbol(), deps.getInterval());
       },
@@ -1650,6 +1694,42 @@ export function createDrawingController(
         deps.history.setMoveStartSnapshot(
           readMergedList(deps.getSymbol(), deps.getInterval()),
         );
+        // Stage A: Ctrl/Cmd+drag clones the pressed overlay (TV).
+        // Whole drags only (not control-point drags, not measure,
+        // not ':text' companions): the clone is created at the press
+        // position WITHOUT a history push — the drag moves the
+        // original, and onPressedMoveEnd hands the final points to
+        // the clone and restores the original (one history step,
+        // forced there). The snapshot above is the pre-clone state,
+        // so undo removes the clone and restores the original.
+        if (
+          deps.isModifierHeld() &&
+          !isControlPoint &&
+          saved.name !== MEASURE_NAME &&
+          !e.overlay.id.endsWith(':text')
+        ) {
+          const live = e.chart.getOverlays({ id: e.overlay.id })[0];
+          const liveSaved = live ? toSavedOverlay(live, lineParsers) : null;
+          if (liveSaved) {
+            const maxZ = e.chart
+              .getOverlays()
+              .reduce((m, ov) => Math.max(m, ov.zLevel ?? 0), 0);
+            const clone: SavedOverlay = {
+              ...liveSaved,
+              id: newOverlayId(),
+              lock: false,
+              zLevel: maxZ + 1,
+            };
+            const cloneId = e.chart.createOverlay(overlayCreate(clone));
+            if (typeof cloneId === 'string') {
+              syncTextAnnotation(cloneId);
+              cloneDragRef.current = {
+                cloneId,
+                originalId: e.overlay.id,
+              };
+            }
+          }
+        }
       },
       onPressedMoveEnd: (e) => {
         // Clear the drag mark first: the early returns below must
@@ -1734,13 +1814,87 @@ export function createDrawingController(
             { x: e.x, y: e.y },
           );
         }
+        // Stage A: Shift constrain on drag end. `afterLive` is the
+        // live points (after compensation, after the position
+        // backfill above); constrain them against the pre-drag
+        // snapshot and write the result back, so the history
+        // comparison below sees the constrained points and one undo
+        // step covers the constrained move. The points are copied
+        // first: toSavedOverlay returns the live array by reference.
+        if (
+          deps.isShiftHeld?.() &&
+          snapshot &&
+          isConstrainableTool(saved.name)
+        ) {
+          const beforePts = snapshot.find(
+            (o) => o.id === e.overlay.id,
+          )?.points;
+          const afterLive = toSavedOverlay(e.overlay, lineParsers);
+          if (beforePts !== undefined && afterLive !== null) {
+            const afterPoints = afterLive.points.map((p) => ({ ...p }));
+            if (
+              applyShiftConstrainOnMoveEnd(
+                e.chart,
+                saved.name,
+                beforePts,
+                afterPoints,
+              )
+            ) {
+              e.chart.overrideOverlay({
+                id: e.overlay.id,
+                points: afterPoints,
+              });
+            }
+          }
+        }
+        // Stage A: Ctrl+drag clone hand-off (see onPressedMoveStart).
+        // The drag moved the original; the clone takes the final
+        // points (+ extendData) and the original is restored to its
+        // pre-drag points, so the original stays and the clone
+        // carries the drag. A plain Ctrl+click (no movement) removes
+        // the clone again — no duplicate, no history step. The
+        // history push below is forced when the clone was kept: the
+        // points comparison would otherwise see the original
+        // unchanged and skip it, but the clone itself is a state
+        // change that needs one undo step.
+        let cloneDragged = false;
+        const cloneDrag = cloneDragRef.current;
+        cloneDragRef.current = null;
+        if (cloneDrag !== null && snapshot) {
+          const before = snapshot.find((o) => o.id === cloneDrag.originalId);
+          const after = toSavedOverlay(e.overlay, lineParsers);
+          if (before !== undefined && after !== null) {
+            if (
+              JSON.stringify(before.points) !== JSON.stringify(after.points)
+            ) {
+              e.chart.overrideOverlay({
+                id: cloneDrag.cloneId,
+                points: after.points,
+                extendData: after.extendData,
+              });
+              e.chart.overrideOverlay({
+                id: cloneDrag.originalId,
+                points: before.points,
+                extendData: before.extendData,
+              });
+              syncTextAnnotation(cloneDrag.cloneId);
+              refreshSelected(cloneDrag.cloneId);
+              cloneDragged = true;
+            } else {
+              // Plain click: remove the clone (groupId also removes
+              // its ':text' companion).
+              e.chart.removeOverlay({ groupId: cloneDrag.cloneId });
+            }
+          }
+        }
         if (snapshot) {
           const before = snapshot.find((o) => o.id === e.overlay.id);
           const after = toSavedOverlay(e.overlay, lineParsers);
           if (
             before !== undefined &&
             after !== null &&
-            JSON.stringify(before.points) !== JSON.stringify(after.points)
+            (cloneDragged ||
+              JSON.stringify(before.points) !== JSON.stringify(after.points))
           ) {
             deps.history.push(snapshot);
           }
@@ -2305,6 +2459,101 @@ export function createDrawingController(
       id: newOverlayId(),
       lock: false,
       zLevel: maxZ + 1,
+    };
+    const id = chart.createOverlay(overlayCreate(copy));
+    if (typeof id === 'string') {
+      syncTextAnnotation(id);
+      refreshSelected(id);
+    }
+    persistDrawings(deps.getSymbol(), deps.getInterval());
+    refreshObjectList();
+  };
+
+  /** Stage A (parity pass): the selected drawing as a SavedOverlay (for Ctrl+C). */
+  const getSelectedSaved = (): SavedOverlay | null => {
+    const cur = selectedRef.current;
+    if (!cur) return null;
+    const chart = deps.getChart();
+    if (!chart) return null;
+    const o = chart.getOverlays({ id: cur.id })[0];
+    if (!o) return null;
+    return toSavedOverlay(o, lineParsers);
+  };
+
+  /**
+   * Stage A (parity pass): paste a SavedOverlay copy shifted by
+   * offsetPx (Ctrl+V). Same shape as copySelected, plus a pixel
+   * offset: points are round-tripped through convertToPixel /
+   * convertFromPixel (pane-relative, no filter). Position tools also
+   * shift ext.posBoxLeft by the entry point's timestamp delta, so
+   * the statistics box stays glued to the pasted entry. Measure is
+   * never persisted, so it is never pasted. New id, lock cleared,
+   * one history step, and the copy stays selected.
+   */
+  const pasteSaved = (
+    saved: SavedOverlay,
+    offsetPx: { x: number; y: number },
+  ) => {
+    if (saved.name === MEASURE_NAME) return;
+    const chart = deps.getChart();
+    if (!chart) return;
+    const src = saved.points;
+    if (
+      src.length === 0 ||
+      src.some((p) => p.timestamp === undefined || p.value === undefined)
+    ) {
+      return;
+    }
+    const px = chart.convertToPixel(
+      src.map((p) => ({
+        timestamp: p.timestamp as number,
+        value: p.value as number,
+      })),
+    );
+    const coords = (Array.isArray(px) ? px : [px]) as Array<{
+      x?: number;
+      y?: number;
+    }>;
+    if (coords.length !== src.length) return;
+    const shifted = coords.map((c) => ({
+      x: (c.x ?? 0) + offsetPx.x,
+      y: (c.y ?? 0) + offsetPx.y,
+    }));
+    const back = chart.convertFromPixel(shifted);
+    const backArr = (Array.isArray(back) ? back : [back]) as Array<{
+      timestamp?: number;
+      value?: number;
+    }>;
+    if (backArr.length !== src.length) return;
+    const newPoints = backArr.map((p, i) => ({
+      timestamp: p.timestamp ?? (src[i].timestamp as number),
+      value: p.value ?? (src[i].value as number),
+    }));
+    let extendData = saved.extendData;
+    if (
+      isPositionTool(saved.name) &&
+      extendData &&
+      typeof (extendData as Record<string, unknown>).posBoxLeft === 'number'
+    ) {
+      const dt =
+        newPoints[0].timestamp - (src[0].timestamp as number);
+      extendData = {
+        ...extendData,
+        posBoxLeft:
+          ((extendData as Record<string, unknown>).posBoxLeft as number) + dt,
+      };
+    }
+    pushHistory();
+    const maxZ = chart
+      .getOverlays()
+      .reduce((m, ov) => Math.max(m, ov.zLevel ?? 0), 0);
+    const copy: SavedOverlay = {
+      ...saved,
+      id: newOverlayId(),
+      lock: false,
+      zLevel: maxZ + 1,
+      points: newPoints,
+      extendData,
     };
     const id = chart.createOverlay(overlayCreate(copy));
     if (typeof id === 'string') {
@@ -2977,6 +3226,8 @@ export function createDrawingController(
     applyEdit,
     deleteSelected,
     copySelected,
+    getSelectedSaved,
+    pasteSaved,
     bringToFront,
     sendToBack,
     syncTextAnnotation,

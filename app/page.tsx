@@ -384,6 +384,7 @@ export default function Home() {
               interval={interval}
               activeTool={activeTool}
               onToolDone={() => setActiveTool(null)}
+              onSelectTool={(tool) => handleToolChange(tool, false)}
               indicators={indicators}
               chartType={chartType}
               appearance={appearance}

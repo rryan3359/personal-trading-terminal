@@ -50,7 +50,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DRAWING_TOOLS, type DrawingTool } from '@/lib/chart-config';
+import { TOOL_HOTKEY_LABELS } from '@/lib/drawing-hotkeys';
 import { getMagnetMode, saveMagnetMode, type MagnetMode } from '@/lib/store';
+
+/**
+ * Stage A (parity pass): hotkey hint for tool tooltips.
+ * `hotkeySuffix` appends inside an existing parenthetical
+ * （…；Alt+T）; `hotkeyTitle` builds a plain label（Alt+T） title.
+ */
+const hotkeySuffix = (id: DrawingTool): string => {
+  const hk = TOOL_HOTKEY_LABELS[id];
+  return hk ? `；${hk}` : '';
+};
+const hotkeyTitle = (id: DrawingTool, label: string): string => {
+  const hk = TOOL_HOTKEY_LABELS[id];
+  return hk ? `${label}（${hk}）` : label;
+};
 
 /** Logical groups for the toolbar, in display order (MASTER TASK §4.2).
  *  Cursor & selection is the separate cursor button above, not a
@@ -1041,7 +1056,7 @@ function FullToolsSheet({
                       onDoubleClick={() => handleCardDoubleClick(id)}
                       data-testid={`drawing-sheet-card-${id}`}
                       aria-label={tool.label}
-                      title={`${tool.label}（雙擊或 Shift+點選：連續繪製）`}
+                      title={`${tool.label}（雙擊或 Shift+點選：連續繪製${hotkeySuffix(id)}）`}
                       className="flex w-full flex-col items-center gap-1.5 px-1 py-3 text-[#d1d4dc]"
                     >
                       <span className="flex h-6 w-6 items-center justify-center">
@@ -1312,7 +1327,7 @@ function DesktopToolsPanel({
                       onDoubleClick={() => handleCardDoubleClick(id)}
                       data-testid={`desktop-tools-panel-card-${id}`}
                       aria-label={tool.label}
-                      title={`${tool.label}（雙擊或 Shift+點選：連續繪製）`}
+                      title={`${tool.label}（雙擊或 Shift+點選：連續繪製${hotkeySuffix(id)}）`}
                       className="flex w-full flex-col items-center gap-1.5 px-1 py-3 text-tv-text"
                     >
                       <span className="flex h-6 w-6 items-center justify-center">
@@ -1746,7 +1761,7 @@ export default function DrawingBar({
           return (
             <button
               key={id}
-              title={tool.label}
+              title={hotkeyTitle(id, tool.label)}
               aria-label={tool.label}
               aria-pressed={active}
               data-testid={`desktop-floating-tool-${id}`}
@@ -1899,7 +1914,7 @@ export default function DrawingBar({
           return (
             <button
               key={id}
-              title={tool.label}
+              title={hotkeyTitle(id, tool.label)}
               aria-label={tool.label}
               aria-pressed={active}
               data-testid={`floating-tool-${id}`}
