@@ -105,6 +105,16 @@ export type OverlayTemplates = Record<string, OverlayTemplate[]>;
 export function createDrawingPersistence(
   getChart: () => Chart | null,
   lineParsers: OverlayLineParsers,
+  /**
+   * Stage C (parity pass): per-overlay originals while a global
+   * hide/lock flag is on (see lib/drawing-global-state.ts). The live
+   * overlays carry the EFFECTIVE visible/lock then; without this
+   * correction readMergedList would persist the effective values
+   * and destroy the per-overlay state. Undefined = flags off.
+   */
+  getGlobalShadow?: (
+    id: string,
+  ) => { visible: boolean; lock: boolean } | undefined,
 ): DrawingPersistence {
   /**
    * G-05: true once the stored drawings JSON was found corrupt, so
@@ -129,7 +139,19 @@ export function createDrawingPersistence(
     if (!chart) return stored;
     const live = chart
       .getOverlays()
-      .map((o) => toSavedOverlay(o, lineParsers))
+      .map((o) => {
+        const saved = toSavedOverlay(o, lineParsers);
+        if (!saved) return null;
+        // Stage C: while a global flag is on, the live fields are
+        // the effective values — store the shadowed originals
+        // instead (see lib/drawing-global-state.ts).
+        const shadow = getGlobalShadow?.(o.id);
+        if (shadow) {
+          saved.visible = shadow.visible ? undefined : false;
+          saved.lock = shadow.lock ? true : undefined;
+        }
+        return saved;
+      })
       .filter((o): o is SavedOverlay => o !== null);
     const liveIds = new Set(live.map((o) => o.id));
     return [...others.filter((o) => !liveIds.has(o.id)), ...live];

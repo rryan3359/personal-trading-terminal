@@ -71,6 +71,11 @@ import {
 const Chart = dynamic(() => import('@/components/Chart'), { ssr: false });
 import { STORAGE_KEYS, getChartAppearance, getKeepDrawing, loadJSON, loadLayouts, loadString, newOverlayId, saveChartAppearance, saveJSON, saveKeepDrawing, saveLayouts, saveString, type SavedLayout } from '@/lib/store';
 import { loadCursorMode, saveCursorMode, type CursorMode } from '@/lib/cursor-mode';
+import {
+  loadGlobalDrawingState,
+  saveGlobalDrawingState,
+  type GlobalDrawingFlags,
+} from '@/lib/drawing-global-state';
 import { fetchSymbolList, isKnownSymbol, type SymbolInfo } from '@/lib/symbols';
 import type { Interval } from '@/lib/types';
 import { isInterval } from '@/lib/types';
@@ -92,6 +97,13 @@ export default function Home() {
    *  Eraser), persisted in localStorage (`ptt:cursor-mode`).
    *  'cross' is the default (the historical behaviour). */
   const [cursorMode, setCursorMode] = useState<CursorMode>('cross');
+  /** Stage C (parity pass): chart-level drawing flags (hide all /
+   *  lock all), persisted in localStorage
+   *  (`ptt:drawings-global`). Both off by default. */
+  const [globalDrawing, setGlobalDrawing] = useState<GlobalDrawingFlags>({
+    hideAll: false,
+    lockAll: false,
+  });
   /** TV Stay-in-drawing-mode (Keep drawing, Phase A P1): when on,
    *  finishing any drawing re-arms the tool instead of disarming.
    *  Persisted in localStorage (`ptt:keep-drawing`). */
@@ -159,6 +171,7 @@ export default function Home() {
     setAppearance(getChartAppearance());
     setKeepDrawing(getKeepDrawing());
     setCursorMode(loadCursorMode());
+    setGlobalDrawing(loadGlobalDrawingState());
     setLayouts(loadLayouts());
     setHydrated(true);
     // Validate the restored list against the real Binance universe once
@@ -219,6 +232,10 @@ export default function Home() {
     if (!hydrated) return;
     saveCursorMode(cursorMode);
   }, [cursorMode, hydrated]);
+  useEffect(() => {
+    if (!hydrated) return;
+    saveGlobalDrawingState(globalDrawing);
+  }, [globalDrawing, hydrated]);
 
   // A symbol / interval change reloads the chart, so any range fit
   // from before no longer applies. Reset in the change handlers
@@ -382,7 +399,19 @@ export default function Home() {
           onCursorModeChange={setCursorMode}
           keepDrawing={keepDrawing}
           onToggleKeepDrawing={toggleKeepDrawing}
-          onClear={() => chartRef.current?.clearDrawings()}
+          globalDrawing={globalDrawing}
+          onToggleHideAll={() =>
+            setGlobalDrawing((prev) => ({ ...prev, hideAll: !prev.hideAll }))
+          }
+          onToggleLockAll={() =>
+            setGlobalDrawing((prev) => ({ ...prev, lockAll: !prev.lockAll }))
+          }
+          onClearScope={(scope) =>
+            chartRef.current?.clearDrawings(scope)
+          }
+          getClearCounts={() =>
+            chartRef.current?.getClearCounts() ?? { all: 0, interval: 0 }
+          }
           sheetOpen={drawingSheetOpen}
           onSheetOpenChange={setDrawingSheetOpen}
           onUndo={() => chartRef.current?.undo()}
@@ -399,6 +428,7 @@ export default function Home() {
               onSelectTool={(tool) => handleToolChange(tool, false)}
               cursorMode={cursorMode}
               onCursorModeChange={setCursorMode}
+              globalDrawing={globalDrawing}
               indicators={indicators}
               chartType={chartType}
               appearance={appearance}

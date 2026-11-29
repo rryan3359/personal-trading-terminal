@@ -119,6 +119,12 @@ import {
   createDrawingHotkeys,
   type DrawingHotkeys,
 } from '@/lib/drawing-hotkeys';
+import {
+  createDrawingGlobalState,
+  type DrawingGlobalState,
+  type GlobalDrawingFlags,
+} from '@/lib/drawing-global-state';
+import { DrawingMultiSelect } from '@/lib/drawing-multiselect';
 import type { CursorMode } from '@/lib/cursor-mode';
 import {
   applyShiftConstrain,
@@ -135,8 +141,12 @@ import {
 } from '@/lib/store';
 
 export interface ChartHandle {
-  /** Remove all drawings for the current symbol (and their saved copy). */
-  clearDrawings: () => void;
+  /** Remove drawings for the current symbol (and their saved copy).
+   *  'all' (default): every interval; 'interval': only the ones on
+   *  the current interval. One history step, fully undoable. */
+  clearDrawings: (scope?: 'all' | 'interval') => void;
+  /** Drawing counts for the clear flyout's confirm text. */
+  getClearCounts: () => { all: number; interval: number };
   /** Undo the last drawing change. No-op when nothing to undo. */
   undo: () => void;
   /** Redo an undone drawing change. No-op when nothing to redo. */
@@ -172,6 +182,13 @@ export interface ChartProps {
    * The effective pointer is Cross while a tool is armed.
    */
   cursorMode: CursorMode;
+  /**
+   * Stage C (parity pass): chart-level drawing flags (Hide all /
+   * Lock all), owned by the page and persisted
+   * `ptt:drawings-global`. Chart applies them (and the controller
+   * re-imposes them after restores / draw ends / undo rebuilds).
+   */
+  globalDrawing: GlobalDrawingFlags;
   /** Stage B: switch the cursor mode (flyout pick, Alt+C). */
   onCursorModeChange: (mode: CursorMode) => void;
   /** Indicator names currently enabled, e.g. ["MA", "VOL"]. */
@@ -250,6 +267,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     onSelectTool,
     cursorMode,
     onCursorModeChange,
+    globalDrawing,
     indicators,
     chartType,
     appearance,
@@ -281,6 +299,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const onSelectToolRef = useRef(onSelectTool);
   const cursorModeRef = useRef(cursorMode);
   const onCursorModeChangeRef = useRef(onCursorModeChange);
+  const globalDrawingRef = useRef(globalDrawing);
   const onConnectionStatusRef = useRef(onConnectionStatus);
   const onLastTickRef = useRef(onLastTick);
   const activeToolRef = useRef(activeTool);
@@ -296,6 +315,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   onSelectToolRef.current = onSelectTool;
   cursorModeRef.current = cursorMode;
   onCursorModeChangeRef.current = onCursorModeChange;
+  globalDrawingRef.current = globalDrawing;
   onConnectionStatusRef.current = onConnectionStatus;
   onLastTickRef.current = onLastTick;
   activeToolRef.current = activeTool;
@@ -303,6 +323,19 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   onHistoryChangeRef.current = onHistoryChange;
   onOpenAppearanceSettingsRef.current = onOpenAppearanceSettings;
   onResetViewRef.current = onResetView;
+
+  /**
+   * Stage C (parity pass): the global hide/lock shadow map
+   * (lib/drawing-global-state.ts). Chart holds a single instance in
+   * a ref; the persistence layer reads its shadow, the controller
+   * applies through it. Created before the persistence instance
+   * below, whose shadow getter closes over this ref.
+   */
+  const globalStateRef = useRef<DrawingGlobalState | null>(null);
+  if (globalStateRef.current === null) {
+    globalStateRef.current = createDrawingGlobalState();
+  }
+  const globalState = globalStateRef.current;
 
   const suppressSaveRef = useRef(false);
   /** True while restoreDrawings / applySnapshot rebuilds overlays. */
@@ -333,6 +366,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     persistenceRef.current = createDrawingPersistence(
       () => engineRef.current?.getChart() ?? null,
       lineParsers,
+      // Stage C: the global-state shadow corrects readMergedList
+      // while a hide/lock flag is on (live fields are effective
+      // values then, not the per-overlay originals).
+      (id) => globalState.shadowFor(id),
     );
   }
   const persistence = persistenceRef.current;
@@ -415,6 +452,21 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const enterOverlayMode = interactionMode.enterOverlayMode;
   const exitOverlayMode = interactionMode.exitOverlayMode;
   const [selected, setSelected] = useState<SelectedOverlayState | null>(null);
+  /**
+   * Stage C (parity pass): canvas multi-select set
+   * (lib/drawing-multiselect.ts). Chart holds a single instance in
+   * a ref; the ids are mirrored to React state via onChange so the
+   * floating bar can render the multi mode. The primary selection
+   * stays in `selected` above (controller-owned).
+   */
+  const [multiIds, setMultiIds] = useState<string[]>([]);
+  const multiSelectRef = useRef<DrawingMultiSelect | null>(null);
+  if (multiSelectRef.current === null) {
+    multiSelectRef.current = new DrawingMultiSelect((ids) =>
+      setMultiIds([...ids]),
+    );
+  }
+  const multiSelect = multiSelectRef.current;
   /**
    * Overlay style templates, grouped by overlay name (tool type).
    * Mirror only: the DrawingSelectionToolbar owns the templates
@@ -571,6 +623,13 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       suppressSaveRef.current = false;
       restoringRef.current = false;
     }
+    // Stage C: re-impose the global flags on the rebuilt overlays
+    // (the snapshot holds per-overlay values; the live values must
+    // be the effective ones again). The multi-selection does not
+    // survive an undo/redo rebuild.
+    const gIds = globalState.apply(chart, globalDrawingRef.current);
+    for (const id of gIds) drawingController.syncTextAnnotation(id);
+    multiSelect.clear();
     drawingController.clearSelection();
     // The rebuild wiped every overlay including an in-progress one
     // (undo/redo mid-draw), so no draw is in progress any more.
@@ -679,6 +738,12 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         if (!isConstrainableTool(overlay.name)) return;
         applyShiftConstrain(chart, overlay);
       },
+      // Stage C (parity pass): chart-level hide/lock flags + shadow
+      // map, and the canvas multi-select set (all Chart-owned, read
+      // at call time, never captured).
+      getGlobalDrawingState: () => globalDrawingRef.current,
+      globalState,
+      multiSelect,
     });
   }
   const drawingController = drawingControllerRef.current;
@@ -774,13 +839,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   }, [contextMenu, contextMenuController]);
 
   useImperativeHandle(ref, () => ({
-    clearDrawings() {
+    clearDrawings(scope: 'all' | 'interval' = 'all') {
       const chart = engineRef.current?.getChart() ?? null;
       if (!chart) return;
       // G-11: an in-progress draw is wiped too; its pending push goes back.
       drawingController.cancelPendingArmPush();
       pushHistory();
       suppressSaveRef.current = true;
+      // Live overlays are only the current interval's (restore
+      // creates in-view ones), so removeOverlay() wipes exactly
+      // this interval; the store write below decides the scope.
       chart.removeOverlay();
       suppressSaveRef.current = false;
       // G-19: same guard as persistDrawings — clearing before the
@@ -790,15 +858,41 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         `${symbolRef.current}:${intervalRef.current}`
       ) {
         const store = loadDrawingsStore();
-        store[symbolRef.current] = [];
+        if (scope === 'all') {
+          store[symbolRef.current] = [];
+        } else {
+          const cur = store[symbolRef.current] ?? [];
+          store[symbolRef.current] = cur.filter(
+            (o) => !isInView(o, intervalRef.current),
+          );
+        }
         saveDrawingsStore(store);
       }
+      // Stage C: the cleared overlays' shadows go with them, and
+      // the multi-selection does not survive a clear.
+      globalState.clear();
+      multiSelect.clear();
       drawingController.deselect();
       drawingController.refreshObjectList();
       // removeOverlay() above wiped an in-progress draw too, if any.
       if (modeRef.current === 'Drawing') {
         transitionMode('Idle', 'clear-drawings');
       }
+    },
+    getClearCounts() {
+      const chart = engineRef.current?.getChart() ?? null;
+      const all = readMergedList(
+        symbolRef.current,
+        intervalRef.current,
+      ).length;
+      const interval = chart
+        ? chart
+            .getOverlays()
+            .filter(
+              (o) => o.name !== MEASURE_NAME && !o.id.endsWith(':text'),
+            ).length
+        : 0;
+      return { all, interval };
     },
     undo() {
       undo();
@@ -976,7 +1070,13 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         drawingController.getSelected()
       ) {
         e.preventDefault();
-        drawingController.deleteSelected();
+        // Stage C: Delete with a multi-selection removes the whole
+        // batch in one history step.
+        if (multiSelect.size() > 1) {
+          drawingController.batchDeleteMulti(multiSelect.getIds());
+        } else {
+          drawingController.deleteSelected();
+        }
         return;
       }
       if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
@@ -1063,6 +1163,27 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       crosshair: { show: effectiveCursorMode === 'cross' },
     });
   }, [effectiveCursorMode, appearance]);
+
+  // Stage C (parity pass): apply the global hide/lock flags whenever
+  // they change (toggle, hydration, symbol/interval restore). The
+  // module owns the per-overlay shadow; the live values are only
+  // the effective ones, and persistence corrects from the shadow.
+  // Runs on mount too, but with both flags off the shadow is empty
+  // and apply() is a no-op. The controller re-imposes the flags
+  // after restores / draw ends / undo rebuilds; this effect covers
+  // the toggle itself.
+  useEffect(() => {
+    const chart = engineRef.current?.getChart() ?? null;
+    if (!chart) return;
+    const ids = globalState.apply(chart, globalDrawing);
+    for (const id of ids) drawingController.syncTextAnnotation(id);
+    const cur = drawingController.getSelected();
+    if (cur) drawingController.refreshSelected(cur.id);
+    drawingController.refreshObjectList();
+    // drawingController / globalState are Chart-owned singletons
+    // (lazy ref init, never reassigned), listed only for the
+    // exhaustive-deps rule.
+  }, [globalDrawing, drawingController, globalState]);
 
   // ---- indicators -------------------------------------------------------
 
@@ -1168,11 +1289,40 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       Math.hypot(e.clientX - press.x, e.clientY - press.y) < 10 &&
       Date.now() - press.time < 500
     ) {
+      // Stage C: Ctrl/Cmd/Shift+click toggles the canvas
+      // multi-select. The library already fired onSelected for this
+      // click (the primary is now `near`), so toggling off must
+      // restore the primary to another member; a modifier click on
+      // empty space changes nothing (no deselect, no measure
+      // dismiss). The eraser branch above already returned, and a
+      // Shift+press on empty space is the measure gesture (Stage A),
+      // which never reaches this branch with a near overlay.
+      const modifiers = e.ctrlKey || e.metaKey || e.shiftKey;
       const near = nearestOverlayAt(e.clientX, e.clientY, 6);
+      if (modifiers) {
+        if (near) {
+          if (multiSelect.has(near.id)) {
+            multiSelect.remove(near.id);
+            const rest = multiSelect.getIds();
+            if (rest.length > 0) {
+              drawingController.refreshSelected(rest[rest.length - 1]);
+            } else {
+              drawingController.deselect();
+            }
+          } else {
+            multiSelect.add(near.id);
+            drawingController.refreshSelected(near.id);
+          }
+        }
+        return;
+      }
       if (near) {
         if (near.id !== drawingController.getSelected()?.id) {
           drawingController.refreshSelected(near.id);
         }
+        // Stage C: a plain click collapses a multi-selection to
+        // this overlay alone.
+        multiSelect.replace([near.id]);
         return;
       }
       if (drawingController.getSelected() !== null) {
@@ -1545,6 +1695,41 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         onSendToBack={drawingController.sendToBack}
         onDeselect={drawingController.deselect}
         onOpenDialog={drawingController.openDialogFor}
+        multiIds={multiIds}
+        multiInfo={
+          multiIds.length > 1
+            ? (() => {
+                // Aggregate state of the multi-selection, for the
+                // bar's multi mode (null = single mode). The live
+                // overlays are the authority for lock / visible.
+                const chart = engineRef.current?.getChart() ?? null;
+                if (!chart) return null;
+                const states = multiIds
+                  .map((id) => chart.getOverlays({ id })[0])
+                  .filter((o) => o !== undefined);
+                if (states.length === 0) return null;
+                return {
+                  count: states.length,
+                  allLocked: states.every((o) => o.lock === true),
+                  allVisible: states.every((o) => o.visible !== false),
+                };
+              })()
+            : null
+        }
+        onMultiApplyEdit={(patch) =>
+          drawingController.batchApplyEditMulti(multiIds, patch)
+        }
+        onMultiDelete={() =>
+          drawingController.batchDeleteMulti(multiIds)
+        }
+        onMultiClone={() => drawingController.batchCloneMulti(multiIds)}
+        onMultiLock={(lock) =>
+          drawingController.batchSetLockMulti(multiIds, lock)
+        }
+        onMultiVisible={(visible) =>
+          drawingController.batchSetVisibleMulti(multiIds, visible)
+        }
+        onMultiDeselect={() => drawingController.deselect()}
         onOpacitySliderStart={() => {
           if (!sliderHistoryPushedRef.current) {
             sliderHistoryPushedRef.current = true;

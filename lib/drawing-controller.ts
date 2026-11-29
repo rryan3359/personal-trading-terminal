@@ -101,6 +101,11 @@ import {
   type OverlayLineParsers,
 } from '@/lib/drawing-model';
 import type { DrawingPersistence } from '@/lib/drawing-persistence';
+import type {
+  DrawingGlobalState,
+  GlobalDrawingFlags,
+} from '@/lib/drawing-global-state';
+import type { DrawingMultiSelect } from '@/lib/drawing-multiselect';
 import {
   applyShiftConstrainOnMoveEnd,
   isConstrainableTool,
@@ -367,6 +372,21 @@ export interface DrawingControllerDeps {
    * Used for the drag-end constrain and Ctrl+drag clone.
    */
   isShiftHeld?: () => boolean;
+  /**
+   * Stage C (parity pass): chart-level hide/lock flags (page-owned,
+   * persisted `ptt:drawings-global`) and the shadow map + apply
+   * for them (lib/drawing-global-state.ts). Absent = pre-Stage-C
+   * callers; every Stage C hook no-ops then.
+   */
+  getGlobalDrawingState?: () => GlobalDrawingFlags;
+  globalState?: DrawingGlobalState;
+  /**
+   * Stage C: canvas multi-select set (Chart-owned,
+   * lib/drawing-multiselect.ts). The controller keeps it in sync
+   * when a selection is removed / replaced by its own actions;
+   * the click-toggle itself lives in Chart.
+   */
+  multiSelect?: DrawingMultiSelect;
 }
 
 export interface DrawingController {
@@ -424,6 +444,23 @@ export interface DrawingController {
   toggleListLock: (id: string) => void;
   deleteListOverlay: (id: string) => void;
   batchListAction: (action: ObjectListBatchAction) => void;
+  /**
+   * Stage C (parity pass): canvas multi-select batch actions. Every
+   * method is one history step for the whole batch (one push at the
+   * start, one persist at the end). batchApplyEditMulti only takes
+   * the style fields (color / size / style / opacity / fillOpacity);
+   * lock / visible go through batchSetLockMulti /
+   * batchSetVisibleMulti.
+   */
+  batchDeleteMulti: (ids: string[]) => void;
+  batchSetLockMulti: (ids: string[], lock: boolean) => void;
+  batchSetVisibleMulti: (ids: string[], visible: boolean) => void;
+  batchApplyEditMulti: (
+    ids: string[],
+    patch: Partial<Omit<SelectedOverlayState, 'id' | 'name' | 'isRect'>>,
+    pushHist?: boolean,
+  ) => void;
+  batchCloneMulti: (ids: string[]) => void;
   toggleObjectList: () => void;
   toggleAllChecked: () => void;
 }
@@ -1012,6 +1049,32 @@ export function createDrawingController(
     );
   };
 
+  // ---- Stage C: global hide/lock + multi-select helpers ----------
+
+  /** Whether either global flag is on right now. */
+  const globalFlagsOn = (): boolean => {
+    const f = deps.getGlobalDrawingState?.();
+    return f !== undefined && (f.hideAll || f.lockAll);
+  };
+
+  /**
+   * (Re-)apply the global hide/lock flags to every live overlay
+   * (shadow snapshot + effective override, then text-annotation
+   * sync per affected id). No-op when the module is absent.
+   * Call sites: restore end, draw end, copy/paste/preset create,
+   * per-overlay visible/lock edits while a flag is on, and the
+   * list batch actions.
+   */
+  const applyGlobalState = (): string[] => {
+    const chart = deps.getChart();
+    const gs = deps.globalState;
+    const flags = deps.getGlobalDrawingState?.();
+    if (!chart || !gs || !flags) return [];
+    const ids = gs.apply(chart, flags);
+    for (const id of ids) syncTextAnnotation(id);
+    return ids;
+  };
+
   /**
    * G-11: pop back the pre-draw history push for the arm in progress.
    * Called wherever an unfinished draw is discarded (Esc, disarm,
@@ -1172,6 +1235,8 @@ export function createDrawingController(
    */
   const deselect = () => {
     setSelected(null);
+    // Stage C: deselecting clears the canvas multi-select too.
+    deps.multiSelect?.clear();
     resetChartClickOverlay();
   };
 
@@ -1534,6 +1599,10 @@ export function createDrawingController(
         // push stays (a later cancel must not pop it back).
         deps.history.confirmArmPush();
         persistDrawings(deps.getSymbol(), deps.getInterval());
+        // Stage C: a drawing finished while a global flag is on
+        // takes the effective value (hidden / locked); the shadow
+        // keeps its per-overlay originals.
+        applyGlobalState();
         refreshObjectList();
         drawingIdRef.current = null;
         // A freshly placed standalone text annotation has no text yet:
@@ -1568,6 +1637,8 @@ export function createDrawingController(
             // The only sanctioned Drawing -> Selected transition
             // (Phase 0 §7.1): draw end -> refreshSelected.
             refreshSelected(e.overlay.id, { fromDrawEnd: true });
+            // Stage C: a fresh draw is a single selection.
+            deps.multiSelect?.replace([e.overlay.id]);
             // The tap that ended this draw also fires a compatibility
             // click; the bar renders under the finger before it lands,
             // so swallow bar clicks briefly (see
@@ -1886,6 +1957,8 @@ export function createDrawingController(
               });
               syncTextAnnotation(cloneDrag.cloneId);
               refreshSelected(cloneDrag.cloneId);
+              // Stage C: the clone is a single selection.
+              deps.multiSelect?.replace([cloneDrag.cloneId]);
               cloneDragged = true;
             } else {
               // Plain click: remove the clone (groupId also removes
@@ -2068,7 +2141,11 @@ export function createDrawingController(
     if (presetPoints) {
       // Complete on creation: select it (like draw-end auto-select)
       // and persist — copySelected's pattern, not the draw flow.
+      // Stage C: the global flags apply to the new overlay, and it
+      // is a single selection.
+      applyGlobalState();
       refreshSelected(id);
+      deps.multiSelect?.replace([id]);
       persistDrawings(deps.getSymbol(), deps.getInterval());
       refreshObjectList();
     } else {
@@ -2134,6 +2211,11 @@ export function createDrawingController(
         }
       }
       syncAllTextAnnotations();
+      // Stage C: re-impose the global hide/lock flags on the
+      // freshly restored overlays (the flags survive symbol /
+      // interval switches; the shadow snapshots the per-overlay
+      // originals here).
+      applyGlobalState();
       resetChartClickOverlay();
     } catch (err) {
       console.warn('[ptt] restoreDrawings: rebuild failed', err);
@@ -2416,6 +2498,18 @@ export function createDrawingController(
       });
     }
     syncTextAnnotation(cur.id);
+    // Stage C: a per-overlay visible/lock edit while a global flag
+    // is on changes the SHADOW (the per-overlay value), not the
+    // live effective value — re-impose the flags before the persist
+    // below, so the shadow correction (not the effective live
+    // value) is what gets stored.
+    if (globalFlagsOn()) {
+      deps.globalState?.setShadow(cur.id, {
+        visible: next.visible,
+        lock: next.lock,
+      });
+      applyGlobalState();
+    }
     // Persist BEFORE removing a now-hidden overlay: readMergedList can
     // only see the new visibleIntervals while it is still live; once
     // removed, the old stored copy (still in view) would drop it.
@@ -2441,9 +2535,37 @@ export function createDrawingController(
     pushHistory();
     // groupId removes the main line and its text annotation together.
     chart.removeOverlay({ groupId: cur.id });
-    deselect();
+    // Stage C: the primary is gone — the multi-selection falls back
+    // to its last remaining member, or clears entirely.
+    deps.multiSelect?.remove(cur.id);
+    const rest = deps.multiSelect?.getIds() ?? [];
+    if (rest.length > 0) refreshSelected(rest[rest.length - 1]);
+    else deselect();
     persistDrawings(deps.getSymbol(), deps.getInterval());
     refreshObjectList();
+  };
+
+  /**
+   * Stage C: clone one saved overlay in place (same points, on top
+   * of the original at max zLevel + 1, lock cleared). Returns the
+   * new id, or null. Shared by copySelected and batchCloneMulti.
+   */
+  const cloneSaved = (saved: SavedOverlay): string | null => {
+    const chart = deps.getChart();
+    if (!chart) return null;
+    const maxZ = chart
+      .getOverlays()
+      .reduce((m, ov) => Math.max(m, ov.zLevel ?? 0), 0);
+    const copy: SavedOverlay = {
+      ...saved,
+      id: newOverlayId(),
+      lock: false,
+      zLevel: maxZ + 1,
+    };
+    const id = chart.createOverlay(overlayCreate(copy));
+    if (typeof id !== 'string') return null;
+    syncTextAnnotation(id);
+    return id;
   };
 
   const copySelected = () => {
@@ -2458,19 +2580,13 @@ export function createDrawingController(
     pushHistory();
     // In-place copy: same points, on top of the original (max zLevel + 1)
     // so it can be grabbed and dragged away. It stays selected.
-    const maxZ = chart
-      .getOverlays()
-      .reduce((m, ov) => Math.max(m, ov.zLevel ?? 0), 0);
-    const copy: SavedOverlay = {
-      ...saved,
-      id: newOverlayId(),
-      lock: false,
-      zLevel: maxZ + 1,
-    };
-    const id = chart.createOverlay(overlayCreate(copy));
-    if (typeof id === 'string') {
-      syncTextAnnotation(id);
+    const id = cloneSaved(saved);
+    if (id) {
+      // Stage C: the copy takes the effective global values, and
+      // the selection collapses to it alone.
+      applyGlobalState();
       refreshSelected(id);
+      deps.multiSelect?.replace([id]);
     }
     persistDrawings(deps.getSymbol(), deps.getInterval());
     refreshObjectList();
@@ -2565,7 +2681,11 @@ export function createDrawingController(
     const id = chart.createOverlay(overlayCreate(copy));
     if (typeof id === 'string') {
       syncTextAnnotation(id);
+      // Stage C: the pasted copy takes the effective global values,
+      // and the selection collapses to it alone.
+      applyGlobalState();
       refreshSelected(id);
+      deps.multiSelect?.replace([id]);
     }
     persistDrawings(deps.getSymbol(), deps.getInterval());
     refreshObjectList();
@@ -2647,7 +2767,9 @@ export function createDrawingController(
     if (item.inView) {
       // Same programmatic path as copy/preset-point selection (no
       // _clickOverlayInfo sync — V-04, deliberately not fixed here).
+      // Stage C: a row click is a plain single selection.
       refreshSelected(id);
+      deps.multiSelect?.replace([id]);
     } else {
       toggleListCheck(id);
     }
@@ -2675,28 +2797,98 @@ export function createDrawingController(
     return true;
   };
 
-  /** List row: toggle visible. Selected overlays go through
-   *  applyEdit so the floating bar stays in sync; other live
-   *  overlays are overridden directly; out-of-view overlays are
-   *  patched in the store. */
-  const toggleListVisible = (id: string) => {
+  /**
+   * Set one overlay's visible flag (live or stored). Selected
+   * overlays go through applyEdit so the floating bar stays in sync;
+   * other live overlays are overridden directly; out-of-view
+   * overlays are patched in the store. Stage C: while a global flag
+   * is on, the edit writes the per-overlay value into the shadow
+   * and the effective value is re-imposed (the live value never
+   * carries the per-overlay intent then). pushHist / persist are
+   * suppressible for the batch paths (one push + one persist for
+   * the whole batch).
+   */
+  const setListVisible = (
+    id: string,
+    visible: boolean,
+    opts?: { pushHist?: boolean; persist?: boolean },
+  ) => {
+    const pushHist = opts?.pushHist ?? true;
+    const persistIt = opts?.persist ?? true;
     const chart = deps.getChart();
     if (!chart) return;
     const live = chart.getOverlays({ id })[0];
     if (live) {
       if (selectedRef.current?.id === id) {
-        applyEdit({ visible: !selectedRef.current.visible });
+        applyEdit({ visible }, pushHist);
       } else {
-        pushHistory();
-        chart.overrideOverlay({ id, visible: !live.visible });
+        if (pushHist) pushHistory();
+        chart.overrideOverlay({ id, visible });
         syncTextAnnotation(id);
-        persistDrawings(deps.getSymbol(), deps.getInterval());
+        if (globalFlagsOn()) {
+          deps.globalState?.setShadow(id, { visible });
+          applyGlobalState();
+        }
+        if (persistIt) persistDrawings(deps.getSymbol(), deps.getInterval());
       }
+    } else {
+      if (pushHist) pushHistory();
+      patchStoredOverlay(id, (o) => ({
+        ...o,
+        visible: visible ? undefined : false,
+      }));
+    }
+    refreshObjectList();
+  };
+
+  /** List row: toggle visible. */
+  const toggleListVisible = (id: string) => {
+    const chart = deps.getChart();
+    if (!chart) return;
+    const live = chart.getOverlays({ id })[0];
+    if (live) {
+      setListVisible(id, !live.visible);
     } else {
       pushHistory();
       patchStoredOverlay(id, (o) => ({
         ...o,
         visible: o.visible === false ? undefined : false,
+      }));
+      refreshObjectList();
+    }
+  };
+
+  /**
+   * Set one overlay's lock flag (same live/stored split and Stage C
+   * shadow treatment as setListVisible).
+   */
+  const setListLock = (
+    id: string,
+    lock: boolean,
+    opts?: { pushHist?: boolean; persist?: boolean },
+  ) => {
+    const pushHist = opts?.pushHist ?? true;
+    const persistIt = opts?.persist ?? true;
+    const chart = deps.getChart();
+    if (!chart) return;
+    const live = chart.getOverlays({ id })[0];
+    if (live) {
+      if (selectedRef.current?.id === id) {
+        applyEdit({ lock }, pushHist);
+      } else {
+        if (pushHist) pushHistory();
+        chart.overrideOverlay({ id, lock });
+        if (globalFlagsOn()) {
+          deps.globalState?.setShadow(id, { lock });
+          applyGlobalState();
+        }
+        if (persistIt) persistDrawings(deps.getSymbol(), deps.getInterval());
+      }
+    } else {
+      if (pushHist) pushHistory();
+      patchStoredOverlay(id, (o) => ({
+        ...o,
+        lock: lock ? true : undefined,
       }));
     }
     refreshObjectList();
@@ -2708,21 +2900,15 @@ export function createDrawingController(
     if (!chart) return;
     const live = chart.getOverlays({ id })[0];
     if (live) {
-      if (selectedRef.current?.id === id) {
-        applyEdit({ lock: !selectedRef.current.lock });
-      } else {
-        pushHistory();
-        chart.overrideOverlay({ id, lock: !live.lock });
-        persistDrawings(deps.getSymbol(), deps.getInterval());
-      }
+      setListLock(id, !live.lock);
     } else {
       pushHistory();
       patchStoredOverlay(id, (o) => ({
         ...o,
         lock: o.lock === true ? undefined : true,
       }));
+      refreshObjectList();
     }
-    refreshObjectList();
   };
 
   /** List row: delete one overlay (live or stored). One history step. */
@@ -2734,19 +2920,25 @@ export function createDrawingController(
     if (live) {
       // groupId removes the main line and its text annotation together.
       chart.removeOverlay({ groupId: id });
-      if (selectedRef.current?.id === id) deselect();
     } else {
       patchStoredOverlay(id, () => null);
-      if (selectedRef.current?.id === id) deselect();
+    }
+    // Stage C: keep the multi-selection in sync (same fallback as
+    // deleteSelected: last remaining member, or clear).
+    deps.multiSelect?.remove(id);
+    if (selectedRef.current?.id === id) {
+      const rest = deps.multiSelect?.getIds() ?? [];
+      if (rest.length > 0) refreshSelected(rest[rest.length - 1]);
+      else deselect();
     }
     persistDrawings(deps.getSymbol(), deps.getInterval());
     refreshObjectList();
   };
 
   /** Batch hide/show/lock/unlock/delete over the checked ids (G-08).
-   *  One history step for the whole batch. Live overlays are
-   *  overridden/removed directly; stored-only overlays are patched
-   *  in a single store write. */
+   *  One history step for the whole batch. Live overlays go through
+   *  the setList* setters (no per-item push/persist); stored-only
+   *  overlays are patched in a single store write. */
   const batchListAction = (action: ObjectListBatchAction) => {
     const chart = deps.getChart();
     if (!chart || objectListCheckedRef.current.length === 0) return;
@@ -2761,15 +2953,13 @@ export function createDrawingController(
       if (action === 'delete') {
         chart.removeOverlay({ groupId: id });
       } else if (action === 'hide') {
-        chart.overrideOverlay({ id, visible: false });
-        syncTextAnnotation(id);
+        setListVisible(id, false, { pushHist: false, persist: false });
       } else if (action === 'show') {
-        chart.overrideOverlay({ id, visible: true });
-        syncTextAnnotation(id);
+        setListVisible(id, true, { pushHist: false, persist: false });
       } else if (action === 'lock') {
-        chart.overrideOverlay({ id, lock: true });
+        setListLock(id, true, { pushHist: false, persist: false });
       } else if (action === 'unlock') {
-        chart.overrideOverlay({ id, lock: false });
+        setListLock(id, false, { pushHist: false, persist: false });
       }
     }
     if (storedIds.length > 0) {
@@ -2801,11 +2991,126 @@ export function createDrawingController(
       action === 'delete' &&
       selectedRef.current !== null &&
       ids.includes(selectedRef.current.id);
+    if (action === 'delete') deps.multiSelect?.removeMany(ids);
     if (selectedDeleted) {
-      deselect();
+      // Stage C: fall back to the multi-selection's last remaining
+      // member instead of clearing the selection outright.
+      const rest = deps.multiSelect?.getIds() ?? [];
+      if (rest.length > 0) refreshSelected(rest[rest.length - 1]);
+      else deselect();
     } else if (selectedRef.current !== null) {
       // Keep the floating bar in sync (e.g. lock icon after batch lock).
       refreshSelected(selectedRef.current.id);
+    }
+    persistDrawings(deps.getSymbol(), deps.getInterval());
+    refreshObjectList();
+  };
+
+  // ---- Stage C: canvas multi-select batch actions -----------------
+  // Every method is one history step for the whole batch (one push
+  // at the start, one persist at the end). They reuse the single-
+  // item paths with pushing suppressed, so the per-item semantics
+  // (text-annotation sync, shadow treatment, stored patching) stay
+  // identical.
+
+  /** Delete every id in the batch. */
+  const batchDeleteMulti = (ids: string[]) => {
+    const chart = deps.getChart();
+    if (!chart || ids.length === 0) return;
+    pushHistory();
+    for (const id of ids) {
+      const live = chart.getOverlays({ id })[0];
+      if (live) chart.removeOverlay({ groupId: id });
+    }
+    deps.multiSelect?.removeMany(ids);
+    const cur = selectedRef.current;
+    if (cur && ids.includes(cur.id)) {
+      const rest = deps.multiSelect?.getIds() ?? [];
+      if (rest.length > 0) refreshSelected(rest[rest.length - 1]);
+      else deselect();
+    }
+    persistDrawings(deps.getSymbol(), deps.getInterval());
+    refreshObjectList();
+  };
+
+  /** Set the lock flag for every id in the batch. */
+  const batchSetLockMulti = (ids: string[], lock: boolean) => {
+    const chart = deps.getChart();
+    if (!chart || ids.length === 0) return;
+    pushHistory();
+    for (const id of ids) {
+      setListLock(id, lock, { pushHist: false, persist: false });
+    }
+    persistDrawings(deps.getSymbol(), deps.getInterval());
+    const cur = selectedRef.current;
+    if (cur && ids.includes(cur.id)) refreshSelected(cur.id);
+    refreshObjectList();
+  };
+
+  /** Set the visible flag for every id in the batch. */
+  const batchSetVisibleMulti = (ids: string[], visible: boolean) => {
+    const chart = deps.getChart();
+    if (!chart || ids.length === 0) return;
+    pushHistory();
+    for (const id of ids) {
+      setListVisible(id, visible, { pushHist: false, persist: false });
+    }
+    persistDrawings(deps.getSymbol(), deps.getInterval());
+    const cur = selectedRef.current;
+    if (cur && ids.includes(cur.id)) refreshSelected(cur.id);
+    refreshObjectList();
+  };
+
+  /**
+   * Apply a style patch (color / size / style / opacity /
+   * fillOpacity) to every id in the batch. Loops the single-item
+   * applyEdit with pushing suppressed — the per-item semantics are
+   * identical; the primary is restored at the end.
+   */
+  const batchApplyEditMulti = (
+    ids: string[],
+    patch: Partial<Omit<SelectedOverlayState, 'id' | 'name' | 'isRect'>>,
+    pushHist = true,
+  ) => {
+    const chart = deps.getChart();
+    if (!chart || ids.length === 0) return;
+    const primaryId = selectedRef.current?.id ?? null;
+    // pushHist=false is the opacity-slider path (the toolbar's
+    // slider start already pushed once, same as single-mode
+    // applyEdit). The shadow hook inside applyEdit still runs per
+    // member (edits land on the shadow while a flag is on).
+    if (pushHist) pushHistory();
+    for (const id of ids) {
+      if (!chart.getOverlays({ id })[0]) continue;
+      refreshSelected(id);
+      applyEdit(patch, false);
+    }
+    if (primaryId && chart.getOverlays({ id: primaryId })[0]) {
+      refreshSelected(primaryId);
+    }
+    persistDrawings(deps.getSymbol(), deps.getInterval());
+    refreshObjectList();
+  };
+
+  /** Clone every id in the batch (in place, max zLevel + 1 each).
+   *  The clones become the new multi-selection. */
+  const batchCloneMulti = (ids: string[]) => {
+    const chart = deps.getChart();
+    if (!chart || ids.length === 0) return;
+    pushHistory();
+    const cloneIds: string[] = [];
+    for (const id of ids) {
+      const o = chart.getOverlays({ id })[0];
+      if (!o) continue;
+      const saved = toSavedOverlay(o, lineParsers);
+      if (!saved) continue;
+      const cid = cloneSaved(saved);
+      if (cid) cloneIds.push(cid);
+    }
+    applyGlobalState();
+    if (cloneIds.length > 0) {
+      deps.multiSelect?.replace(cloneIds);
+      refreshSelected(cloneIds[cloneIds.length - 1]);
     }
     persistDrawings(deps.getSymbol(), deps.getInterval());
     refreshObjectList();
@@ -3259,6 +3564,11 @@ export function createDrawingController(
     toggleListLock,
     deleteListOverlay,
     batchListAction,
+    batchDeleteMulti,
+    batchSetLockMulti,
+    batchSetVisibleMulti,
+    batchApplyEditMulti,
+    batchCloneMulti,
     toggleObjectList,
     toggleAllChecked,
   };

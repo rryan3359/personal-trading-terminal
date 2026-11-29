@@ -68,6 +68,29 @@ export interface DrawingSelectionToolbarProps {
   /** Stage B: visual order (bring to front / send to back). */
   onBringToFront: () => void;
   onSendToBack: () => void;
+  /**
+   * Stage C: canvas multi-select (Ctrl/Cmd/Shift+click). Empty =
+   * single mode. When length > 1 (and multiInfo is non-null) the
+   * bar renders the compact multi mode: only the controls common
+   * to every member (colour, line style, width, lock, hide, clone,
+   * delete). The primary selection (`selected`) still supplies the
+   * displayed colour / width / style.
+   */
+  multiIds?: string[];
+  multiInfo?: {
+    count: number;
+    allLocked: boolean;
+    allVisible: boolean;
+  } | null;
+  onMultiApplyEdit?: (
+    patch: SelectionEditPatch,
+    pushHistory?: boolean,
+  ) => void;
+  onMultiDelete?: () => void;
+  onMultiClone?: () => void;
+  onMultiLock?: (lock: boolean) => void;
+  onMultiVisible?: (visible: boolean) => void;
+  onMultiDeselect?: () => void;
   onDeselect: () => void;
   onOpenDialog: (id: string, tab: DialogTab) => void;
   /** Opacity-slider history guard (one push per drag, owned by Chart). */
@@ -336,6 +359,14 @@ const DrawingSelectionToolbar = forwardRef<
     onSendToBack,
     onDeselect,
     onOpenDialog,
+    multiIds,
+    multiInfo,
+    onMultiApplyEdit,
+    onMultiDelete,
+    onMultiClone,
+    onMultiLock,
+    onMultiVisible,
+    onMultiDeselect,
     onOpacitySliderStart,
     onOpacitySliderEnd,
     loadTemplates,
@@ -613,6 +644,18 @@ const DrawingSelectionToolbar = forwardRef<
 
   if (selected === null) return null;
 
+  /** Stage C: compact multi mode — only the controls common to
+   *  every member. The primary selection still supplies the
+   *  displayed colour / width / style. */
+  const isMulti =
+    multiIds !== undefined && multiIds.length > 1 && multiInfo !== null;
+  /** Stage C: the edit callback for the colour / line-style
+   *  popovers — the multi batch version in multi mode. */
+  const applyEditForPanels = isMulti
+    ? (patch: SelectionEditPatch, pushHistory?: boolean) =>
+        onMultiApplyEdit?.(patch, pushHistory)
+    : onApplyEdit;
+
   /** Stage B: fill switch for closed shapes (null for line tools). */
   const fillKind = fillKindFor(selected.name);
   const fillOn =
@@ -679,6 +722,15 @@ const DrawingSelectionToolbar = forwardRef<
       >
         <BarGripIcon />
       </div>
+      {/* Stage C: multi-selection count (multi mode only). */}
+      {isMulti && multiInfo != null && (
+        <span
+          data-testid="floating-bar-multi-count"
+          className="shrink-0 whitespace-nowrap px-1 font-semibold text-[#d1d4dc]"
+        >
+          已選 {multiInfo.count} 個
+        </span>
+      )}
       {/* A standalone text annotation has no line to style: hide
           the colour / line-style controls for it. */}
       {selected.name !== TEXT_ANNOTATION_NAME && (
@@ -686,7 +738,9 @@ const DrawingSelectionToolbar = forwardRef<
           {/* Template button (first, icon-only). A text
               annotation has no line to style, so it gets no
               template button either (same as the colour /
-              line-style controls). */}
+              line-style controls). Stage C: no templates in multi
+              mode (templates are per tool type). */}
+          {!isMulti && (
           <button
             title="範本"
             aria-label="範本"
@@ -697,6 +751,7 @@ const DrawingSelectionToolbar = forwardRef<
           >
             <BarTemplateIcon />
           </button>
+          )}
           {/* TV-style colour button: pencil + current-colour bar. */}
           <button
             title={`顏色 ${selected.color}（不透明度 ${Math.round(selected.opacity * 100)}%）`}
@@ -740,8 +795,9 @@ const DrawingSelectionToolbar = forwardRef<
           {/* Stage B: fill switch for closed shapes only (line tools
               have nothing to fill). The fill colour is the main line
               colour (see fillKindFor); this button only toggles the
-              fill + opens the opacity slider. */}
-          {fillKind !== null && (
+              fill + opens the opacity slider. Stage C: no fill in
+              multi mode (fill is per tool type). */}
+          {fillKind !== null && !isMulti && (
             <button
               title={
                 fillKind === 'fib'
@@ -763,7 +819,9 @@ const DrawingSelectionToolbar = forwardRef<
       )}
       {/* Stage B: text button (opens the dialog on the text tab) and
           clone button (copySelected, in place). Both show for every
-          tool type, including text annotations. */}
+          tool type, including text annotations. Stage C: no text
+          button in multi mode (the dialog edits the primary only). */}
+      {!isMulti && (
       <button
         title="文字"
         aria-label="文字"
@@ -773,17 +831,23 @@ const DrawingSelectionToolbar = forwardRef<
       >
         <BarTextIcon />
       </button>
+      )}
       <button
         title="複製"
         aria-label="複製"
         data-testid="floating-bar-clone"
-        onClick={onClone}
+        onClick={() => {
+          if (isMulti) onMultiClone?.();
+          else onClone();
+        }}
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm hover:bg-tv-elevated"
       >
         <BarCopyIcon />
       </button>
       {/* Stage B: "⋯" menu — visual order, clone, lock, hide,
-          settings, delete. */}
+          settings, delete. Stage C: no ⋯ menu in multi mode (its
+          actions are per-overlay). */}
+      {!isMulti && (
       <button
         title="更多"
         aria-label="更多"
@@ -796,23 +860,72 @@ const DrawingSelectionToolbar = forwardRef<
       >
         <BarDotsIcon />
       </button>
-      {/* Icon-only lock / hide / settings / delete. */}
+      )}
+      {/* Icon-only lock / hide / settings / delete. Stage C: in
+          multi mode the lock / hide toggles apply to the whole
+          batch (lock all when not all locked, show all when not
+          all visible). */}
       <button
-        title={selected.lock ? '已鎖定（點按解鎖）' : '鎖定（點按鎖定）'}
-        aria-label={selected.lock ? '已鎖定' : '鎖定'}
-        onClick={() => onApplyEdit({ lock: !selected.lock })}
+        title={
+          isMulti
+            ? multiInfo?.allLocked
+              ? '全部已鎖定（點按全部解鎖）'
+              : '鎖定全部'
+            : selected.lock
+              ? '已鎖定（點按解鎖）'
+              : '鎖定（點按鎖定）'
+        }
+        aria-label={
+          isMulti
+            ? multiInfo?.allLocked
+              ? '全部已鎖定'
+              : '鎖定全部'
+            : selected.lock
+              ? '已鎖定'
+              : '鎖定'
+        }
+        onClick={() => {
+          if (isMulti) onMultiLock?.(!multiInfo?.allLocked);
+          else onApplyEdit({ lock: !selected.lock });
+        }}
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm hover:bg-tv-elevated"
       >
-        <BarLockIcon locked={selected.lock} />
+        <BarLockIcon
+          locked={isMulti ? (multiInfo?.allLocked ?? false) : selected.lock}
+        />
       </button>
       <button
-        title={selected.visible ? '隱藏' : '顯示'}
-        aria-label={selected.visible ? '隱藏' : '顯示'}
-        onClick={() => onApplyEdit({ visible: !selected.visible })}
+        title={
+          isMulti
+            ? multiInfo?.allVisible
+              ? '隱藏全部'
+              : '顯示全部'
+            : selected.visible
+              ? '隱藏'
+              : '顯示'
+        }
+        aria-label={
+          isMulti
+            ? multiInfo?.allVisible
+              ? '隱藏全部'
+              : '顯示全部'
+            : selected.visible
+              ? '隱藏'
+              : '顯示'
+        }
+        onClick={() => {
+          if (isMulti) onMultiVisible?.(!multiInfo?.allVisible);
+          else onApplyEdit({ visible: !selected.visible });
+        }}
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm hover:bg-tv-elevated"
       >
-        <BarEyeIcon hidden={!selected.visible} />
+        <BarEyeIcon
+          hidden={
+            isMulti ? !(multiInfo?.allVisible ?? true) : !selected.visible
+          }
+        />
       </button>
+      {!isMulti && (
       <button
         title="設定"
         aria-label="設定"
@@ -826,16 +939,23 @@ const DrawingSelectionToolbar = forwardRef<
       >
         <BarGearIcon />
       </button>
+      )}
       <button
         title="刪除"
         aria-label="刪除"
-        onClick={onDelete}
+        onClick={() => {
+          if (isMulti) onMultiDelete?.();
+          else onDelete();
+        }}
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm text-[#ef5350] hover:bg-tv-elevated"
       >
         <BarTrashIcon />
       </button>
       <button
-        onClick={onDeselect}
+        onClick={() => {
+          if (isMulti) onMultiDeselect?.();
+          else onDeselect();
+        }}
         aria-label="取消選取"
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm hover:bg-tv-elevated"
       >
@@ -851,10 +971,10 @@ const DrawingSelectionToolbar = forwardRef<
             // panel): leaving it open covers the chart and swallows
             // the next click on the canvas.
             onColorChange={(c) => {
-              onApplyEdit({ color: c });
+              applyEditForPanels({ color: c });
               setOpenPanel(null);
             }}
-            onOpacityChange={(op) => onApplyEdit({ opacity: op }, false)}
+            onOpacityChange={(op) => applyEditForPanels({ opacity: op }, false)}
             onOpacityStart={onOpacitySliderStart}
             onOpacityEnd={onOpacitySliderEnd}
           />
@@ -868,7 +988,7 @@ const DrawingSelectionToolbar = forwardRef<
             <button
               key={opt.id}
               onClick={() => {
-                onApplyEdit({ style: opt.id });
+                applyEditForPanels({ style: opt.id });
                 setOpenPanel(null);
               }}
               className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-tv-elevated max-md:py-2.5"
@@ -903,7 +1023,7 @@ const DrawingSelectionToolbar = forwardRef<
                 key={w}
                 data-testid={`floating-bar-width-${w}`}
                 onClick={() => {
-                  onApplyEdit({ size: w });
+                  applyEditForPanels({ size: w });
                   setOpenPanel(null);
                 }}
                 className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-tv-elevated max-md:py-2.5"

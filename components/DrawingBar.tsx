@@ -53,6 +53,8 @@ import { DRAWING_TOOLS, type DrawingTool } from '@/lib/chart-config';
 import { TOOL_HOTKEY_LABELS } from '@/lib/drawing-hotkeys';
 import { CURSOR_MODES, type CursorMode } from '@/lib/cursor-mode';
 import CursorFlyout, { CursorModeIcon } from '@/components/CursorFlyout';
+import ClearFlyout, { type ClearScope } from '@/components/ClearFlyout';
+import type { GlobalDrawingFlags } from '@/lib/drawing-global-state';
 import { getMagnetMode, saveMagnetMode, type MagnetMode } from '@/lib/store';
 
 /**
@@ -173,8 +175,18 @@ export interface DrawingBarProps {
   cursorMode: CursorMode;
   /** Stage B: switch the cursor mode (flyout pick, Alt+C). */
   onCursorModeChange: (mode: CursorMode) => void;
-  /** Remove all drawings on the current symbol. */
-  onClear: () => void;
+  /** Stage C (parity pass): chart-level drawing flags (hide all /
+   *  lock all), owned by the page and persisted
+   *  `ptt:drawings-global`. */
+  globalDrawing: GlobalDrawingFlags;
+  /** Stage C: toggle the Hide-all flag. */
+  onToggleHideAll: () => void;
+  /** Stage C: toggle the Lock-all flag. */
+  onToggleLockAll: () => void;
+  /** Stage C: remove drawings by scope (clear flyout, confirmed). */
+  onClearScope: (scope: ClearScope) => void;
+  /** Stage C: drawing counts for the clear flyout's confirm text. */
+  getClearCounts: () => { all: number; interval: number };
   /** Mobile full-tools sheet, controlled mode: when given, the sheet
    *  opens/closes from this value (page.tsx wires the bottom-bar
    *  pen button to it); when omitted, the internal state below is
@@ -641,6 +653,30 @@ function ClearIcon() {
       <path d="M8 6V4h4v2" />
       <path d="M6.5 6l.8 11h5.4l.8-11" />
       <path d="M10 9.5v4.5M13.5 9.5v4.5" />
+    </svg>
+  );
+}
+
+/** Eye with a slash (Stage C: Hide all drawings toggle). Same
+ *  20x20 stroke style as the other bar icons. */
+function HideAllIcon() {
+  return (
+    <svg {...ICON_PROPS}>
+      <path d="M2 10s3.2-5.5 8-5.5c1.9 0 3.5.7 4.8 1.6" />
+      <path d="M18 10s-3.2 5.5-8 5.5c-1.9 0-3.5-.7-4.8-1.6" />
+      <circle cx="10" cy="10" r="2.4" />
+      <path d="M3.5 3.5l13 13" />
+    </svg>
+  );
+}
+
+/** Padlock (Stage C: Lock all drawings toggle). Same 20x20 stroke
+ *  style as the other bar icons. */
+function LockAllIcon() {
+  return (
+    <svg {...ICON_PROPS}>
+      <rect x="4.5" y="9" width="11" height="7.5" rx="1.5" />
+      <path d="M7 9V6.5a3 3 0 0 1 6 0V9" />
     </svg>
   );
 }
@@ -1405,7 +1441,11 @@ export default function DrawingBar({
   onToolChange,
   cursorMode,
   onCursorModeChange,
-  onClear,
+  globalDrawing,
+  onToggleHideAll,
+  onToggleLockAll,
+  onClearScope,
+  getClearCounts,
   sheetOpen: sheetOpenProp,
   onSheetOpenChange,
   onUndo,
@@ -1431,6 +1471,9 @@ export default function DrawingBar({
   /** Stage B (parity pass): cursor-group flyout open. One state
    *  for both floating bars (only one is visible at a time). */
   const [cursorFlyoutOpen, setCursorFlyoutOpen] = useState(false);
+  /** Stage C (parity pass): clear flyout open. One state for both
+   *  floating bars (only one is visible at a time). */
+  const [clearFlyoutOpen, setClearFlyoutOpen] = useState(false);
   /** Cursor button: exits drawing mode (the historical contract)
    *  and toggles the flyout. */
   const toggleCursorFlyout = () => {
@@ -1815,10 +1858,39 @@ export default function DrawingBar({
         >
           <KeepDrawingIcon />
         </button>
+        {/* Stage C: Hide all / Lock all (chart-level flags, page
+            owned, persisted `ptt:drawings-global`). */}
         <button
-          onClick={onClear}
-          title="清除目前商品的所有畫線"
-          aria-label="清除目前商品的所有畫線"
+          onClick={onToggleHideAll}
+          title={globalDrawing.hideAll ? '顯示全部繪圖' : '隱藏全部繪圖'}
+          aria-label={globalDrawing.hideAll ? '顯示全部繪圖' : '隱藏全部繪圖'}
+          aria-pressed={globalDrawing.hideAll}
+          data-testid="desktop-floating-hide-all"
+          className={`${FLOAT_BUTTON_BASE} ${
+            globalDrawing.hideAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+          }`}
+        >
+          <HideAllIcon />
+        </button>
+        <button
+          onClick={onToggleLockAll}
+          title={globalDrawing.lockAll ? '解鎖全部繪圖' : '鎖定全部繪圖'}
+          aria-label={globalDrawing.lockAll ? '解鎖全部繪圖' : '鎖定全部繪圖'}
+          aria-pressed={globalDrawing.lockAll}
+          data-testid="desktop-floating-lock-all"
+          className={`${FLOAT_BUTTON_BASE} ${
+            globalDrawing.lockAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+          }`}
+        >
+          <LockAllIcon />
+        </button>
+        {/* Stage C: the bare clear button is now a flyout trigger
+            (scope + confirm, one history step, undoable). */}
+        <button
+          onClick={() => setClearFlyoutOpen((v) => !v)}
+          title="移除繪圖"
+          aria-label="移除繪圖"
+          aria-expanded={clearFlyoutOpen}
           data-testid="desktop-floating-clear"
           className={`${FLOAT_BUTTON_BASE} hover:text-[#ef5350]`}
         >
@@ -1854,6 +1926,18 @@ export default function DrawingBar({
           current={cursorMode}
           onSelect={pickCursorMode}
           onClose={() => setCursorFlyoutOpen(false)}
+        />
+      )}
+      {/* Stage C: clear flyout, anchored to the right of the bar. */}
+      {clearFlyoutOpen && (
+        <ClearFlyout
+          idPrefix="desktop"
+          getCounts={getClearCounts}
+          onClear={(scope) => {
+            onClearScope(scope);
+            setClearFlyoutOpen(false);
+          }}
+          onClose={() => setClearFlyoutOpen(false)}
         />
       )}
     </div>
@@ -1967,6 +2051,42 @@ export default function DrawingBar({
         >
           <KeepDrawingIcon />
         </button>
+        {/* Stage C: Hide all / Lock all + clear flyout (the mobile
+            bar previously had none of these). */}
+        <button
+          onClick={onToggleHideAll}
+          title={globalDrawing.hideAll ? '顯示全部繪圖' : '隱藏全部繪圖'}
+          aria-label={globalDrawing.hideAll ? '顯示全部繪圖' : '隱藏全部繪圖'}
+          aria-pressed={globalDrawing.hideAll}
+          data-testid="floating-hide-all"
+          className={`${FLOAT_BUTTON_BASE} ${
+            globalDrawing.hideAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+          }`}
+        >
+          <HideAllIcon />
+        </button>
+        <button
+          onClick={onToggleLockAll}
+          title={globalDrawing.lockAll ? '解鎖全部繪圖' : '鎖定全部繪圖'}
+          aria-label={globalDrawing.lockAll ? '解鎖全部繪圖' : '鎖定全部繪圖'}
+          aria-pressed={globalDrawing.lockAll}
+          data-testid="floating-lock-all"
+          className={`${FLOAT_BUTTON_BASE} ${
+            globalDrawing.lockAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+          }`}
+        >
+          <LockAllIcon />
+        </button>
+        <button
+          onClick={() => setClearFlyoutOpen((v) => !v)}
+          title="移除繪圖"
+          aria-label="移除繪圖"
+          aria-expanded={clearFlyoutOpen}
+          data-testid="floating-clear"
+          className={`${FLOAT_BUTTON_BASE} hover:text-[#ef5350]`}
+        >
+          <ClearIcon />
+        </button>
         <button
           onClick={() => setFullSheetOpen(true)}
           title="全部畫線工具"
@@ -1997,6 +2117,18 @@ export default function DrawingBar({
           current={cursorMode}
           onSelect={pickCursorMode}
           onClose={() => setCursorFlyoutOpen(false)}
+        />
+      )}
+      {/* Stage C: clear flyout, anchored to the right of the bar. */}
+      {clearFlyoutOpen && (
+        <ClearFlyout
+          idPrefix="mobile"
+          getCounts={getClearCounts}
+          onClear={(scope) => {
+            onClearScope(scope);
+            setClearFlyoutOpen(false);
+          }}
+          onClose={() => setClearFlyoutOpen(false)}
         />
       )}
     </div>
