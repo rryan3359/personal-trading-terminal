@@ -50,7 +50,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { type KLineData } from 'klinecharts';
-import type { Interval } from '@/lib/types';
+import type { Interval, DataSourceId } from '@/lib/types';
 import { INTERVAL_LABELS } from '@/lib/types';
 import { formatPrice } from '@/lib/format';
 import type { BinanceSocketStatus } from '@/lib/ws/binance';
@@ -132,6 +132,13 @@ import {
 } from '@/lib/drawing-shift-constrain';
 import { attachShiftMeasureGesture } from '@/lib/drawing-shift-measure';
 import {
+  applyZoomToRect,
+  attachZoomDragGesture,
+  computeZoomTarget,
+  type ZoomRect,
+} from '@/lib/drawing-zoom';
+import {
+  drawingsKey,
   getLastOverlayStyle,
   getLastPositionInputs,
   getMagnetMode,
@@ -167,6 +174,13 @@ export interface ChartHandle {
 export interface ChartProps {
   symbol: string;
   interval: Interval;
+  /**
+   * Stage D (parity pass): the data source the drawings belong to.
+   * The store is keyed `${source}:${symbol}` (v4). Defaults to
+   * Binance — the only source that exists today (page passes
+   * AVAILABLE_SOURCES[0]).
+   */
+  source?: DataSourceId;
   /** Currently armed drawing tool, or null when none is armed. */
   activeTool: DrawingTool | null;
   /** Called when an interactive drawing finishes (so the toolbar can disarm). */
@@ -219,6 +233,23 @@ export interface ChartProps {
   continuousDraw?: boolean;
   /** Called when undo/redo availability changes. */
   onHistoryChange?: (canUndo: boolean, canRedo: boolean) => void;
+  /**
+   * Stage D (parity pass): Zoom-in tool armed (TV magnifier). While
+   * armed, a press-drag on empty chart area draws a selection
+   * rectangle and zooms to it; Esc or picking another tool disarms.
+   * Owned by the page.
+   */
+  zoomArmed?: boolean;
+  /** Disarm the zoom tool (Esc, another tool picked, view changed).
+   *  A successful zoom does NOT disarm it (TV: the magnifier stays
+   *  active for another zoom). */
+  onZoomDone?: () => void;
+  /**
+   * Called after a zoom drag applied (time + price range changed),
+   * so the page can clear the RangeBar highlight (the view no
+   * longer matches any preset).
+   */
+  onZoomApplied?: () => void;
 }
 
 /**
@@ -262,6 +293,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   {
     symbol,
     interval,
+    source = 'binance',
     activeTool,
     onToolDone,
     onSelectTool,
@@ -277,6 +309,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     onLastTick,
     continuousDraw = false,
     onHistoryChange,
+    zoomArmed = false,
+    onZoomDone,
+    onZoomApplied,
   },
   ref,
 ) {
@@ -293,6 +328,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   // always fetch/subscribe for the current symbol + interval.
   const symbolRef = useRef(symbol);
   const intervalRef = useRef(interval);
+  const sourceRef = useRef(source);
   const chartTypeRef = useRef(chartType);
   const indicatorsRef = useRef(indicators);
   const onToolDoneRef = useRef(onToolDone);
@@ -307,8 +343,15 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const onHistoryChangeRef = useRef(onHistoryChange);
   const onOpenAppearanceSettingsRef = useRef(onOpenAppearanceSettings);
   const onResetViewRef = useRef(onResetView);
+  const zoomArmedRef = useRef(zoomArmed);
+  const onZoomDoneRef = useRef(onZoomDone);
+  const onZoomAppliedRef = useRef(onZoomApplied);
   symbolRef.current = symbol;
   intervalRef.current = interval;
+  sourceRef.current = source;
+  zoomArmedRef.current = zoomArmed;
+  onZoomDoneRef.current = onZoomDone;
+  onZoomAppliedRef.current = onZoomApplied;
   chartTypeRef.current = chartType;
   indicatorsRef.current = indicators;
   onToolDoneRef.current = onToolDone;
@@ -370,6 +413,8 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       // while a hide/lock flag is on (live fields are effective
       // values then, not the per-overlay originals).
       (id) => globalState.shadowFor(id),
+      // Stage D: the drawings store is keyed `${source}:${symbol}`.
+      () => sourceRef.current,
     );
   }
   const persistence = persistenceRef.current;
@@ -448,6 +493,13 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const modeRef = interactionMode.modeRef;
   const measureJustDrawnRef = interactionMode.measureJustDrawnRef;
   const drawJustEndedRef = interactionMode.drawJustEndedRef;
+  // Stage D (parity pass): zoom-drag state. zoomRect is the live
+  // selection rectangle (container-relative px, null when not
+  // dragging); zoomDragJustEndedRef is the one-shot click guard —
+  // set by the drag gesture on release, consumed by the window
+  // click capture first and by handleContainerClick as fallback.
+  const [zoomRect, setZoomRect] = useState<ZoomRect | null>(null);
+  const zoomDragJustEndedRef = useRef(false);
   const transitionMode = interactionMode.transitionMode;
   const enterOverlayMode = interactionMode.enterOverlayMode;
   const exitOverlayMode = interactionMode.exitOverlayMode;
@@ -608,7 +660,8 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     const symbol = symbolRef.current;
     const interval = intervalRef.current;
     const store = loadDrawingsStore();
-    store[symbol] = snapshot;
+    // Stage D: v4 keys are `${source}:${symbol}`.
+    store[drawingsKey(sourceRef.current, symbol)] = snapshot;
     saveDrawingsStore(store);
     restoringRef.current = true;
     suppressSaveRef.current = true;
@@ -695,6 +748,8 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       getChart: () => engineRef.current?.getChart() ?? null,
       getSymbol: () => symbolRef.current,
       getInterval: () => intervalRef.current,
+      // Stage D: the drawings store is keyed `${source}:${symbol}`.
+      getSource: () => sourceRef.current,
       getActiveTool: () => activeToolRef.current,
       getContinuousDraw: () => continuousDrawRef.current,
       onToolDone: () => onToolDoneRef.current(),
@@ -858,11 +913,13 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         `${symbolRef.current}:${intervalRef.current}`
       ) {
         const store = loadDrawingsStore();
+        // Stage D: v4 keys are `${source}:${symbol}`.
+        const storeKey = drawingsKey(sourceRef.current, symbolRef.current);
         if (scope === 'all') {
-          store[symbolRef.current] = [];
+          store[storeKey] = [];
         } else {
-          const cur = store[symbolRef.current] ?? [];
-          store[symbolRef.current] = cur.filter(
+          const cur = store[storeKey] ?? [];
+          store[storeKey] = cur.filter(
             (o) => !isInView(o, intervalRef.current),
           );
         }
@@ -1062,6 +1119,13 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
           drawingController.deselect();
           return;
         }
+        // Stage D: an armed zoom tool disarms on Esc (same layer as
+        // an armed drawing tool below; the two are mutually
+        // exclusive by construction).
+        if (zoomArmedRef.current) {
+          onZoomDoneRef.current?.();
+          return;
+        }
         if (activeToolRef.current) onToolDoneRef.current();
         return;
       }
@@ -1145,12 +1209,13 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
 
   // Stage B (parity pass): effective cursor mode. An armed tool
   // always shows the crosshair (as before); otherwise the stored
-  // cursor mode applies. The wrapper's data-cursor-mode drives the
+  // cursor mode applies. Stage D: an armed zoom tool counts as an
+  // armed tool here. The wrapper's data-cursor-mode drives the
   // `!important` pointer rules in globals.css (the library sets an
   // inline cursor on its own container on every mousemove, so a
   // plain style.cursor on our container never wins).
   const effectiveCursorMode: CursorMode =
-    activeTool !== null ? 'cross' : cursorMode;
+    activeTool !== null || zoomArmed ? 'cross' : cursorMode;
 
   // Stage B: crosshair lines follow the effective cursor. Declared
   // after the appearance effect and depending on `appearance`, so an
@@ -1212,6 +1277,15 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   // (measureJustDrawnRef) must not dismiss the measure it just
   // created — at that moment mode is already Idle.
   const handleContainerClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    // Stage D: the click that ends a zoom drag must not select /
+    // deselect anything. The window click capture normally swallows
+    // it first; this is the fallback for the same event. Consumed
+    // here so a stale flag never eats a later legitimate click.
+    if (zoomDragJustEndedRef.current) {
+      zoomDragJustEndedRef.current = false;
+      mouseClickStartRef.current = null;
+      return;
+    }
     if (measureJustDrawnRef.current) {
       measureJustDrawnRef.current = false;
       mouseClickStartRef.current = null;
@@ -1422,6 +1496,52 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Stage D (parity pass): resolve a zoom drag rect to a time +
+  // price range and apply it. Returns false when the rect is too
+  // small or covers fewer than 2 bars (tool stays armed). The
+  // drag rect is container-relative; the zoom math runs in the
+  // candle pane's MAIN area (getSize 'main'), which excludes the
+  // 64px y-axis strip on the right — the pane's root size (1120)
+  // is NOT the bar space (1056; verified: from = round(to - W/s)
+  // - 1 only matches the live range with W = main width). The
+  // rect is translated by the main area's origin (0,0 today).
+  const tryZoomFromRect = (rect: ZoomRect): boolean => {
+    const engine = engineRef.current;
+    const chart = engine?.getChart() ?? null;
+    const container = containerRef.current;
+    if (!chart || !engine || !container) return false;
+    const main = chart.getSize('candle_pane', 'main');
+    const paneWidth = main?.width ?? container.clientWidth;
+    const paneHeight = main?.height ?? container.clientHeight;
+    const mainRect: ZoomRect = {
+      x1: rect.x1 - (main?.left ?? 0),
+      y1: rect.y1 - (main?.top ?? 0),
+      x2: rect.x2 - (main?.left ?? 0),
+      y2: rect.y2 - (main?.top ?? 0),
+    };
+    const target = computeZoomTarget(chart, mainRect, paneWidth, paneHeight);
+    if (!target) return false;
+    applyZoomToRect(chart, target);
+    engine.setPriceRange(target.priceFrom, target.priceTo);
+    return true;
+  };
+
+  // Stage D (parity pass): zoom-drag gesture (TV magnifier). Window
+  // capture, attached once; the press is only intercepted while
+  // zoom is armed (see lib/drawing-zoom.ts). A successful zoom
+  // leaves the tool armed (TV); Esc / tool pick / toggle / view
+  // change disarm it (page-owned).
+  useEffect(() => {
+    return attachZoomDragGesture({
+      getContainer: () => containerRef.current,
+      isArmed: () => zoomArmedRef.current,
+      dragJustEndedRef: zoomDragJustEndedRef,
+      onRectChange: (rect) => setZoomRect(rect),
+      tryZoom: tryZoomFromRect,
+      onZoomApplied: () => onZoomAppliedRef.current?.(),
+    });
+  }, []);
+
   /**
    * Touch tap-to-select fallback (mobile only — mouse/pen never take
    * this path; klinecharts only calls preventDefault, never
@@ -1584,6 +1704,23 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         style={{ backgroundColor: appearance.background }}
         data-testid="chart-container"
       />
+      {/* Stage D (parity pass): live zoom-drag rectangle (TV
+          magnifier). pointer-events-none so it never intercepts a
+          press; positioned in wrapper space, which coincides with
+          the container's origin. */}
+      {zoomRect !== null && (
+        <div
+          aria-hidden
+          data-testid="zoom-rect"
+          className="pointer-events-none absolute z-20 border border-sky-400 bg-sky-400/10"
+          style={{
+            left: Math.min(zoomRect.x1, zoomRect.x2),
+            top: Math.min(zoomRect.y1, zoomRect.y2),
+            width: Math.abs(zoomRect.x2 - zoomRect.x1),
+            height: Math.abs(zoomRect.y2 - zoomRect.y1),
+          }}
+        />
+      )}
       <ChartLegend
         symbol={symbol}
         interval={interval}

@@ -22,7 +22,10 @@ export interface RangeBarProps {
 
 export default function RangeBar({ activeRange, onRange }: RangeBarProps) {
   return (
-    <div className="flex h-8 shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap border-t border-tv-border bg-tv-workspace px-2">
+    <div
+      data-testid="range-bar"
+      className="flex h-8 shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap border-t border-tv-border bg-tv-workspace px-2"
+    >
       <div className="flex shrink-0 items-center gap-0.5">
         {RANGES.map((r) => (
           <button

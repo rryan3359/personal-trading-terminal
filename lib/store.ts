@@ -17,7 +17,11 @@ import {
   type PositionSettings,
 } from '@/lib/position-calc';
 import type { ChartType } from '@/lib/chart-config';
-import { isInterval, type Interval } from '@/lib/types';
+import {
+  isInterval,
+  type DataSourceId,
+  type Interval,
+} from '@/lib/types';
 
 export const STORAGE_KEYS = {
   watchlist: 'ptt:watchlist',
@@ -43,8 +47,18 @@ export const STORAGE_KEYS = {
   keepDrawing: 'ptt:keep-drawing',
 } as const;
 
-/** Current drawings-store format version. v1 was keyed `${symbol}:${interval}`. v2 keyed bare symbols with scope/interval. v3 replaces scope/interval with visibleIntervals + text. */
-export const DRAWINGS_VERSION = '3';
+/** Current drawings-store format version. v1 was keyed `${symbol}:${interval}`. v2 keyed bare symbols with scope/interval. v3 replaces scope/interval with visibleIntervals + text. v4 keys `${source}:${symbol}` (TV scopes drawings per symbol+exchange). */
+export const DRAWINGS_VERSION = '4';
+
+/**
+ * Drawings-store key for one source + symbol (v4). Bare-symbol keys
+ * (v3) migrate to `binance:<symbol>` on load — Binance was the only
+ * source that ever existed, so old data has no other source to
+ * belong to (see migrateDrawingsIfNeeded).
+ */
+export function drawingsKey(source: DataSourceId, symbol: string): string {
+  return `${source}:${symbol}`;
+}
 
 export function loadJSON<T>(key: string, fallback: T): T {
   try {
@@ -314,8 +328,9 @@ export interface SavedOverlay {
 }
 
 /**
- * All drawings, keyed by symbol. Each overlay carries its own scope, so
- * one symbol-level list serves every timeframe.
+ * All drawings, keyed by `${source}:${symbol}` (v4). Each overlay
+ * carries its own visibleIntervals, so one per-source symbol-level
+ * list serves every timeframe.
  */
 export type DrawingsStore = Record<string, SavedOverlay[]>;
 
@@ -355,21 +370,134 @@ function migrateOverlayToV3(
 }
 
 /**
- * One-time v1/v2 -> v3 migration. v1 keys were `${symbol}:${interval}`
- * with {name, points} overlays; v2 keys are bare symbols with scope /
+ * Merge `incoming` overlays into `target` in place, deduping by id.
+ * Same id + same {name, points} fingerprint: skip (already there).
+ * Same id but different content: re-id the incoming one so no
+ * drawing is dropped by the merge.
+ */
+function mergeOverlayLists(
+  target: SavedOverlay[],
+  incoming: SavedOverlay[],
+): SavedOverlay[] {
+  const seenIds = new Set(target.map((o) => o.id));
+  const fingerprint = (o: SavedOverlay): string =>
+    JSON.stringify({ name: o.name, points: o.points });
+  for (const o of incoming) {
+    if (typeof o?.name !== 'string' || !Array.isArray(o?.points)) continue;
+    if (!seenIds.has(o.id)) {
+      target.push(o);
+      seenIds.add(o.id);
+      continue;
+    }
+    const existing = target.find((t) => t.id === o.id);
+    if (existing !== undefined && fingerprint(existing) === fingerprint(o)) {
+      continue;
+    }
+    target.push({ ...o, id: newOverlayId() });
+  }
+  return target;
+}
+
+/**
+ * v1/v2 -> v3 normalization, extracted verbatim from the old
+ * one-shot migration (v1 keys were `${symbol}:${interval}` with
+ * {name, points} overlays; v2 keys are bare symbols with scope /
  * interval per overlay; v3 replaces scope/interval with
- * visibleIntervals. Identical v1 overlays (same symbol/name/points) are
- * deduped by JSON fingerprint. Runs once: the version marker stops
- * repeat runs, and the old ':' keys are removed so a half-done
- * migration is safe to retry. Drawings are never dropped by the
- * migration itself — only entries without a name/points are skipped.
+ * visibleIntervals). Identical v1 overlays (same symbol/name/points)
+ * are deduped by JSON fingerprint. The `:` split only applies when
+ * the suffix is a real interval — a v4 `source:symbol` key
+ * (`binance:BTCUSDT`) must never be misread as a v1 key.
+ */
+function migrateStoreToV3(old: DrawingsStore): DrawingsStore {
+  const merged: DrawingsStore = {};
+  const seen = new Set<string>();
+  for (const [key, list] of Object.entries(old)) {
+    if (!Array.isArray(list)) continue;
+    const sep = key.lastIndexOf(':');
+    const suffix = sep > 0 ? key.slice(sep + 1) : '';
+    if (sep <= 0 || !isInterval(suffix)) {
+      // Already v2/v3 format (bare symbol key) — or a scoped v4
+      // key: convert each overlay, merge into any list already
+      // built for this key (a v1 key for the same symbol may have
+      // been processed first).
+      merged[key] = mergeOverlayLists(
+        merged[key] ?? [],
+        (list as unknown as Array<Record<string, unknown>>)
+          .map(migrateOverlayToV3)
+          .filter((o): o is SavedOverlay => o !== null),
+      );
+      continue;
+    }
+    const symbol = key.slice(0, sep);
+    const interval = suffix;
+    const target = (merged[symbol] ??= []);
+    for (const o of list as unknown as Array<Record<string, unknown>>) {
+      if (typeof o?.name !== 'string' || !Array.isArray(o?.points)) continue;
+      const name =
+        o.name === 'fibonacciLine' ? 'fibonacciRetracement' : o.name;
+      const points = o.points as SavedOverlay['points'];
+      const fingerprint = JSON.stringify({ symbol, name, points });
+      if (seen.has(fingerprint)) continue;
+      seen.add(fingerprint);
+      target.push({
+        id: newOverlayId(),
+        name,
+        points,
+        visibleIntervals: [interval],
+      });
+    }
+  }
+  return merged;
+}
+
+/**
+ * v3 -> v4: drawings were keyed by bare symbol, so BTCUSDT on
+ * Binance and Bybit shared one list. Re-key to
+ * `${source}:${symbol}`; old data has no source, and Binance was
+ * the only source that ever existed, so bare keys migrate to
+ * `binance:<symbol>`. Keys already containing ':' are left alone
+ * (idempotent — a half-done migration is safe to retry). Drawings
+ * are never dropped by the migration itself — only the key changes.
+ */
+function migrateStoreToV4(store: DrawingsStore): DrawingsStore {
+  const out: DrawingsStore = {};
+  for (const [key, list] of Object.entries(store)) {
+    if (!Array.isArray(list)) continue;
+    if (key.includes(':')) {
+      out[key] = mergeOverlayLists(
+        out[key] ?? [],
+        list as SavedOverlay[],
+      );
+      continue;
+    }
+    const targetKey = drawingsKey('binance', key);
+    out[targetKey] = mergeOverlayLists(
+      out[targetKey] ?? [],
+      list as SavedOverlay[],
+    );
+  }
+  return out;
+}
+
+/**
+ * Stepwise drawings migration, run on every loadDrawingsStore().
+ * v1 keys were `${symbol}:${interval}` with {name, points}
+ * overlays; v2 keys are bare symbols with scope / interval per
+ * overlay; v3 replaces scope/interval with visibleIntervals; v4
+ * keys `${source}:${symbol}`. Runs in steps by the version marker
+ * so each step only sees the shapes it understands: the v1 split
+ * never runs on a store that already holds v4 keys. Drawings are
+ * never dropped by the migration itself — only entries without a
+ * name/points are skipped. The version marker stops repeat runs,
+ * and each step is idempotent, so a half-done migration is safe to
+ * retry.
  */
 export function migrateDrawingsIfNeeded(): void {
   try {
-    if (
-      window.localStorage.getItem(STORAGE_KEYS.drawingsVersion) ===
-      DRAWINGS_VERSION
-    ) {
+    const version = window.localStorage.getItem(
+      STORAGE_KEYS.drawingsVersion,
+    );
+    if (version === DRAWINGS_VERSION) {
       return;
     }
     const raw = window.localStorage.getItem(STORAGE_KEYS.drawings);
@@ -380,46 +508,24 @@ export function migrateDrawingsIfNeeded(): void {
       );
       return;
     }
-    const old = JSON.parse(raw) as Record<string, unknown>;
-    if (typeof old !== 'object' || old === null || Array.isArray(old)) {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       window.localStorage.setItem(
         STORAGE_KEYS.drawingsVersion,
         DRAWINGS_VERSION,
       );
       return;
     }
-    const merged: DrawingsStore = {};
-    const seen = new Set<string>();
-    for (const [key, list] of Object.entries(old)) {
-      if (!Array.isArray(list)) continue;
-      const sep = key.lastIndexOf(':');
-      if (sep <= 0) {
-        // Already v2/v3 format (bare symbol key) — convert each overlay.
-        merged[key] = (list as Array<Record<string, unknown>>)
-          .map(migrateOverlayToV3)
-          .filter((o): o is SavedOverlay => o !== null);
-        continue;
-      }
-      const symbol = key.slice(0, sep);
-      const interval = key.slice(sep + 1);
-      const target = (merged[symbol] ??= []);
-      for (const o of list as Array<Record<string, unknown>>) {
-        if (typeof o?.name !== 'string' || !Array.isArray(o?.points)) continue;
-        const name =
-          o.name === 'fibonacciLine' ? 'fibonacciRetracement' : o.name;
-        const points = o.points as SavedOverlay['points'];
-        const fingerprint = JSON.stringify({ symbol, name, points });
-        if (seen.has(fingerprint)) continue;
-        seen.add(fingerprint);
-        target.push({
-          id: newOverlayId(),
-          name,
-          points,
-          visibleIntervals: [interval],
-        });
-      }
+    let store = parsed as DrawingsStore;
+    // Step 1 (pre-v3 stores only): v1/v2 -> v3 normalization.
+    // Skipped when the marker already says '3' — a v4 key would
+    // otherwise risk the v1 `${symbol}:${interval}` split.
+    if (version !== '3') {
+      store = migrateStoreToV3(store);
     }
-    window.localStorage.setItem(STORAGE_KEYS.drawings, JSON.stringify(merged));
+    // Step 2: v3 -> v4 — re-key bare symbols to `binance:<symbol>`.
+    store = migrateStoreToV4(store);
+    window.localStorage.setItem(STORAGE_KEYS.drawings, JSON.stringify(store));
     window.localStorage.setItem(
       STORAGE_KEYS.drawingsVersion,
       DRAWINGS_VERSION,

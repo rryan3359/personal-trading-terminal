@@ -113,6 +113,7 @@ import {
 import {
   DEFAULT_OVERLAY_STYLE,
   DEFAULT_OVERLAY_TEXT,
+  drawingsKey,
   loadDrawingsStore,
   newOverlayId,
   saveDrawingsStore,
@@ -124,7 +125,11 @@ import {
   type OverlayText,
   type SavedOverlay,
 } from '@/lib/store';
-import { INTERVAL_LABELS, type Interval } from '@/lib/types';
+import {
+  INTERVAL_LABELS,
+  type DataSourceId,
+  type Interval,
+} from '@/lib/types';
 import type {
   ObjectListBatchAction,
   ObjectListItem,
@@ -332,6 +337,12 @@ export interface DrawingControllerDeps {
   getChart: () => Chart | null;
   getSymbol: () => string;
   getInterval: () => string;
+  /**
+   * Stage D (parity pass): the data source the drawings belong to.
+   * The store is keyed `${source}:${symbol}` (v4). Optional —
+   * defaults to Binance when Chart does not pass it.
+   */
+  getSource?: () => DataSourceId;
   getActiveTool: () => DrawingTool | null;
   getContinuousDraw: () => boolean;
   onToolDone: () => void;
@@ -468,6 +479,13 @@ export interface DrawingController {
 export function createDrawingController(
   deps: DrawingControllerDeps,
 ): DrawingController {
+  /**
+   * Stage D (parity pass): the drawings-store key for a symbol.
+   * The store is keyed `${source}:${symbol}` (v4); the source
+   * defaults to Binance when Chart does not pass getSource.
+   */
+  const storeKeyFor = (symbol: string): string =>
+    drawingsKey(deps.getSource?.() ?? 'binance', symbol);
   const selectedRef: { current: SelectedOverlayState | null } = {
     current: null,
   };
@@ -2166,7 +2184,7 @@ export function createDrawingController(
     let list: SavedOverlay[] = [];
     let skipped = 0;
     try {
-      const stored = loadDrawingsStore()[symbol] ?? [];
+      const stored = loadDrawingsStore()[storeKeyFor(symbol)] ?? [];
       const seenIds = new Set<string>();
       for (const o of stored) {
         const valid = validateSavedOverlay(o, seenIds);
@@ -2785,14 +2803,14 @@ export function createDrawingController(
     patch: (o: SavedOverlay) => SavedOverlay | null,
   ): boolean => {
     const store = loadDrawingsStore();
-    const list = store[deps.getSymbol()] ?? [];
+    const list = store[storeKeyFor(deps.getSymbol())] ?? [];
     const idx = list.findIndex((o) => o.id === id);
     if (idx < 0) return false;
     const next = patch(list[idx]);
     const out = [...list];
     if (next === null) out.splice(idx, 1);
     else out[idx] = next;
-    store[deps.getSymbol()] = out;
+    store[storeKeyFor(deps.getSymbol())] = out;
     saveDrawingsStore(store);
     return true;
   };
@@ -2964,13 +2982,13 @@ export function createDrawingController(
     }
     if (storedIds.length > 0) {
       const store = loadDrawingsStore();
-      const cur = store[deps.getSymbol()] ?? [];
+      const cur = store[storeKeyFor(deps.getSymbol())] ?? [];
       if (action === 'delete') {
-        store[deps.getSymbol()] = cur.filter(
+        store[storeKeyFor(deps.getSymbol())] = cur.filter(
           (o) => !storedIds.includes(o.id),
         );
       } else {
-        store[deps.getSymbol()] = cur.map((o) =>
+        store[storeKeyFor(deps.getSymbol())] = cur.map((o) =>
           storedIds.includes(o.id)
             ? {
                 ...o,

@@ -78,7 +78,7 @@ import {
 } from '@/lib/drawing-global-state';
 import { fetchSymbolList, isKnownSymbol, type SymbolInfo } from '@/lib/symbols';
 import type { Interval } from '@/lib/types';
-import { isInterval } from '@/lib/types';
+import { AVAILABLE_SOURCES, isInterval } from '@/lib/types';
 import type { BinanceSocketStatus } from '@/lib/ws/binance';
 
 const DEFAULT_WATCHLIST = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'];
@@ -93,6 +93,11 @@ export default function Home() {
   const [stockWatchlist, setStockWatchlist] = useState<string[]>([]);
   const [activeTool, setActiveTool] = useState<DrawingTool | null>(null);
   const [drawContinuous, setDrawContinuous] = useState(false);
+  /** Stage D (parity pass): Zoom-in tool armed (TV magnifier).
+   *  Owned by the page; Chart only reads it (via zoomArmedRef)
+   *  and reports Esc via onZoomDone. A successful zoom leaves it
+   *  armed; a tool pick, toggle or view change disarms it. */
+  const [zoomArmed, setZoomArmed] = useState(false);
   /** Stage B (parity pass): cursor mode (Cross / Dot / Arrow /
    *  Eraser), persisted in localStorage (`ptt:cursor-mode`).
    *  'cross' is the default (the historical behaviour). */
@@ -244,6 +249,7 @@ export default function Home() {
   const selectSymbol = useCallback((next: string) => {
     setSymbol(next);
     setActiveTool(null);
+    setZoomArmed(false);
     setActiveRange(null);
   }, []);
 
@@ -264,6 +270,7 @@ export default function Home() {
       );
       setSymbol(next);
       setActiveTool(null);
+      setZoomArmed(false);
       setActiveRange(null);
     },
     [symbolList],
@@ -335,6 +342,7 @@ export default function Home() {
       setChartType(layout.chartType);
       setAppearance(layout.appearance);
       setActiveTool(null);
+      setZoomArmed(false);
       setActiveRange(null);
     },
     [layouts],
@@ -350,9 +358,20 @@ export default function Home() {
     (tool: DrawingTool | null, continuous: boolean) => {
       setActiveTool(tool);
       setDrawContinuous(tool === null ? false : continuous);
+      // Stage D: picking a drawing tool disarms the zoom tool
+      // (the two are mutually exclusive by construction).
+      if (tool !== null) setZoomArmed(false);
     },
     [],
   );
+
+  /** Stage D: toggle the zoom tool. Arming it disarms any drawing
+   *  tool (handleToolChange(null, false)); a successful zoom does
+   *  NOT disarm it — Esc / tool pick / toggle / view change do. */
+  const toggleZoom = useCallback(() => {
+    if (!zoomArmed) handleToolChange(null, false);
+    setZoomArmed((v) => !v);
+  }, [handleToolChange, zoomArmed]);
 
   const toggleKeepDrawing = useCallback(() => {
     setKeepDrawing((v) => !v);
@@ -374,6 +393,7 @@ export default function Home() {
         onIntervalChange={(tf) => {
           setInterval(tf);
           setActiveTool(null);
+          setZoomArmed(false);
           setActiveRange(null);
         }}
         indicators={indicators}
@@ -412,6 +432,8 @@ export default function Home() {
           getClearCounts={() =>
             chartRef.current?.getClearCounts() ?? { all: 0, interval: 0 }
           }
+          zoomArmed={zoomArmed}
+          onToggleZoom={toggleZoom}
           sheetOpen={drawingSheetOpen}
           onSheetOpenChange={setDrawingSheetOpen}
           onUndo={() => chartRef.current?.undo()}
@@ -423,9 +445,13 @@ export default function Home() {
               ref={chartRef}
               symbol={symbol}
               interval={interval}
+              source={AVAILABLE_SOURCES[0]}
               activeTool={activeTool}
               onToolDone={() => setActiveTool(null)}
               onSelectTool={(tool) => handleToolChange(tool, false)}
+              zoomArmed={zoomArmed}
+              onZoomDone={() => setZoomArmed(false)}
+              onZoomApplied={() => setActiveRange(null)}
               cursorMode={cursorMode}
               onCursorModeChange={setCursorMode}
               globalDrawing={globalDrawing}
@@ -505,6 +531,7 @@ export default function Home() {
         onIntervalChange={(tf) => {
           setInterval(tf);
           setActiveTool(null);
+          setZoomArmed(false);
           setActiveRange(null);
         }}
         onOpenWatchlist={() => setMobileWatchlistOpen(true)}

@@ -141,6 +141,15 @@ export interface ChartEngine {
   setIndicators: () => void;
   applyRange: (range: RangeId) => void;
   resetView: () => void;
+  /**
+   * Stage D (parity pass): hold an absolute price range (Zoom-in
+   * tool). The displayed range becomes exactly [realFrom, realTo]:
+   * the manual range is expanded by the axis gap first, because
+   * the createRange callback deflates it back by (1 + top +
+   * bottom). Cleared by symbol/interval switches, axis
+   * double-click and resetView, like any manual range.
+   */
+  setPriceRange: (realFrom: number, realTo: number) => void;
   dispose: () => void;
 }
 
@@ -294,6 +303,7 @@ const NULL_ENGINE: ChartEngine = {
   setIndicators: () => {},
   applyRange: () => {},
   resetView: () => {},
+  setPriceRange: () => {},
   dispose: () => {},
 };
 
@@ -408,6 +418,27 @@ export function createChartEngine(
         .find((a) => a.id !== VOL_AXIS_ID) ?? null
     );
   };
+  /**
+   * Axis gap rates (top / bottom) as fractions of the displayed
+   * range. The public YAxis type does not declare `gap`; the runtime
+   * axis carries it (YAxisImp.override merges it). Fall back to the
+   * measured defaults (top 0.2 / bottom 0.1) if unreadable. Shared by
+   * priceAxisCreateRange (deflate) and setPriceRange (inflate).
+   */
+  const axisGapRates = (): { top: number; bottom: number } => {
+    const axis = getPriceAxis();
+    const gap = (
+      axis as unknown as {
+        gap?: { top?: number; bottom?: number };
+      } | null
+    )?.gap;
+    const H = chart?.getSize(CANDLE_PANE_ID)?.height ?? 0;
+    let top = gap?.top ?? 0.2;
+    let bottom = gap?.bottom ?? 0.1;
+    if (top >= 1 && H > 0) top /= H;
+    if (bottom >= 1 && H > 0) bottom /= H;
+    return { top, bottom };
+  };
   /** Price-axis range override: manual range when one is held, else auto-fit.
    *  NOTE: createRangeImp expands whatever this returns by the axis
    *  gap (default top 20% / bottom 10% of the range, index.esm.js),
@@ -422,19 +453,7 @@ export function createChartEngine(
   }) => {
     if (manualPriceRange === null) return defaultRange;
     const axis = getPriceAxis();
-    // The public YAxis type does not declare `gap`; the runtime
-    // axis carries it (YAxisImp.override merges it). Fall back to
-    // the measured defaults (top 0.2 / bottom 0.1) if unreadable.
-    const gap = (
-      axis as unknown as {
-        gap?: { top?: number; bottom?: number };
-      } | null
-    )?.gap;
-    const H = chart?.getSize(CANDLE_PANE_ID)?.height ?? 0;
-    let topRate = gap?.top ?? 0.2;
-    let bottomRate = gap?.bottom ?? 0.1;
-    if (topRate >= 1 && H > 0) topRate /= H;
-    if (bottomRate >= 1 && H > 0) bottomRate /= H;
+    const { top: topRate, bottom: bottomRate } = axisGapRates();
     const R = manualPriceRange.realTo - manualPriceRange.realFrom;
     const Rret = R / (1 + topRate + bottomRate);
     const realToRet = manualPriceRange.realTo - topRate * Rret;
@@ -475,6 +494,47 @@ export function createChartEngine(
       paneId: CANDLE_PANE_ID,
       createRange: priceAxisCreateRange,
     });
+  };
+  /**
+   * Stage D (parity pass): hold an absolute price range (Zoom-in
+   * tool). The inverse of priceAxisCreateRange's deflation: the
+   * displayed range must come out as exactly [realFrom, realTo],
+   * so the held manual range is expanded by the axis gap first
+   * (top above, bottom below). Built the same way anchoredRangeFrom
+   * builds its range (value -> real -> display conversions with the
+   * current range as base).
+   */
+  const setPriceRange = (realFrom: number, realTo: number): void => {
+    cancelChartFling();
+    if (!chart) return;
+    const axis = getPriceAxis();
+    if (!axis) return;
+    const delta = realTo - realFrom;
+    if (!(delta > 0) || !Number.isFinite(delta)) return;
+    const { top, bottom } = axisGapRates();
+    const base = axis.getRange();
+    const heldRealFrom = realFrom - bottom * delta;
+    const heldRealTo = realTo + top * delta;
+    const from = axis.realValueToValue(heldRealFrom, { range: base });
+    const to = axis.realValueToValue(heldRealTo, { range: base });
+    const displayFrom = axis.realValueToDisplayValue(heldRealFrom, {
+      range: base,
+    });
+    const displayTo = axis.realValueToDisplayValue(heldRealTo, {
+      range: base,
+    });
+    manualPriceRange = {
+      from,
+      to,
+      range: to - from,
+      realFrom: heldRealFrom,
+      realTo: heldRealTo,
+      realRange: heldRealTo - heldRealFrom,
+      displayFrom,
+      displayTo,
+      displayRange: displayTo - displayFrom,
+    };
+    applyPriceAxisRange();
   };
   /** rAF-throttled apply: a 60-120 Hz pointer must not re-layout per event. */
   const schedulePriceAxisApply = () => {
@@ -1521,6 +1581,7 @@ export function createChartEngine(
     setIndicators,
     applyRange,
     resetView,
+    setPriceRange,
     dispose: disposeEngine,
   };
 }

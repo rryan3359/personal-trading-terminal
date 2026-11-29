@@ -17,9 +17,11 @@
  * onUndo/canUndo. Desktop keeps magnet + clear on the bar (they
  * lived on the old fixed rail).
  *
- * Favorites (`ptt:favorite-tools`) and per-group last-used tools
- * (`ptt:last-used-tools`) persist in localStorage; both keys are
- * defined here in DrawingBar.tsx only, never in lib/store.ts.
+ * Favorites (`ptt:favorite-tools`) persist in localStorage; the
+ * key is defined here in DrawingBar.tsx only, never in
+ * lib/store.ts. (Stage D removed the per-group last-used writes
+ * (`ptt:last-used-tools`): written but never read since the fixed
+ * rail went away.)
  * The favorites list is shared between the desktop and mobile
  * bars (one state); both bars show them in group order.
  *
@@ -106,11 +108,13 @@ const TOOLBAR_HIDDEN_TOOLS: ReadonlySet<DrawingTool> = new Set([
   'verticalRayLine',
 ]);
 
-/** Phase 2 Step 2 localStorage keys — defined here only, never in
+/** Phase 2 Step 2 localStorage key — defined here only, never in
  *  lib/store.ts. Favorites: array of tool ids, in starred order.
- *  Last-used: group title -> last-picked tool id in that group. */
+ *  (Stage D removed the `ptt:last-used-tools` dead writes: the
+ *  group-last-picked map was written but never read since the
+ *  fixed rail went away. Stored values in localStorage are left
+ *  untouched.) */
 const FAVORITE_TOOLS_KEY = 'ptt:favorite-tools';
-const LAST_USED_TOOLS_KEY = 'ptt:last-used-tools';
 
 function loadFavoriteTools(): DrawingTool[] {
   try {
@@ -139,33 +143,6 @@ function saveFavoriteTools(ids: DrawingTool[]): void {
   }
 }
 
-function loadLastUsedTools(): Record<string, DrawingTool> {
-  try {
-    const raw = window.localStorage.getItem(LAST_USED_TOOLS_KEY);
-    if (raw === null) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
-    const known = new Set(DRAWING_TOOLS.map((t) => t.id));
-    const out: Record<string, DrawingTool> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === 'string' && known.has(v as DrawingTool) && !TOOLBAR_HIDDEN_TOOLS.has(v as DrawingTool)) {
-        out[k] = v as DrawingTool;
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function saveLastUsedTools(map: Record<string, DrawingTool>): void {
-  try {
-    window.localStorage.setItem(LAST_USED_TOOLS_KEY, JSON.stringify(map));
-  } catch {
-    // Storage full / unavailable (private mode) — non-fatal.
-  }
-}
-
 export interface DrawingBarProps {
   activeTool: DrawingTool | null;
   /** Second arg: keep the tool armed after each drawing (double-click / Shift-click). */
@@ -187,6 +164,12 @@ export interface DrawingBarProps {
   onClearScope: (scope: ClearScope) => void;
   /** Stage C: drawing counts for the clear flyout's confirm text. */
   getClearCounts: () => { all: number; interval: number };
+  /** Stage D (parity pass): Zoom-in tool armed (TV magnifier),
+   *  owned by the page. */
+  zoomArmed?: boolean;
+  /** Stage D: toggle the zoom tool (arms it + disarms any drawing
+   *  tool, or disarms it). */
+  onToggleZoom?: () => void;
   /** Mobile full-tools sheet, controlled mode: when given, the sheet
    *  opens/closes from this value (page.tsx wires the bottom-bar
    *  pen button to it); when omitted, the internal state below is
@@ -677,6 +660,17 @@ function LockAllIcon() {
     <svg {...ICON_PROPS}>
       <rect x="4.5" y="9" width="11" height="7.5" rx="1.5" />
       <path d="M7 9V6.5a3 3 0 0 1 6 0V9" />
+    </svg>
+  );
+}
+
+/** Magnifier (Stage D: Zoom-in tool toggle). Same 20x20 stroke
+ *  style as the other bar icons. */
+function ZoomIcon() {
+  return (
+    <svg {...ICON_PROPS}>
+      <circle cx="9" cy="9" r="5.5" />
+      <path d="M13.2 13.2L17.5 17.5" />
     </svg>
   );
 }
@@ -1446,6 +1440,8 @@ export default function DrawingBar({
   onToggleLockAll,
   onClearScope,
   getClearCounts,
+  zoomArmed = false,
+  onToggleZoom,
   sheetOpen: sheetOpenProp,
   onSheetOpenChange,
   onUndo,
@@ -1456,10 +1452,6 @@ export default function DrawingBar({
   const [magnet, setMagnet] = useState<MagnetMode>(() => getMagnetMode());
   /** Starred tool ids, in starred order (persisted, ptt:favorite-tools). */
   const [favorites, setFavorites] = useState<DrawingTool[]>(() => loadFavoriteTools());
-  /** Last tool picked per group (persisted, ptt:last-used-tools).
-   *  Write-only since the fixed rail went away (nothing reads it
-   *  now); the stored values are kept for a future use. */
-  const [, setLastUsed] = useState<Record<string, DrawingTool>>(() => loadLastUsedTools());
   /** Mobile: full tool list bottom sheet open. Controlled when
    *  sheetOpen is passed (page.tsx), uncontrolled otherwise. */
   const [internalSheetOpen, setInternalSheetOpen] = useState(false);
@@ -1700,19 +1692,6 @@ export default function DrawingBar({
     saveMagnetMode(next);
   };
 
-  /** Record a pick as the owning group's last-used tool (persisted
-   *  to ptt:last-used-tools). Nothing reads it since the fixed rail
-   *  went away, but the stored values are kept for a future use. */
-  const recordLastUsed = (id: DrawingTool) => {
-    const owner = TOOL_GROUPS.find((g) => g.ids.includes(id));
-    if (!owner) return;
-    setLastUsed((prev) => {
-      const next = { ...prev, [owner.title]: id };
-      saveLastUsedTools(next);
-      return next;
-    });
-  };
-
   const toggleFavorite = (id: DrawingTool) => {
     setFavorites((prev) => {
       const next = prev.includes(id)
@@ -1751,7 +1730,6 @@ export default function DrawingBar({
         }, 300),
       };
     }
-    recordLastUsed(id);
     if (!continuous && activeTool === id) {
       onToolChange(null, false);
     } else {
@@ -1883,6 +1861,21 @@ export default function DrawingBar({
           }`}
         >
           <LockAllIcon />
+        </button>
+        {/* Stage D: Zoom-in tool (TV magnifier). Arms the drag-to-
+            zoom tool; stays armed after a zoom, Esc / tool pick /
+            toggle disarms. */}
+        <button
+          onClick={onToggleZoom}
+          title={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
+          aria-label={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
+          aria-pressed={zoomArmed}
+          data-testid="desktop-floating-zoom"
+          className={`${FLOAT_BUTTON_BASE} ${
+            zoomArmed ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+          }`}
+        >
+          <ZoomIcon />
         </button>
         {/* Stage C: the bare clear button is now a flyout trigger
             (scope + confirm, one history step, undoable). */}
@@ -2076,6 +2069,19 @@ export default function DrawingBar({
           }`}
         >
           <LockAllIcon />
+        </button>
+        {/* Stage D: Zoom-in tool (TV magnifier), same as desktop. */}
+        <button
+          onClick={onToggleZoom}
+          title={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
+          aria-label={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
+          aria-pressed={zoomArmed}
+          data-testid="floating-zoom"
+          className={`${FLOAT_BUTTON_BASE} ${
+            zoomArmed ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+          }`}
+        >
+          <ZoomIcon />
         </button>
         <button
           onClick={() => setClearFlyoutOpen((v) => !v)}

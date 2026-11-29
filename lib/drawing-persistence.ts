@@ -29,12 +29,14 @@
  */
 import type { Chart } from 'klinecharts';
 import {
+  drawingsKey,
   loadDrawingsStore,
   saveDrawingsStore,
   STORAGE_KEYS,
   type LastOverlayStyle,
   type SavedOverlay,
 } from '@/lib/store';
+import type { DataSourceId } from '@/lib/types';
 import {
   isInView,
   toSavedOverlay,
@@ -115,6 +117,14 @@ export function createDrawingPersistence(
   getGlobalShadow?: (
     id: string,
   ) => { visible: boolean; lock: boolean } | undefined,
+  /**
+   * Stage D (parity pass): the data source the drawings belong to.
+   * The store is keyed `${source}:${symbol}` (v4), so the same
+   * symbol on Binance and Bybit keeps separate drawings. Read at
+   * call time, like the other getters. Defaults to Binance — the
+   * only source that exists today.
+   */
+  getSource: () => DataSourceId = () => 'binance',
 ): DrawingPersistence {
   /**
    * G-05: true once the stored drawings JSON was found corrupt, so
@@ -133,7 +143,8 @@ export function createDrawingPersistence(
     interval: string,
   ): SavedOverlay[] => {
     const store = loadDrawingsStore();
-    const stored = store[symbol] ?? [];
+    // Stage D: v4 keys are `${source}:${symbol}`.
+    const stored = store[drawingsKey(getSource(), symbol)] ?? [];
     const others = stored.filter((o) => !isInView(o, interval));
     const chart = getChart();
     if (!chart) return stored;
@@ -197,7 +208,11 @@ export function createDrawingPersistence(
       // the write attempt; the read-back check below reports it.
     }
     const store = loadDrawingsStore();
-    store[symbol] = readMergedList(symbol, interval);
+    // Stage D: v4 keys are `${source}:${symbol}`.
+    store[drawingsKey(getSource(), symbol)] = readMergedList(
+      symbol,
+      interval,
+    );
     const intended = JSON.stringify(store);
     saveDrawingsStore(store);
     // G-12: verify the write landed — a silent quota / private-mode
