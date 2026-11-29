@@ -128,6 +128,7 @@ import { DrawingMultiSelect } from '@/lib/drawing-multiselect';
 import type { CursorMode } from '@/lib/cursor-mode';
 import {
   applyShiftConstrain,
+  applyShiftShapeConstrain,
   isConstrainableTool,
 } from '@/lib/drawing-shift-constrain';
 import { attachShiftMeasureGesture } from '@/lib/drawing-shift-measure';
@@ -203,8 +204,16 @@ export interface ChartProps {
    * re-imposes them after restores / draw ends / undo rebuilds).
    */
   globalDrawing: GlobalDrawingFlags;
-  /** Stage B: switch the cursor mode (flyout pick, Alt+C). */
+  /** Stage B: switch the cursor mode (flyout pick). Alt+C used to
+   *  select the cross cursor; Stage E rebinds it to the Cross Line
+   *  tool, so the cursor is flyout-only now. */
   onCursorModeChange: (mode: CursorMode) => void;
+  /**
+   * Stage E: toggle the page-owned Hide all flag (Ctrl+Alt+H). Same
+   * setter the toolbar button uses; the hotkeys module calls it
+   * through a ref, so the prop is optional for older callers.
+   */
+  onToggleHideAll?: () => void;
   /** Indicator names currently enabled, e.g. ["MA", "VOL"]. */
   indicators: string[];
   /** Candle render style: 蠟燭圖 / 美國線 / 面積圖. */
@@ -299,6 +308,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     onSelectTool,
     cursorMode,
     onCursorModeChange,
+    onToggleHideAll,
     globalDrawing,
     indicators,
     chartType,
@@ -335,6 +345,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const onSelectToolRef = useRef(onSelectTool);
   const cursorModeRef = useRef(cursorMode);
   const onCursorModeChangeRef = useRef(onCursorModeChange);
+  const onToggleHideAllRef = useRef(onToggleHideAll);
   const globalDrawingRef = useRef(globalDrawing);
   const onConnectionStatusRef = useRef(onConnectionStatus);
   const onLastTickRef = useRef(onLastTick);
@@ -358,6 +369,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   onSelectToolRef.current = onSelectTool;
   cursorModeRef.current = cursorMode;
   onCursorModeChangeRef.current = onCursorModeChange;
+  onToggleHideAllRef.current = onToggleHideAll;
   globalDrawingRef.current = globalDrawing;
   onConnectionStatusRef.current = onConnectionStatus;
   onLastTickRef.current = onLastTick;
@@ -790,6 +802,12 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       isShiftHeld: () => hotkeysRef.current?.isShiftHeld() ?? false,
       onDrawingPreview: (chart, overlay) => {
         if (!hotkeysRef.current?.isShiftHeld()) return;
+        // Stage E: Shift while drawing a rectangle / ellipse
+        // constrains the box to a square / circle.
+        if (overlay.name === 'rectangle' || overlay.name === 'ellipse') {
+          applyShiftShapeConstrain(chart, overlay);
+          return;
+        }
         if (!isConstrainableTool(overlay.name)) return;
         applyShiftConstrain(chart, overlay);
       },
@@ -811,14 +829,14 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       getMode: () => modeRef.current,
       isDialogOpen: () => dialogOpenRef.current,
       hasSelection: () => drawingController.getSelected() !== null,
-      getSelectedSaved: () => drawingController.getSelectedSaved(),
-      pasteSaved: (saved, offset) =>
-        drawingController.pasteSaved(saved, offset),
+      getSelectedSavedList: () => drawingController.getSelectedSavedList(),
+      pasteSavedList: (savedList, offset) =>
+        drawingController.pasteSavedList(savedList, offset),
+      toggleHideAll: () => onToggleHideAllRef.current?.(),
+      nudgeSelected: (dir) => drawingController.nudgeSelected(dir),
       redo: () => redo(),
       selectTool: (tool) => onSelectToolRef.current?.(tool),
       disarm: () => onToolDoneRef.current(),
-      setCursorMode: (mode) =>
-        onCursorModeChangeRef.current?.(mode),
     });
   }
 

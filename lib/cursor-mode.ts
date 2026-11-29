@@ -29,10 +29,11 @@ export const CURSOR_MODE_KEY = 'ptt:cursor-mode';
 export const CURSOR_MODES: Array<{
   id: CursorMode;
   label: string;
-  /** Hotkey hint shown in the flyout (only Cross has one). */
+  /** Hotkey hint shown in the flyout (none: Stage E moved Alt+C to
+   *  the Cross Line drawing tool, so the cursor is flyout-only). */
   hint?: string;
 }> = [
-  { id: 'cross', label: '十字游標', hint: 'Alt+C' },
+  { id: 'cross', label: '十字游標' },
   { id: 'dot', label: '圓點游標' },
   { id: 'arrow', label: '箭頭游標' },
   { id: 'eraser', label: '橡皮擦' },

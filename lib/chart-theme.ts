@@ -235,6 +235,64 @@ export function hexToRgba(hex: string, alpha: number): string {
 }
 
 let rectangleRegistered = false;
+let crossLineRegistered = false;
+
+/**
+ * Stage E: register the custom "crossLine" overlay once per page
+ * load (TV's Cross Line tool; klinecharts 10.1.1 has no built-in).
+ * One point (the click) -> a full-width horizontal line + a
+ * full-height vertical line through it, same figure pattern as the
+ * built-in horizontalStraightLine / verticalStraightLine (bounding
+ * width / height). Colour / size / line style come from the
+ * overlay itself (styles.line), so the edit bar can change them per
+ * overlay. The Y-axis price label and X-axis time label are the
+ * library's default axis figures (needDefault* true, shown for the
+ * clicked overlay like every other line tool); the controller turns
+ * the price label on by default for this tool (defaultPriceLabel).
+ */
+export function registerCrossLineOverlay(): void {
+  if (crossLineRegistered) return;
+  crossLineRegistered = true;
+
+  registerOverlay({
+    name: 'crossLine',
+    onRightClick: preventOverlayRightClickDelete,
+    totalStep: 2,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: ({ coordinates, bounding, overlay }) => {
+      if (coordinates.length < 1) return [];
+      const c = coordinates[0];
+      const line = overlay.styles?.line;
+      const color = line?.color ?? '#2962ff';
+      const size = line?.size ?? 1;
+      const style = line?.style ?? 'solid';
+      return [
+        {
+          type: 'line',
+          attrs: {
+            coordinates: [
+              { x: 0, y: c.y },
+              { x: bounding.width, y: c.y },
+            ],
+          },
+          styles: { color, size, style },
+        },
+        {
+          type: 'line',
+          attrs: {
+            coordinates: [
+              { x: c.x, y: 0 },
+              { x: c.x, y: bounding.height },
+            ],
+          },
+          styles: { color, size, style },
+        },
+      ] as never;
+    },
+  });
+}
 
 /**
  * Register the custom "rectangle" overlay once per page load.

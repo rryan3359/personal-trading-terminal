@@ -21,13 +21,19 @@ import type { Chart, Overlay } from 'klinecharts';
 
 /** 2-point line tools whose angle Shift constrains. Horizontal /
  *  vertical variants are already axis-locked and priceLine is a
- *  single point, so they are not listed. */
+ *  single point, so they are not listed. Stage E extends the
+ *  constraint to the channel tools' first segment
+ *  (parallelStraightLine / priceChannelLine are 3-point, fibChannel
+ *  is 2-point; applyShiftConstrain only ever moves p1 around p0). */
 export function isConstrainableTool(tool: string): boolean {
   return (
     tool === 'segment' ||
     tool === 'straightLine' ||
     tool === 'rayLine' ||
-    tool === 'arrow'
+    tool === 'arrow' ||
+    tool === 'parallelStraightLine' ||
+    tool === 'priceChannelLine' ||
+    tool === 'fibChannel'
   );
 }
 
@@ -126,6 +132,52 @@ export function applyShiftConstrain(chart: Chart, overlay: Overlay): void {
   if (!next) return;
   p1.timestamp = next.timestamp;
   p1.value = next.value;
+}
+
+/**
+ * Stage E: Shift while drawing a rectangle / ellipse constrains the
+ * bounding box to a square (rectangle) / circle (ellipse). Same
+ * pattern as applyShiftConstrain: mutate the preview point in place
+ * (p1 around the p0 anchor), in pixels, keeping the drag direction:
+ * the side is the larger of |dx| / |dy|, with each sign preserved.
+ * No-op for other tools, fewer than 2 usable points, or a zero-size
+ * preview.
+ */
+export function applyShiftShapeConstrain(
+  chart: Chart,
+  overlay: Overlay,
+): void {
+  if (overlay.name !== 'rectangle' && overlay.name !== 'ellipse') return;
+  const pts = overlay.points;
+  if (pts.length < 2) return;
+  const p0 = pts[0];
+  const p1 = pts[1];
+  if (
+    p0?.timestamp === undefined ||
+    p0?.value === undefined ||
+    p1?.timestamp === undefined ||
+    p1?.value === undefined
+  ) {
+    return;
+  }
+  const px = toPixels(chart, [
+    { timestamp: p0.timestamp, value: p0.value },
+    { timestamp: p1.timestamp, value: p1.value },
+  ]);
+  if (!px) return;
+  const dx = px[1].x - px[0].x;
+  const dy = px[1].y - px[0].y;
+  const side = Math.max(Math.abs(dx), Math.abs(dy));
+  if (side < 1) return;
+  const next = fromPixels(chart, [
+    {
+      x: px[0].x + Math.sign(dx) * side,
+      y: px[0].y + Math.sign(dy) * side,
+    },
+  ]);
+  if (!next) return;
+  p1.timestamp = next[0].timestamp;
+  p1.value = next[0].value;
 }
 
 export type SavedPoint = { timestamp?: number; value?: number };

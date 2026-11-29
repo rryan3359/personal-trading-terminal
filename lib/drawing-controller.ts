@@ -111,6 +111,14 @@ import {
   isConstrainableTool,
 } from '@/lib/drawing-shift-constrain';
 import {
+  computeDragDelta,
+  dominantAxis,
+  lockPointsToAxis,
+  shiftPoints,
+  type AxisLock,
+} from '@/lib/drawing-axis-lock';
+import { nudgeStepFor, type NudgeDirection } from '@/lib/drawing-nudge';
+import {
   DEFAULT_OVERLAY_STYLE,
   DEFAULT_OVERLAY_TEXT,
   drawingsKey,
@@ -236,6 +244,9 @@ function defaultPriceLabel(name: string): boolean {
   return (
     isHorizontalTool(name) ||
     name === 'rectangle' ||
+    // Stage E: the cross line's horizontal arm is a price line, so
+    // its Y-axis price label defaults on like the other line tools.
+    name === 'crossLine' ||
     isPositionTool(name) ||
     isFibTool(name)
   );
@@ -332,6 +343,16 @@ const textAnnotationId = (mainId: string): string => `${mainId}:text`;
  */
 const BAR_COMPAT_CLICK_SUPPRESS_MS = 300;
 
+/**
+ * Stage E (item 5): pointer displacement (px) before the Shift axis
+ * lock engages on a whole-overlay drag. Below it the overlay follows
+ * the raw pointer; once engaged the axis is held for the drag.
+ */
+const AXIS_LOCK_MIN_PX = 4;
+
+/** Stage E (item 3): quiet window (ms) that ends an arrow-key nudge burst. */
+const NUDGE_BURST_MS = 400;
+
 /** Dependencies injected by Chart (all read at call time, never captured). */
 export interface DrawingControllerDeps {
   getChart: () => Chart | null;
@@ -417,16 +438,22 @@ export interface DrawingController {
   ) => void;
   deleteSelected: () => void;
   copySelected: () => void;
-  /** Stage A (parity pass): the selected drawing as a SavedOverlay (for Ctrl+C). */
-  getSelectedSaved: () => SavedOverlay | null;
+  /** Stage E (item 8): every selected drawing as SavedOverlays (for Ctrl+C). */
+  getSelectedSavedList: () => SavedOverlay[];
   /**
-   * Stage A (parity pass): paste a SavedOverlay copy shifted by
-   * offsetPx (Ctrl+V). New id, lock cleared, one history step.
+   * Stage E (item 8): paste SavedOverlay copies shifted by offsetPx
+   * (Ctrl+V). One history step for the whole paste; the pasted set
+   * stays selected.
    */
-  pasteSaved: (
-    saved: SavedOverlay,
+  pasteSavedList: (
+    savedList: SavedOverlay[],
     offsetPx: { x: number; y: number },
   ) => void;
+  /**
+   * Stage E (item 3): move every selected drawing one arrow-key step.
+   * Returns true when anything moved.
+   */
+  nudgeSelected: (dir: NudgeDirection) => boolean;
   bringToFront: () => void;
   sendToBack: () => void;
   syncTextAnnotation: (mainId: string) => void;
@@ -568,6 +595,33 @@ export function createDrawingController(
    */
   const cloneDragRef: {
     current: { cloneId: string; originalId: string } | null;
+  } = { current: null };
+  /**
+   * Stage E (item 5): live Shift axis lock for a whole-overlay drag.
+   * Decided once per drag — on the first move frame whose pointer
+   * displacement exceeds AXIS_LOCK_MIN_PX — from the dominant axis
+   * of the total press -> pointer displacement, and held for the
+   * rest of the drag. Cleared when Shift is released mid-drag (the
+   * lock is a live modifier: the overlay follows the raw pointer
+   * again), at move end, and on removal. The move-end 45° constrain
+   * and the horizontal-lock release compensation both read it.
+   */
+  const axisLockRef: {
+    current: { id: string; axis: AxisLock } | null;
+  } = { current: null };
+  /**
+   * Stage E (item 3): arrow-key nudge burst. The first press of a
+   * burst snapshots the pre-burst list; further presses within
+   * NUDGE_BURST_MS of the previous one extend the same burst, and
+   * the snapshot is pushed as ONE history step when the burst goes
+   * quiet. The timer only pushes to the history manager (no chart
+   * access), so firing after unmount is harmless.
+   */
+  const nudgeBurstRef: {
+    current: {
+      snapshot: SavedOverlay[];
+      timer: ReturnType<typeof setTimeout>;
+    } | null;
   } = { current: null };
   /**
    * P5 (TV Parity Audit Phase C) hover highlight state. The library
@@ -1710,6 +1764,10 @@ export function createDrawingController(
         dragPressRawRef.current.delete(e.overlay.id);
         // Stage A: same for a Ctrl+drag clone of an interrupted drag.
         cloneDragRef.current = null;
+        // Stage E: same for the axis lock of an interrupted drag.
+        if (axisLockRef.current?.id === e.overlay.id) {
+          axisLockRef.current = null;
+        }
         if (deps.restoringRef.current || deps.suppressSaveRef.current) return;
         persistDrawings(deps.getSymbol(), deps.getInterval());
       },
@@ -1827,6 +1885,131 @@ export function createDrawingController(
           }
         }
       },
+      onPressedMoving: (e) => {
+        // Stage E (items 5 + 7): live whole-drag handling. The
+        // library updates the pressed overlay's points BEFORE calling
+        // this (pressedMouseMoveEvent in klinecharts 10.1.1), so
+        // e.overlay.points are the fresh live points; an override
+        // here renders this frame, and the next move event
+        // recomputes from the press-start snapshot and is corrected
+        // again — the same one-frame-lag pattern as the draw-preview
+        // constrain. Anchor drags (mode Resizing) keep the existing
+        // move-end 45° behaviour and never enter here; a refused
+        // press-start (no snapshot) or a restore is a no-op.
+        if (deps.restoringRef.current) return;
+        if (deps.mode.modeRef.current !== 'Moving') return;
+        if (saved.name === MEASURE_NAME) return;
+        const snapshot = deps.history.peekMoveStartSnapshot();
+        if (!snapshot) return;
+        const before = snapshot.find((o) => o.id === e.overlay.id);
+        if (!before) return;
+        const live = e.overlay.points as Array<{
+          timestamp?: number;
+          value?: number;
+        }>;
+        // Item 5: Shift axis lock, whole drags of non-position tools
+        // only. The lock is decided once per drag from the dominant
+        // axis of the total press -> pointer displacement; releasing
+        // Shift mid-drag clears it and the overlay follows the raw
+        // pointer again. Position tools own their translation via
+        // the figure callback and are excluded by the spec.
+        const isShift = deps.isShiftHeld?.() ?? false;
+        if (isShift && !isPositionTool(saved.name)) {
+          const pressRaw = dragPressRawRef.current.get(e.overlay.id);
+          if (
+            pressRaw !== undefined &&
+            typeof e.x === 'number' &&
+            typeof e.y === 'number'
+          ) {
+            const dxPx = e.x - pressRaw.x;
+            const dyPx = e.y - pressRaw.y;
+            const locked = axisLockRef.current;
+            if (locked?.id === e.overlay.id) {
+              e.chart.overrideOverlay({
+                id: e.overlay.id,
+                points: lockPointsToAxis(before.points, live, locked.axis),
+              });
+            } else if (
+              Math.abs(dxPx) > AXIS_LOCK_MIN_PX ||
+              Math.abs(dyPx) > AXIS_LOCK_MIN_PX
+            ) {
+              const axis = dominantAxis(dxPx, dyPx);
+              axisLockRef.current = { id: e.overlay.id, axis };
+              e.chart.overrideOverlay({
+                id: e.overlay.id,
+                points: lockPointsToAxis(before.points, live, axis),
+              });
+            }
+          }
+        } else if (axisLockRef.current?.id === e.overlay.id) {
+          // Shift released mid-drag: the lock is a live modifier.
+          axisLockRef.current = null;
+        }
+        // Item 7: move every other selected, unlocked overlay by the
+        // same delta as the pressed overlay (after the axis lock
+        // above, so a locked drag moves its followers locked too).
+        // One history snapshot at move end covers the whole gesture.
+        const selectedIds = new Set<string>();
+        if (selectedRef.current) selectedIds.add(selectedRef.current.id);
+        for (const id of deps.multiSelect?.getIds() ?? []) {
+          selectedIds.add(id);
+        }
+        selectedIds.delete(e.overlay.id);
+        if (selectedIds.size === 0) {
+          syncTextAnnotation(e.overlay.id);
+          return;
+        }
+        const afterLive = e.overlay.points as Array<{
+          timestamp?: number;
+          value?: number;
+        }>;
+        const delta = computeDragDelta(before.points, afterLive);
+        if (!delta) {
+          syncTextAnnotation(e.overlay.id);
+          return;
+        }
+        for (const id of selectedIds) {
+          const followerBefore = snapshot.find((o) => o.id === id);
+          if (!followerBefore) continue;
+          if (followerBefore.lock === true) continue;
+          if (followerBefore.name === MEASURE_NAME) continue;
+          if (id.endsWith(':text')) continue;
+          const followerLive = e.chart.getOverlays({ id })[0];
+          if (!followerLive) continue;
+          if (followerLive.lock === true) continue;
+          const points = shiftPoints(
+            followerBefore.points,
+            delta.dtMs,
+            delta.dv,
+          );
+          if (isPositionTool(followerBefore.name)) {
+            // The figure callback only translates posBoxLeft while
+            // the drag mark is set for the pressed overlay; the
+            // follower has no mark, so shift the box edge here (same
+            // as pasteSaved) and the callback treats the write as a
+            // normalise (cache only, no translation).
+            const ext = (followerLive.extendData ?? {}) as Record<
+              string,
+              unknown
+            >;
+            const boxLeft =
+              typeof ext.posBoxLeft === 'number'
+                ? ext.posBoxLeft + delta.dtMs
+                : undefined;
+            e.chart.overrideOverlay({
+              id,
+              points,
+              ...(boxLeft !== undefined
+                ? { extendData: { ...ext, posBoxLeft: boxLeft } }
+                : {}),
+            });
+          } else {
+            e.chart.overrideOverlay({ id, points });
+          }
+          syncTextAnnotation(id);
+        }
+        syncTextAnnotation(e.overlay.id);
+      },
       onPressedMoveEnd: (e) => {
         // Clear the drag mark first: the early returns below must
         // not leave it set, or a later dialog edit on this overlay
@@ -1897,10 +2080,20 @@ export function createDrawingController(
         // points when e.overlay is live (and the comparison stays
         // correct when it is not: a drag that moved points still
         // pushes, a plain click still does not).
+        // Stage E: skip it for a horizontal Shift axis lock — the
+        // compensation rewrites the value from the raw press ->
+        // release delta, which would break the lock (value pinned
+        // to the pre-drag snapshot). A vertical lock keeps it: it
+        // only touches the value, which is exactly the locked
+        // component.
+        const axisLocked = axisLockRef.current;
         if (
           pressRaw !== undefined &&
           typeof e.x === 'number' &&
-          typeof e.y === 'number'
+          typeof e.y === 'number' &&
+          !(
+            axisLocked?.id === e.overlay.id && axisLocked.axis === 'x'
+          )
         ) {
           applyDragReleaseCompensation(
             e.chart,
@@ -1917,10 +2110,14 @@ export function createDrawingController(
         // comparison below sees the constrained points and one undo
         // step covers the constrained move. The points are copied
         // first: toSavedOverlay returns the live array by reference.
+        // Stage E: skip when the live axis lock ran this drag — the
+        // 45° snap would fight the lock (a 30° drag snaps to 45°,
+        // the lock says 0°); the lock already constrained it.
         if (
           deps.isShiftHeld?.() &&
           snapshot &&
-          isConstrainableTool(saved.name)
+          isConstrainableTool(saved.name) &&
+          axisLockRef.current?.id !== e.overlay.id
         ) {
           const beforePts = snapshot.find(
             (o) => o.id === e.overlay.id,
@@ -1940,6 +2137,79 @@ export function createDrawingController(
                 id: e.overlay.id,
                 points: afterPoints,
               });
+            }
+          }
+        }
+        // Stage E item 7: the followers were moved live by the
+        // pre-correction delta, but the compensation above rewrote
+        // the pressed overlay's values to the raw press -> release
+        // delta (removing the magnet press-snap offset) and the
+        // 45° constrain above may have reshaped it — so the set
+        // would no longer move as one rigid unit. Re-apply the
+        // pressed overlay's FINAL rigid delta (its point-0 move:
+        // the drag translates rigidly, and the compensation's value
+        // shift is uniform, so point 0 carries the whole
+        // translation) from the pre-drag snapshot to every other
+        // selected overlay. A no-op when nothing was corrected.
+        // Position followers also get posBoxLeft shifted by the
+        // entry-point time delta (from the snapshot's original, not
+        // incrementally). Runs before the clone hand-off below, so
+        // a clone takes the same final delta as its followers; one
+        // history step still covers the gesture (snapshot push).
+        if (snapshot) {
+          const pressedBefore = snapshot.find((o) => o.id === e.overlay.id);
+          const pressedLive = e.chart.getOverlays({ id: e.overlay.id })[0];
+          const pb0 = pressedBefore?.points[0];
+          const pl0 = pressedLive?.points[0];
+          if (
+            pressedBefore !== undefined &&
+            pressedLive !== undefined &&
+            typeof pb0?.timestamp === 'number' &&
+            typeof pb0?.value === 'number' &&
+            typeof pl0?.timestamp === 'number' &&
+            typeof pl0?.value === 'number'
+          ) {
+            const dtMs = pl0.timestamp - pb0.timestamp;
+            const dv = pl0.value - pb0.value;
+            const followerIds = new Set<string>();
+            if (selectedRef.current) followerIds.add(selectedRef.current.id);
+            for (const id of deps.multiSelect?.getIds() ?? []) {
+              followerIds.add(id);
+            }
+            followerIds.delete(e.overlay.id);
+            for (const id of followerIds) {
+              const fb = snapshot.find((o) => o.id === id);
+              if (
+                !fb ||
+                fb.lock === true ||
+                fb.name === MEASURE_NAME ||
+                id.endsWith(':text')
+              ) {
+                continue;
+              }
+              const fl = e.chart.getOverlays({ id })[0];
+              if (!fl || fl.lock === true || fl.points.length !== fb.points.length) {
+                continue;
+              }
+              const pts = shiftPoints(fb.points, dtMs, dv);
+              if (isPositionTool(fb.name)) {
+                const ext = (fl.extendData ?? {}) as Record<string, unknown>;
+                const origBox = (
+                  fb.extendData as Record<string, unknown> | undefined
+                )?.posBoxLeft;
+                const boxLeft =
+                  typeof origBox === 'number' ? origBox + dtMs : undefined;
+                e.chart.overrideOverlay({
+                  id,
+                  points: pts,
+                  ...(boxLeft !== undefined
+                    ? { extendData: { ...ext, posBoxLeft: boxLeft } }
+                    : {}),
+                });
+              } else {
+                e.chart.overrideOverlay({ id, points: pts });
+              }
+              syncTextAnnotation(id);
             }
           }
         }
@@ -2016,6 +2286,10 @@ export function createDrawingController(
           selectedRef.current?.id === e.overlay.id
         ) {
           refreshSelected(e.overlay.id);
+        }
+        // Stage E: the axis lock belongs to this drag only.
+        if (axisLockRef.current?.id === e.overlay.id) {
+          axisLockRef.current = null;
         }
       },
       onRightClick: (e) => {
@@ -2610,40 +2884,47 @@ export function createDrawingController(
     refreshObjectList();
   };
 
-  /** Stage A (parity pass): the selected drawing as a SavedOverlay (for Ctrl+C). */
-  const getSelectedSaved = (): SavedOverlay | null => {
-    const cur = selectedRef.current;
-    if (!cur) return null;
+  /**
+   * Stage E (item 8): every selected drawing as SavedOverlays (for
+   * Ctrl+C). Primary first, then the canvas multi-select set,
+   * de-duplicated. Measure and ':text' companions never survive
+   * toSavedOverlay (null) and are skipped.
+   */
+  const getSelectedSavedList = (): SavedOverlay[] => {
+    const ids: string[] = [];
+    if (selectedRef.current) ids.push(selectedRef.current.id);
+    for (const id of deps.multiSelect?.getIds() ?? []) {
+      if (!ids.includes(id)) ids.push(id);
+    }
     const chart = deps.getChart();
-    if (!chart) return null;
-    const o = chart.getOverlays({ id: cur.id })[0];
-    if (!o) return null;
-    return toSavedOverlay(o, lineParsers);
+    if (!chart || ids.length === 0) return [];
+    const out: SavedOverlay[] = [];
+    for (const id of ids) {
+      const o = chart.getOverlays({ id })[0];
+      if (!o) continue;
+      const saved = toSavedOverlay(o, lineParsers);
+      if (saved) out.push(saved);
+    }
+    return out;
   };
 
   /**
-   * Stage A (parity pass): paste a SavedOverlay copy shifted by
-   * offsetPx (Ctrl+V). Same shape as copySelected, plus a pixel
-   * offset: points are round-tripped through convertToPixel /
-   * convertFromPixel (pane-relative, no filter). Position tools also
-   * shift ext.posBoxLeft by the entry point's timestamp delta, so
-   * the statistics box stays glued to the pasted entry. Measure is
-   * never persisted, so it is never pasted. New id, lock cleared,
-   * one history step, and the copy stays selected.
+   * Shift a saved overlay's points by a pixel offset (Ctrl+V):
+   * points are round-tripped through convertToPixel /
+   * convertFromPixel (pane-relative, no filter). Returns null when
+   * the points cannot be shifted (empty, or unusable coordinates).
    */
-  const pasteSaved = (
+  const shiftSavedPoints = (
+    chart: Chart,
     saved: SavedOverlay,
     offsetPx: { x: number; y: number },
-  ) => {
-    if (saved.name === MEASURE_NAME) return;
-    const chart = deps.getChart();
-    if (!chart) return;
+  ): Array<{ timestamp: number; value: number }> | null => {
     const src = saved.points;
     if (
       src.length === 0 ||
       src.some((p) => p.timestamp === undefined || p.value === undefined)
     ) {
-      return;
+      return null;
     }
     const px = chart.convertToPixel(
       src.map((p) => ({
@@ -2655,7 +2936,7 @@ export function createDrawingController(
       x?: number;
       y?: number;
     }>;
-    if (coords.length !== src.length) return;
+    if (coords.length !== src.length) return null;
     const shifted = coords.map((c) => ({
       x: (c.x ?? 0) + offsetPx.x,
       y: (c.y ?? 0) + offsetPx.y,
@@ -2665,48 +2946,183 @@ export function createDrawingController(
       timestamp?: number;
       value?: number;
     }>;
-    if (backArr.length !== src.length) return;
-    const newPoints = backArr.map((p, i) => ({
+    if (backArr.length !== src.length) return null;
+    return backArr.map((p, i) => ({
       timestamp: p.timestamp ?? (src[i].timestamp as number),
       value: p.value ?? (src[i].value as number),
     }));
-    let extendData = saved.extendData;
-    if (
-      isPositionTool(saved.name) &&
-      extendData &&
-      typeof (extendData as Record<string, unknown>).posBoxLeft === 'number'
-    ) {
-      const dt =
-        newPoints[0].timestamp - (src[0].timestamp as number);
-      extendData = {
-        ...extendData,
-        posBoxLeft:
-          ((extendData as Record<string, unknown>).posBoxLeft as number) + dt,
-      };
-    }
+  };
+
+  /**
+   * Stage E (item 8): paste SavedOverlay copies shifted by
+   * offsetPx (Ctrl+V). Same shape as copySelected, plus a pixel
+   * offset (see shiftSavedPoints). Position tools also shift
+   * ext.posBoxLeft by the entry point's timestamp delta, so the
+   * statistics box stays glued to the pasted entry. Measure is
+   * never persisted, so it is never pasted. Every copy gets a new
+   * id, lock cleared, zLevel above the current max (in list order,
+   * so the pasted set keeps its internal order); the whole paste
+   * is ONE history step, and the pasted set stays selected
+   * (primary = first paste, multi-select = the whole set).
+   */
+  const pasteSavedList = (
+    savedList: SavedOverlay[],
+    offsetPx: { x: number; y: number },
+  ) => {
+    const list = savedList.filter((s) => s.name !== MEASURE_NAME);
+    if (list.length === 0) return;
+    const chart = deps.getChart();
+    if (!chart) return;
+    const shifted = list
+      .map((saved) => ({
+        saved,
+        points: shiftSavedPoints(chart, saved, offsetPx),
+      }))
+      .filter(
+        (
+          e,
+        ): e is {
+          saved: SavedOverlay;
+          points: Array<{ timestamp: number; value: number }>;
+        } => e.points !== null,
+      );
+    if (shifted.length === 0) return;
     pushHistory();
-    const maxZ = chart
+    let maxZ = chart
       .getOverlays()
       .reduce((m, ov) => Math.max(m, ov.zLevel ?? 0), 0);
-    const copy: SavedOverlay = {
-      ...saved,
-      id: newOverlayId(),
-      lock: false,
-      zLevel: maxZ + 1,
-      points: newPoints,
-      extendData,
-    };
-    const id = chart.createOverlay(overlayCreate(copy));
-    if (typeof id === 'string') {
-      syncTextAnnotation(id);
-      // Stage C: the pasted copy takes the effective global values,
-      // and the selection collapses to it alone.
-      applyGlobalState();
-      refreshSelected(id);
-      deps.multiSelect?.replace([id]);
+    const newIds: string[] = [];
+    for (const { saved, points: newPoints } of shifted) {
+      let extendData = saved.extendData;
+      if (
+        isPositionTool(saved.name) &&
+        extendData &&
+        typeof (extendData as Record<string, unknown>).posBoxLeft ===
+          'number'
+      ) {
+        const dt =
+          newPoints[0].timestamp - (saved.points[0].timestamp as number);
+        extendData = {
+          ...extendData,
+          posBoxLeft:
+            ((extendData as Record<string, unknown>).posBoxLeft as number) +
+            dt,
+        };
+      }
+      maxZ += 1;
+      const copy: SavedOverlay = {
+        ...saved,
+        id: newOverlayId(),
+        lock: false,
+        zLevel: maxZ,
+        points: newPoints,
+        extendData,
+      };
+      const id = chart.createOverlay(overlayCreate(copy));
+      if (typeof id === 'string') {
+        syncTextAnnotation(id);
+        newIds.push(id);
+      }
     }
+    if (newIds.length === 0) return;
+    // Stage C: the pasted copies take the effective global values,
+    // and the selection becomes the pasted set.
+    applyGlobalState();
+    refreshSelected(newIds[0]);
+    deps.multiSelect?.replace(newIds);
     persistDrawings(deps.getSymbol(), deps.getInterval());
     refreshObjectList();
+  };
+
+  /**
+   * Stage E (item 3): move every selected drawing one arrow-key step
+   * (left/right = one bar, up/down = one pixel in price — see
+   * lib/drawing-nudge.ts). Locked, hidden and measure / companion
+   * targets are skipped. Returns true when anything moved (the
+   * hotkeys caller preventDefaults only then). The live move applies
+   * immediately; history is one step per key burst (debounce
+   * NUDGE_BURST_MS — see nudgeBurstRef).
+   */
+  const nudgeSelected = (dir: NudgeDirection): boolean => {
+    const mode = deps.mode.modeRef.current;
+    if (mode !== 'Idle' && mode !== 'Selected') return false;
+    const chart = deps.getChart();
+    if (!chart) return false;
+    const ids: string[] = [];
+    if (selectedRef.current) ids.push(selectedRef.current.id);
+    for (const id of deps.multiSelect?.getIds() ?? []) {
+      if (!ids.includes(id)) ids.push(id);
+    }
+    const targets: Array<{
+      id: string;
+      points: Array<{ timestamp: number; value: number }>;
+      posBoxLeft?: number;
+    }> = [];
+    for (const id of ids) {
+      if (id.endsWith(':text')) continue;
+      const live = chart.getOverlays({ id })[0];
+      if (!live || live.lock === true || live.visible === false) continue;
+      if (live.name === MEASURE_NAME) continue;
+      const saved = toSavedOverlay(live, lineParsers);
+      if (!saved || saved.points.length === 0) continue;
+      const ext = (live.extendData ?? {}) as Record<string, unknown>;
+      targets.push({
+        id,
+        points: saved.points,
+        ...(isPositionTool(live.name) &&
+        typeof ext.posBoxLeft === 'number'
+          ? { posBoxLeft: ext.posBoxLeft }
+          : {}),
+      });
+    }
+    if (targets.length === 0) return false;
+    const step = nudgeStepFor(
+      chart,
+      deps.getInterval(),
+      targets[0].points[0],
+      dir,
+    );
+    if (step.dtMs === 0 && step.dv === 0) return false;
+    let burst = nudgeBurstRef.current;
+    if (!burst) {
+      burst = {
+        snapshot: readMergedList(deps.getSymbol(), deps.getInterval()),
+        // Replaced below before any tick can fire it.
+        timer: setTimeout(() => {}, 0),
+      };
+      nudgeBurstRef.current = burst;
+    }
+    clearTimeout(burst.timer);
+    burst.timer = setTimeout(() => {
+      deps.history.push(burst.snapshot);
+      if (nudgeBurstRef.current === burst) nudgeBurstRef.current = null;
+    }, NUDGE_BURST_MS);
+    for (const t of targets) {
+      const points = shiftPoints(t.points, step.dtMs, step.dv);
+      const live = chart.getOverlays({ id: t.id })[0];
+      if (!live) continue;
+      if (t.posBoxLeft !== undefined) {
+        const ext = (live.extendData ?? {}) as Record<string, unknown>;
+        chart.overrideOverlay({
+          id: t.id,
+          points,
+          extendData: { ...ext, posBoxLeft: t.posBoxLeft + step.dtMs },
+        });
+      } else {
+        chart.overrideOverlay({ id: t.id, points });
+      }
+      syncTextAnnotation(t.id);
+    }
+    persistDrawings(deps.getSymbol(), deps.getInterval());
+    // G-09: the React selection holds the pre-nudge points — refresh
+    // it so the dialog's coordinates tab shows the nudged position.
+    if (
+      selectedRef.current &&
+      targets.some((t) => t.id === selectedRef.current?.id)
+    ) {
+      refreshSelected(selectedRef.current.id);
+    }
+    return true;
   };
 
   /** Move the selected overlay above every other overlay. */
@@ -3556,8 +3972,9 @@ export function createDrawingController(
     applyEdit,
     deleteSelected,
     copySelected,
-    getSelectedSaved,
-    pasteSaved,
+    getSelectedSavedList,
+    pasteSavedList,
+    nudgeSelected,
     bringToFront,
     sendToBack,
     syncTextAnnotation,

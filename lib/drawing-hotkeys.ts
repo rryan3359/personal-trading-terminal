@@ -1,25 +1,29 @@
 /**
- * lib/drawing-hotkeys.ts — drawing keyboard shortcuts (TV Parity pass, Stage A).
+ * lib/drawing-hotkeys.ts — drawing keyboard shortcuts (TV Parity pass, Stage A + Stage E).
  *
- * Owns the drawing hotkeys that did not exist yet: Ctrl/Cmd+Y redo,
- * Ctrl/Cmd+C copy, Ctrl/Cmd+V paste (offset copy), Alt+tool hotkeys
- * (TV defaults) and Alt+C cross cursor (Stage B). Escape / Delete /
- * Backspace / Ctrl/Cmd+Z / Ctrl/Cmd+Shift+Z stay in Chart.tsx's
- * existing keydown handler — this module handles only the disjoint
- * set, so the two listeners never double-fire.
+ * Owns the drawing hotkeys: Ctrl/Cmd+Y redo, Ctrl/Cmd+C/V copy/paste
+ * (Stage E: the whole multi-selection), Alt+tool hotkeys (TV defaults,
+ * Stage E: Alt+C arms the Cross Line tool, Alt+V arms the vertical
+ * line), Ctrl+Alt+H toggles Hide all, and the arrow keys nudge the
+ * selection (Stage E, item 3). Escape / Delete / Backspace /
+ * Ctrl/Cmd+Z / Ctrl/Cmd+Shift+Z stay in Chart.tsx's existing keydown
+ * handler — this module handles only the disjoint set, so the two
+ * listeners never double-fire.
  *
  * Guards (same as Chart.tsx's handler): all hotkeys are ignored
  * while an input / textarea / select / contenteditable is focused,
  * while the settings dialog is open, or while the context menu or
  * another overlay state owns the interaction (mode Editing /
- * ContextMenu).
+ * ContextMenu). Arrow nudges additionally require mode Idle /
+ * Selected (never mid-draw or mid-drag).
  *
- * The clipboard is in-memory only (a SavedOverlay snapshot): Ctrl+C
- * stores the selected drawing, Ctrl+V pastes it shifted +24px right
- * and +24px down via the controller's pasteSaved. Copy/paste only
- * engage when a drawing is selected (Ctrl+C) or the clipboard is
- * non-empty (Ctrl+V); otherwise the browser keeps its default copy
- * behaviour.
+ * The clipboard is in-memory only (SavedOverlay snapshots of the
+ * whole selection): Ctrl+C stores every selected drawing, Ctrl+V
+ * pastes them shifted +24px right and +24px down via the
+ * controller's pasteSavedList, keeping their relative positions and
+ * selecting the pasted set. Copy/paste only engage when a drawing is
+ * selected (Ctrl+C) or the clipboard is non-empty (Ctrl+V);
+ * otherwise the browser keeps its default copy behaviour.
  *
  * Shift state is tracked here (keydown / keyup / blur) and exposed
  * via isShiftHeld for the Shift-constrain hooks; the controller reads
@@ -27,10 +31,15 @@
  */
 import type { DrawingTool } from '@/lib/chart-config';
 import type { InteractionMode } from '@/lib/chart-interaction-mode';
-import type { CursorMode } from '@/lib/cursor-mode';
 import type { SavedOverlay } from '@/lib/store';
+import type { NudgeDirection } from '@/lib/drawing-nudge';
 
-/** Alt+tool hotkeys (TV defaults). Alt+C selects the cross cursor. */
+/**
+ * Alt+tool hotkeys (TV defaults). Stage E: Alt+C arms the Cross Line
+ * drawing tool (it used to select the cross cursor; the cursor stays
+ * available through the cursor flyout), Alt+V arms the vertical line
+ * (hidden from the toolbar by decision, registered only).
+ */
 export const TOOL_HOTKEYS: Array<{
   key: string;
   shift?: boolean;
@@ -41,6 +50,8 @@ export const TOOL_HOTKEYS: Array<{
   { key: 'j', tool: 'horizontalRayLine' },
   { key: 'f', tool: 'fibonacciRetracement' },
   { key: 'r', shift: true, tool: 'rectangle' },
+  { key: 'c', tool: 'crossLine' },
+  { key: 'v', tool: 'verticalStraightLine' },
 ];
 
 /** Tooltip labels for the tools that have a hotkey. */
@@ -50,6 +61,8 @@ export const TOOL_HOTKEY_LABELS: Partial<Record<DrawingTool, string>> = {
   horizontalRayLine: 'Alt+J',
   fibonacciRetracement: 'Alt+F',
   rectangle: 'Alt+Shift+R',
+  crossLine: 'Alt+C',
+  verticalStraightLine: 'Alt+V',
 };
 
 /** Paste offset in screen px (right + down, TV-style visible offset). */
@@ -59,15 +72,25 @@ export interface DrawingHotkeysDeps {
   getMode: () => InteractionMode;
   isDialogOpen: () => boolean;
   hasSelection: () => boolean;
-  getSelectedSaved: () => SavedOverlay | null;
-  pasteSaved: (saved: SavedOverlay, offsetPx: { x: number; y: number }) => void;
+  /** Stage E: every selected drawing, for Ctrl+C. */
+  getSelectedSavedList: () => SavedOverlay[];
+  /** Stage E: paste the copied set, for Ctrl+V. */
+  pasteSavedList: (
+    savedList: SavedOverlay[],
+    offsetPx: { x: number; y: number },
+  ) => void;
+  /** Stage E: Ctrl+Alt+H toggles the page-owned Hide all flag. */
+  toggleHideAll: () => void;
+  /**
+   * Stage E: arrow-key nudge. Returns true when anything moved
+   * (the caller preventDefaults only then).
+   */
+  nudgeSelected: (dir: NudgeDirection) => boolean;
   redo: () => void;
   /** Arm a tool through the normal toolbar path (page setActiveTool). */
   selectTool: (tool: DrawingTool) => void;
   /** Return to the cursor (page onToolDone). */
   disarm: () => void;
-  /** Stage B: switch the cursor mode (Alt+C selects Cross). */
-  setCursorMode: (mode: CursorMode) => void;
 }
 
 export interface DrawingHotkeys {
@@ -96,9 +119,16 @@ function isEditableTarget(t: EventTarget | null): boolean {
   return false;
 }
 
+const ARROW_DIRS: Record<string, NudgeDirection> = {
+  ArrowLeft: 'left',
+  ArrowRight: 'right',
+  ArrowUp: 'up',
+  ArrowDown: 'down',
+};
+
 export function createDrawingHotkeys(deps: DrawingHotkeysDeps): DrawingHotkeys {
   let shiftHeld = false;
-  let clipboard: SavedOverlay | null = null;
+  let clipboard: SavedOverlay[] | null = null;
 
   const onKeyDown = (e: KeyboardEvent) => {
     shiftHeld = e.shiftKey;
@@ -107,6 +137,16 @@ export function createDrawingHotkeys(deps: DrawingHotkeysDeps): DrawingHotkeys {
     const mode = deps.getMode();
     if (mode === 'ContextMenu' || mode === 'Editing') return;
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.altKey) {
+      // Stage E: Ctrl+Alt+H toggles Hide all drawings (same
+      // page-owned flag as the toolbar button).
+      const k = e.key.toLowerCase();
+      if (k === 'h' && !e.shiftKey) {
+        e.preventDefault();
+        deps.toggleHideAll();
+      }
+      return;
+    }
     if (mod && !e.altKey) {
       const k = e.key.toLowerCase();
       if (k === 'y') {
@@ -116,36 +156,43 @@ export function createDrawingHotkeys(deps: DrawingHotkeysDeps): DrawingHotkeys {
       }
       if (k === 'c') {
         if (!deps.hasSelection()) return;
-        const saved = deps.getSelectedSaved();
-        if (!saved) return;
+        const saved = deps.getSelectedSavedList();
+        if (saved.length === 0) return;
         e.preventDefault();
         clipboard = saved;
         return;
       }
       if (k === 'v') {
-        if (!clipboard) return;
+        if (!clipboard || clipboard.length === 0) return;
         e.preventDefault();
-        deps.pasteSaved(clipboard, PASTE_OFFSET_PX);
+        deps.pasteSavedList(clipboard, PASTE_OFFSET_PX);
         return;
       }
       return;
     }
     if (e.altKey && !mod) {
       const k = e.key.toLowerCase();
-      if (k === 'c' && !e.shiftKey) {
-        // Alt+C: cross cursor (TV). Selecting a cursor exits any
-        // armed drawing tool, like the cursor button in DrawingBar.
-        e.preventDefault();
-        deps.setCursorMode('cross');
-        deps.disarm();
-        return;
-      }
       for (const h of TOOL_HOTKEYS) {
         if (h.key === k && !!h.shift === e.shiftKey) {
           e.preventDefault();
           deps.selectTool(h.tool);
           return;
         }
+      }
+      return;
+    }
+    // Stage E: plain arrow keys nudge the selection (one bar
+    // horizontally, one pixel in price vertically). Only in Idle /
+    // Selected with a selection — never mid-draw or mid-drag — and
+    // only preventDefault when something actually moved, so the
+    // keys keep their default behaviour otherwise.
+    if (!e.shiftKey) {
+      const dir = ARROW_DIRS[e.key];
+      if (dir !== undefined) {
+        if (mode !== 'Idle' && mode !== 'Selected') return;
+        if (!deps.hasSelection()) return;
+        if (deps.nudgeSelected(dir)) e.preventDefault();
+        return;
       }
     }
   };

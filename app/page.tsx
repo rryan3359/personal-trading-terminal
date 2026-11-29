@@ -455,6 +455,12 @@ export default function Home() {
               cursorMode={cursorMode}
               onCursorModeChange={setCursorMode}
               globalDrawing={globalDrawing}
+              onToggleHideAll={() =>
+                setGlobalDrawing((prev) => ({
+                  ...prev,
+                  hideAll: !prev.hideAll,
+                }))
+              }
               indicators={indicators}
               chartType={chartType}
               appearance={appearance}

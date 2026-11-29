@@ -73,6 +73,7 @@ import {
   registerPitchforkOverlays,
   registerPositionOverlays,
   registerRectangleOverlay,
+  registerCrossLineOverlay,
   registerSimpleTagOverlay,
   registerTextAnnotationOverlay,
 } from '@/lib/chart-theme';
@@ -350,6 +351,7 @@ export function createChartEngine(
   let axisDragApplyRaf = 0;
 
   registerRectangleOverlay();
+  registerCrossLineOverlay();
   registerFibonacciRetracementOverlay();
   registerFibonacciToolsOverlays();
   registerPitchforkOverlays();

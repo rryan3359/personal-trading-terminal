@@ -156,6 +156,18 @@ export class DrawingHistoryManager {
   }
 
   /**
+   * Stage E (parity pass): read the pre-move snapshot without
+   * consuming it, so the live-drag handler (onPressedMoving) can
+   * compute the pressed overlay's delta and move the other selected
+   * overlays by the same amount. Returns null when no press started
+   * one; the move-end caller still consumes it via
+   * takeMoveStartSnapshot.
+   */
+  peekMoveStartSnapshot(): SavedOverlay[] | null {
+    return this.moveStartSnapshot;
+  }
+
+  /**
    * Consume the pre-move snapshot at move end (clears the slot);
    * returns null when no press started one.
    */

@@ -76,12 +76,12 @@ const hotkeyTitle = (id: DrawingTool, label: string): string => {
 /** Logical groups for the toolbar, in display order (MASTER TASK §4.2).
  *  Cursor & selection is the separate cursor button above, not a
  *  TOOL_GROUPS entry — so cursor + these 11 groups = 12 groups.
- *  43 of the 46 tools are in exactly one group; the 3 vertical-line
+ *  44 of the 47 tools are in exactly one group; the 3 vertical-line
  *  tools (see TOOLBAR_HIDDEN_TOOLS) are registered but hidden from
  *  the toolbar per Ryan's decision, so they are in no group. Tool
  *  ids and registration are untouched. */
 const TOOL_GROUPS: Array<{ title: string; ids: DrawingTool[] }> = [
-  { title: '趨勢線', ids: ['segment', 'straightLine', 'rayLine'] },
+  { title: '趨勢線', ids: ['segment', 'straightLine', 'rayLine', 'crossLine'] },
   { title: '水平線', ids: ['horizontalStraightLine', 'horizontalRayLine', 'horizontalSegment', 'priceLine'] },
   { title: '通道', ids: ['parallelStraightLine', 'priceChannelLine', 'fibChannel'] },
   { title: '斐波那契', ids: ['fibonacciRetracement', 'fibTimeZones', 'fibFan', 'fibArc', 'fibSpiral', 'fibWedge'] },
@@ -235,6 +235,13 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
           <line x1="3.5" y1="16.5" x2="16.5" y2="3.5" />
           <path d="M16.5 3.5l-3.2.6M16.5 3.5l-.6 3.2" />
           <circle cx="3.5" cy="16.5" r="1.6" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'crossLine':
+      return (
+        <svg {...ICON_PROPS}>
+          <line x1="3" y1="10" x2="17" y2="10" />
+          <line x1="10" y1="3" x2="10" y2="17" />
         </svg>
       );
     case 'horizontalStraightLine':

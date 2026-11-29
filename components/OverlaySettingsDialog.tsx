@@ -244,6 +244,7 @@ function CoordRow({
 
 /** Endpoint label for the coordinates tab: corner / role per tool. */
 function coordLabel(toolName: string, i: number): string {
+  if (toolName === 'crossLine') return `#${i + 1}（交點）`;
   if (toolName === 'rectangle' || toolName === 'triangle')
     return `#${i + 1}（角 ${i + 1}）`;
   if (toolName === 'arc')

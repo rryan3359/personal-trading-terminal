@@ -47,6 +47,7 @@ export type DrawingTool =
   | 'segment'
   | 'straightLine'
   | 'rayLine'
+  | 'crossLine'
   | 'horizontalStraightLine'
   | 'horizontalRayLine'
   | 'verticalStraightLine'
@@ -95,6 +96,7 @@ export type DrawingTool =
 export const CUSTOM_OVERLAYS: ReadonlySet<string> = new Set([
   'fibonacciRetracement',
   'fibChannel',
+  'crossLine',
   'fibTimeZones',
   'fibFan',
   'fibArc',
@@ -140,6 +142,7 @@ export const DRAWING_TOOLS: Array<{ id: DrawingTool; label: string }> = [
   { id: 'segment', label: '趨勢線' },
   { id: 'straightLine', label: '延伸線' },
   { id: 'rayLine', label: '射線' },
+  { id: 'crossLine', label: '十字線' },
   { id: 'horizontalStraightLine', label: '水平線' },
   { id: 'horizontalRayLine', label: '水平射線' },
   { id: 'verticalStraightLine', label: '垂直線' },
@@ -297,6 +300,7 @@ export const TOOL_LABELS_BY_NAME: Record<string, string> = {
   segment: '趨勢線',
   straightLine: '延伸線',
   rayLine: '射線',
+  crossLine: '十字線',
   horizontalStraightLine: '水平線',
   horizontalRayLine: '水平射線',
   horizontalSegment: '水平線段',
