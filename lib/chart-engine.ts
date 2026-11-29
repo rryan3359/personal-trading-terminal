@@ -896,6 +896,19 @@ export function createChartEngine(
     // The mouseup/touchend/touchcancel listeners were { once: true }.
     const pan = chartPan;
     const v = pan?.moved ? panVelocity(pan.samples) : null;
+    // Net drag distance (pointerdown -> last move sample, 2D): the
+    // release-velocity gate alone lets a tiny fast grab fling, so both
+    // gates must pass. Samples are client coords; startY is
+    // container-relative, hence + containerTop.
+    const lastSample = pan?.samples[pan.samples.length - 1];
+    const dragDistancePx =
+      pan && lastSample
+        ? Math.hypot(
+            lastSample.x - pan.startX,
+            lastSample.y - (pan.startY + pan.containerTop),
+          )
+        : 0;
+    flingDebug.lastDragDistancePx = dragDistancePx;
     if (pan?.moved) {
       if (axisDragApplyRaf !== 0) {
         cancelAnimationFrame(axisDragApplyRaf);
@@ -904,12 +917,21 @@ export function createChartEngine(
       applyPriceAxisRange();
     }
     chartPan = null;
-    if (v && Math.hypot(v.vx, v.vy) >= FLING_MIN_START_VELOCITY_PX_S) {
-      // Touch: the library's own touch fling started in its touchend
-      // handler (container handlers run before this window handler);
-      // cancel it so the two flings don't stack — ours uses the recent
-      // (last-100ms) velocity instead of the whole-gesture average.
-      if (pan && pan.touchId !== null) chart?.scrollByDistance(0, 0);
+    // Touch: the library's own touch fling started in its touchend
+    // handler (container handlers run before this window handler).
+    // Cancel it UNCONDITIONALLY — the fling decision below is ours
+    // alone. It used to be cancelled only when our fling started, so
+    // a tiny touch grab that our distance gate rejects still slid on
+    // the library's fling (~16px after a 10px grab, probe 2026-11-29).
+    // scrollByDistance(0, 0) is a no-op when no library fling runs.
+    if (pan && pan.touchId !== null) chart?.scrollByDistance(0, 0);
+    if (
+      v &&
+      Math.hypot(v.vx, v.vy) >= FLING_MIN_START_VELOCITY_PX_S &&
+      dragDistancePx > FLING_MIN_DRAG_DISTANCE_PX
+    ) {
+      // Ours uses the recent (last-100ms) velocity instead of the
+      // library's whole-gesture average.
       startChartFling(v.vx, v.vy);
     }
   };
@@ -962,6 +984,15 @@ export function createChartEngine(
   // one code path, one set of parameters, by design.
   const FLING_DECAY_PER_FRAME = 0.94; // velocity x0.94 per 16.67ms frame
   const FLING_MIN_START_VELOCITY_PX_S = 80; // slower release = no visible fling
+  // Filter 2026-11-29 (Ryan: 輕點抓一點點放開也會滑): release velocity
+  // alone cannot tell a flick from a tiny grab — 10px in 60ms is already
+  // ~165 px/s, past the 80 px/s gate — and click jitter wobbles a few px
+  // while pressing/releasing. The fling therefore also requires the
+  // pointer to have travelled a minimum NET distance from pointerdown to
+  // release (2D straight-line, not path length: dragging out and back to
+  // the start is not a flick). 20px sits well above jitter (<5px) and
+  // well below a real flick (hundreds of px); same gate for mouse/touch.
+  const FLING_MIN_DRAG_DISTANCE_PX = 20;
   const FLING_MAX_VELOCITY_PX_S = 5000; // clamp wild flicks
   const FLING_STOP_VELOCITY_PX_S = 30; // below this the fling is over
   const FLING_VELOCITY_WINDOW_MS = 100; // velocity from the last 100ms of moves
@@ -975,6 +1006,8 @@ export function createChartEngine(
     vy: 0,
     preloadCalls: 0,
     lastPreloadAt: 0,
+    /** Net drag distance (px) of the last finished pan gesture. */
+    lastDragDistancePx: 0,
   };
   (window as unknown as { __pttInertia?: typeof flingDebug }).__pttInertia =
     flingDebug;
