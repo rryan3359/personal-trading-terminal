@@ -951,7 +951,16 @@ export function createChartEngine(
    * still fires when from hits 0.
    */
   const FLING_FRAME_MS = 1000 / 60;
-  const FLING_DECAY_PER_FRAME = 0.95; // velocity x0.95 per 16.67ms frame
+  // Tune 2026-11-29 (Ryan: "可以慢一點點"): 0.95 -> 0.94. Single friction
+  // knob — it scales the whole fling curve uniformly (distance and stop
+  // time both drop ~17-20%: at a 1770 px/s release, ~592px/1378ms ->
+  // ~492px/~1100ms), while the velocity model (80 px/s start threshold,
+  // 5000 px/s cap, 30 px/s stop, 100ms window) is untouched, so the fling
+  // stays clearly perceptible. A velocity multiplier would only shorten
+  // the distance without changing the decay feel; changing the cap would
+  // only affect extreme flicks. Same constant for mouse and touch —
+  // one code path, one set of parameters, by design.
+  const FLING_DECAY_PER_FRAME = 0.94; // velocity x0.94 per 16.67ms frame
   const FLING_MIN_START_VELOCITY_PX_S = 80; // slower release = no visible fling
   const FLING_MAX_VELOCITY_PX_S = 5000; // clamp wild flicks
   const FLING_STOP_VELOCITY_PX_S = 30; // below this the fling is over
