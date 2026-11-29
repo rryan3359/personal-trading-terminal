@@ -554,6 +554,8 @@ export function createChartEngine(
     return typeof pt?.value === 'number' ? pt.value : NaN;
   };
   const onAxisPointerDown = (e: MouseEvent | TouchEvent) => {
+    // A new press cancels any in-flight inertia (the user grabbed the chart).
+    cancelChartFling();
     if (disposed || !chart) return;
     const p = pointerClient(e);
     if (!p || !isAxisEventTarget(e) || p.x < axisStartX()) return;
@@ -717,12 +719,15 @@ export function createChartEngine(
    * its time pinch zoom.
    */
   let chartPan: {
+    startX: number;
     startY: number;
     baseRange: AxisRange;
     paneHeight: number;
     containerTop: number;
     touchId: number | null;
     moved: boolean;
+    /** Pointer samples for the release fling (last ~150ms kept). */
+    samples: { x: number; y: number; t: number }[];
   } | null = null;
   /** Pure translation of a price range: shift from/to by (dy/H)*range. */
   const translatedRangeFrom = (
@@ -762,6 +767,8 @@ export function createChartEngine(
     chartPan = null;
   };
   const onChartPanPointerDown = (e: MouseEvent | TouchEvent) => {
+    // A new press cancels any in-flight inertia (the user grabbed the chart).
+    cancelChartFling();
     if (disposed || !chart) return;
     // A tool is armed / a menu or dialog is open: the press belongs
     // to that flow, not to a chart pan.
@@ -789,6 +796,7 @@ export function createChartEngine(
     const axis0 = getPriceAxis();
     if (!axis0) return;
     chartPan = {
+      startX: p.x,
       startY: y,
       baseRange: { ...axis0.getRange() },
       paneHeight: H,
@@ -798,6 +806,7 @@ export function createChartEngine(
           ? (e.touches[0]?.identifier ?? null)
           : null,
       moved: false,
+      samples: [],
     };
     if (e instanceof MouseEvent) {
       window.addEventListener('mousemove', onChartPanPointerMove);
@@ -846,6 +855,21 @@ export function createChartEngine(
       cancelChartPan();
       return;
     }
+    // Velocity samples for the release fling — recorded for every move,
+    // including horizontal-only drags where dy === 0 below.
+    const now = performance.now();
+    chartPan.samples.push({ x: p.x, y: p.y, t: now });
+    while (
+      chartPan.samples.length > 2 &&
+      now - chartPan.samples[0].t > FLING_VELOCITY_WINDOW_MS + 50
+    )
+      chartPan.samples.shift();
+    // Any displacement counts as a move — the old code only set this on
+    // the vertical path, so a horizontal-only drag never flung (probe).
+    if (p.x !== chartPan.startX || p.y !== chartPan.startY)
+      chartPan.moved = true;
+    // Preload older data before a fast leftward drag reaches the wall.
+    maybePreloadForward(panVelocity(chartPan.samples)?.vx ?? 0);
     const axis = getPriceAxis();
     if (!axis) {
       cancelChartPan();
@@ -870,7 +894,9 @@ export function createChartEngine(
     window.removeEventListener('mousemove', onChartPanPointerMove);
     window.removeEventListener('touchmove', onChartPanPointerMove);
     // The mouseup/touchend/touchcancel listeners were { once: true }.
-    if (chartPan?.moved) {
+    const pan = chartPan;
+    const v = pan?.moved ? panVelocity(pan.samples) : null;
+    if (pan?.moved) {
       if (axisDragApplyRaf !== 0) {
         cancelAnimationFrame(axisDragApplyRaf);
         axisDragApplyRaf = 0;
@@ -878,11 +904,239 @@ export function createChartEngine(
       applyPriceAxisRange();
     }
     chartPan = null;
+    if (v && Math.hypot(v.vx, v.vy) >= FLING_MIN_START_VELOCITY_PX_S) {
+      // Touch: the library's own touch fling started in its touchend
+      // handler (container handlers run before this window handler);
+      // cancel it so the two flings don't stack — ours uses the recent
+      // (last-100ms) velocity instead of the whole-gesture average.
+      if (pan && pan.touchId !== null) chart?.scrollByDistance(0, 0);
+      startChartFling(v.vx, v.vy);
+    }
   };
   window.addEventListener('mousedown', onChartPanPointerDown, true);
   window.addEventListener('touchstart', onChartPanPointerDown, {
     capture: true,
     passive: false,
+  });
+
+  // ---- Chart inertia (fling) after a chart-pan drag (Ryan 2026-11-29) ----
+  /**
+   * klinecharts 10.1.1 only flings after a TOUCH scroll (touchEndEvent:
+   * total-displacement velocity, decay 0.975/frame, horizontal only);
+   * a mouse drag stops dead on release, and the vertical pan (ours,
+   * manualPriceRange) never has inertia on either input. dmcharts /
+   * TradingView keep sliding after release, so the engine adds its own
+   * fling for both inputs and both axes, driven by the RECENT velocity
+   * (last 100ms of pointer moves — a slow start + fast flick must fling
+   * on the flick, which the library's whole-gesture average gets wrong).
+   *
+   * Horizontal: public chart.scrollByDistance(dx, 0) per frame
+   * (incremental: each call re-snapshots the offset, so per-frame
+   * deltas compose). Vertical: translate the held manualPriceRange by
+   * the frame's dy, exactly like the drag. One rAF loop, one velocity
+   * vector, per-frame decay; no React state during the fling.
+   *
+   * Touch: the library's own fling starts in its touchend handler
+   * (container first); onChartPanPointerUp cancels it with a
+   * scrollByDistance(0) before starting ours, so the two never stack.
+   *
+   * Edge preload: the library only starts a forward (older-data) load
+   * when the visible range already sits at from === 0, so a fast fling
+   * would stall at the wall while the fetch is in flight. The fling
+   * (and fast drags) therefore ask the store to start the forward load
+   * early, when the left edge is within the projected fling distance +
+   * margin. Private API, guarded like resetChartClickOverlay in
+   * drawing-controller.ts: if a future klinecharts removes it, the
+   * preload silently no-ops and the library's own edge-triggered load
+   * still fires when from hits 0.
+   */
+  const FLING_FRAME_MS = 1000 / 60;
+  const FLING_DECAY_PER_FRAME = 0.95; // velocity x0.95 per 16.67ms frame
+  const FLING_MIN_START_VELOCITY_PX_S = 80; // slower release = no visible fling
+  const FLING_MAX_VELOCITY_PX_S = 5000; // clamp wild flicks
+  const FLING_STOP_VELOCITY_PX_S = 30; // below this the fling is over
+  const FLING_VELOCITY_WINDOW_MS = 100; // velocity from the last 100ms of moves
+  const FLING_PRELOAD_MARGIN_PX = 100; // preload when edge is within projected distance + this
+  const FLING_STUCK_FRAMES = 3; // consecutive frames with no movement = clamped
+
+  /** Probe-visible fling state (zero production impact). */
+  const flingDebug = {
+    active: false,
+    vx: 0,
+    vy: 0,
+    preloadCalls: 0,
+    lastPreloadAt: 0,
+  };
+  (window as unknown as { __pttInertia?: typeof flingDebug }).__pttInertia =
+    flingDebug;
+
+  let chartFling: {
+    vx: number;
+    vy: number;
+    lastT: number;
+    raf: number;
+    stuckX: number;
+  } | null = null;
+
+  const cancelChartFling = () => {
+    if (!chartFling) return;
+    cancelAnimationFrame(chartFling.raf);
+    chartFling = null;
+    flingDebug.active = false;
+    flingDebug.vx = 0;
+    flingDebug.vy = 0;
+  };
+
+  /** Recent velocity (px/s) from pointer samples, or null if untrustworthy. */
+  const panVelocity = (
+    samples: { x: number; y: number; t: number }[],
+  ): { vx: number; vy: number } | null => {
+    if (samples.length < 2) return null;
+    const last = samples[samples.length - 1];
+    let first = last;
+    for (let i = samples.length - 1; i >= 0; i--) {
+      if (last.t - samples[i].t <= FLING_VELOCITY_WINDOW_MS) first = samples[i];
+      else break;
+    }
+    const dt = (last.t - first.t) / 1000;
+    if (dt < 0.02) return null;
+    let vx = (last.x - first.x) / dt;
+    let vy = (last.y - first.y) / dt;
+    const mag = Math.hypot(vx, vy);
+    if (mag > FLING_MAX_VELOCITY_PX_S) {
+      const s = FLING_MAX_VELOCITY_PX_S / mag;
+      vx *= s;
+      vy *= s;
+    }
+    return { vx, vy };
+  };
+
+  /** Start a forward (older-data) load early; no-op when one is in flight. */
+  const preloadForwardData = () => {
+    if (!chart) return;
+    try {
+      const store = (
+        chart as unknown as {
+          getChartStore?: () => {
+            _processDataLoad?: (type: string) => void;
+            _loading?: boolean;
+          };
+        }
+      ).getChartStore?.();
+      if (
+        typeof store?._processDataLoad !== 'function' ||
+        store._loading === true
+      )
+        return;
+      store._processDataLoad('forward');
+      flingDebug.preloadCalls += 1;
+      flingDebug.lastPreloadAt = Date.now();
+    } catch {
+      // Internal API unavailable — the edge-triggered load still works.
+    }
+  };
+
+  /** When scrolling toward older data, preload if the edge is within reach.
+   * Sign (corrected 2026-11-29 — the earlier diag-directions note was
+   * inverted): pointer moving RIGHT (vx > 0) scrolls the view toward
+   * older data — the content moves right, from decreases toward 0, and
+   * the forward load fires at from === 0. Pointer LEFT (vx < 0) moves
+   * the view toward newer data (offset grows toward the future wall),
+   * where no load is needed. Verified by convertFromPixel: a 300px left
+   * drag moves the centre bar 455 -> 484 (newer); scrollByDistance(+3350)
+   * moves from 731 -> 396 (older). */
+  const maybePreloadForward = (vxPxS: number) => {
+    if (!chart || vxPxS <= 0) return;
+    const range = chart.getVisibleRange();
+    const barSpace = chart.getBarSpace().bar;
+    if (!barSpace || barSpace <= 0) return;
+    const pxToEdge = range.from * barSpace;
+    const vFrame = (Math.abs(vxPxS) * FLING_FRAME_MS) / 1000;
+    const remainingPx = vFrame / (1 - FLING_DECAY_PER_FRAME);
+    if (pxToEdge <= remainingPx + FLING_PRELOAD_MARGIN_PX)
+      preloadForwardData();
+  };
+
+  const startChartFling = (vx: number, vy: number) => {
+    if (!chart || disposed) return;
+    cancelChartFling();
+    chartFling = {
+      vx,
+      vy,
+      lastT: performance.now(),
+      raf: 0,
+      stuckX: 0,
+    };
+    flingDebug.active = true;
+    flingDebug.vx = vx;
+    flingDebug.vy = vy;
+    const step = (now: number) => {
+      if (!chartFling || disposed || !chart) {
+        cancelChartFling();
+        return;
+      }
+      const dt = Math.min(50, Math.max(0, now - chartFling.lastT));
+      chartFling.lastT = now;
+      const decay = Math.pow(FLING_DECAY_PER_FRAME, dt / FLING_FRAME_MS);
+      const dx = (chartFling.vx * dt) / 1000;
+      const dy = (chartFling.vy * dt) / 1000;
+      chartFling.vx *= decay;
+      chartFling.vy *= decay;
+      flingDebug.vx = chartFling.vx;
+      flingDebug.vy = chartFling.vy;
+      if (Math.abs(dx) >= 0.01) {
+        // Stuck = the view's left edge barely moved despite a large step.
+        // realFrom (not offset) works in both regimes: offset is pinned
+        // at 0 while scrolling into the past, and from is pinned while
+        // scrolling into the future margin. Gate on >= 1 bar/frame so
+        // integer rounding of realFrom cannot false-trigger near stop.
+        const barSpace = chart.getBarSpace().bar;
+        const realFromBefore = chart.getVisibleRange().realFrom;
+        chart.scrollByDistance(dx, 0);
+        const realFromAfter = chart.getVisibleRange().realFrom;
+        if (
+          barSpace > 0 &&
+          Math.abs(dx) >= barSpace &&
+          Math.abs(realFromAfter - realFromBefore) <
+            (Math.abs(dx) / barSpace) * 0.5
+        ) {
+          chartFling.stuckX += 1;
+          if (chartFling.stuckX >= FLING_STUCK_FRAMES) chartFling.vx = 0;
+        } else {
+          chartFling.stuckX = 0;
+        }
+      }
+      if (Math.abs(dy) >= 0.01) {
+        const axis = getPriceAxis();
+        const H = chart.getSize(CANDLE_PANE_ID)?.height ?? 0;
+        const base =
+          manualPriceRange ?? (axis ? { ...axis.getRange() } : null);
+        if (axis && base && H > 0) {
+          const next = translatedRangeFrom(axis, base, dy, H);
+          if (next) {
+            manualPriceRange = next;
+            schedulePriceAxisApply();
+          }
+        }
+      }
+      maybePreloadForward(chartFling.vx);
+      if (
+        Math.hypot(chartFling.vx, chartFling.vy) < FLING_STOP_VELOCITY_PX_S
+      ) {
+        cancelChartFling();
+        applyPriceAxisRange();
+        return;
+      }
+      chartFling.raf = requestAnimationFrame(step);
+    };
+    chartFling.raf = requestAnimationFrame(step);
+  };
+
+  /** A wheel gesture during a fling ends the fling (the user took over). */
+  const onWheelCancelFling = () => cancelChartFling();
+  window.addEventListener('wheel', onWheelCancelFling, {
+    capture: true,
+    passive: true,
   });
 
   // First load generation (see loadEpoch).
@@ -1015,6 +1269,7 @@ export function createChartEngine(
   const getChart = () => chart;
 
   const setSymbolInterval = () => {
+    cancelChartFling();
     const symbol = opts.getSymbol();
     const interval = opts.getInterval();
     if (!chart) return;
@@ -1145,6 +1400,7 @@ export function createChartEngine(
    * the widest available window.
    */
   const applyRange = (range: RangeId) => {
+    cancelChartFling();
     if (!chart) return;
     const data = chart.getDataList();
     if (data.length === 0) return;
@@ -1175,6 +1431,7 @@ export function createChartEngine(
 
   /** Restore the default view (DEFAULT_RESET_RANGE, see above). */
   const resetView = () => {
+    cancelChartFling();
     // 重設檢視 also restores the auto-fit price scale (item 7).
     manualPriceRange = null;
     applyPriceAxisRange();
@@ -1194,6 +1451,9 @@ export function createChartEngine(
     window.removeEventListener('touchstart', onChartPanPointerDown, true);
     window.removeEventListener('mousemove', onChartPanPointerMove);
     window.removeEventListener('touchmove', onChartPanPointerMove);
+    window.removeEventListener('wheel', onWheelCancelFling, true);
+    cancelChartFling();
+    delete (window as unknown as { __pttInertia?: unknown }).__pttInertia;
     if (axisDragApplyRaf !== 0) {
       cancelAnimationFrame(axisDragApplyRaf);
       axisDragApplyRaf = 0;
