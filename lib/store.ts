@@ -207,6 +207,9 @@ export interface LastOverlayStyle {
   opacity: number;
   /** Rectangle fill opacity (0.05–0.4). */
   fillOpacity: number;
+  /** Stage F: explicit fill colour for closed shapes (hex). Absent =
+   *  the fill follows the line colour. */
+  fillColor?: string;
 }
 
 export const DEFAULT_OVERLAY_STYLE: LastOverlayStyle = {

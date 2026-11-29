@@ -59,8 +59,10 @@ import {
   overlayNameForExtend,
   type DrawingTool,
   type ExtendId,
+  type LineEndMarker,
   type LineFamily,
   type LineStyleId,
+  type StatsLabelMode,
 } from '@/lib/chart-config';
 import {
   FIB_LEVEL_COLORS,
@@ -177,6 +179,17 @@ export interface SelectedOverlayState {
   rectFill: boolean;
   /** Closed geometry shapes (ellipse, triangle): fill on/off. */
   fill: boolean;
+  /** Stage F: explicit fill colour for closed shapes (null = the
+   *  fill follows the line colour). */
+  fillColor: string | null;
+  /** Stage F: line-tool end markers (segment / straightLine /
+   *  rayLine / arrow). */
+  markerStart: LineEndMarker;
+  markerEnd: LineEndMarker;
+  /** Stage F: line-tool midpoint dot. */
+  midDot: boolean;
+  /** Stage F: line-tool stats label visibility. */
+  statsLabel: StatsLabelMode;
   fibTrendline: boolean;
   fibLevelColors: string[];
   fibExtend: 'left' | 'right' | 'both';
@@ -231,6 +244,23 @@ function isHorizontalTool(name: string): boolean {
     name === 'horizontalRayLine' ||
     name === 'horizontalSegment' ||
     name === 'priceLine'
+  );
+}
+
+/** Line tools with Stage F end markers / midpoint dot / stats label:
+ *  the 'line' family (segment / straightLine / rayLine) plus arrow. */
+function isLineTool(name: string): boolean {
+  return lineFamilyOf(name) === 'line' || name === 'arrow';
+}
+
+/** Closed shapes with an independent fill colour (Stage F):
+ *  rectangle, ellipse, triangle, and the retracement background. */
+function hasFillColor(name: string): boolean {
+  return (
+    name === 'rectangle' ||
+    name === 'ellipse' ||
+    name === 'triangle' ||
+    name === 'fibonacciRetracement'
   );
 }
 
@@ -298,6 +328,7 @@ export function logicalLineStyle(
 function stylesForOverlay(
   style: OverlayStylePatch,
   fillOpacity?: number,
+  fillColor?: string | null,
 ): DeepPartial<OverlayStyle> {
   const opacity = style.opacity ?? 1;
   const lineColor = hexToRgba(style.color, opacity);
@@ -314,7 +345,10 @@ function stylesForOverlay(
     rect: {
       style: 'stroke_fill',
       color: hexToRgba(
-        style.color,
+        // Stage F: an explicit fill colour wins, else the fill
+        // follows the line colour (same rule as fillColorOf in
+        // lib/chart-theme.ts).
+        fillColor ?? style.color,
         fillOpacity ?? DEFAULT_OVERLAY_STYLE.fillOpacity,
       ),
       borderColor: lineColor,
@@ -1547,6 +1581,7 @@ export function createDrawingController(
       styles: stylesForOverlay(
         style,
         typeof ext.fillOpacity === 'number' ? ext.fillOpacity : undefined,
+        typeof ext.fillColor === 'string' ? ext.fillColor : undefined,
       ),
       lock: saved.lock ?? false,
       visible: saved.visible ?? true,
@@ -2413,8 +2448,11 @@ export function createDrawingController(
         opacity: style.opacity,
       },
       extendData:
-        tool === 'rectangle'
-          ? { fillOpacity: style.fillOpacity }
+        hasFillColor(tool)
+          ? {
+              fillOpacity: style.fillOpacity,
+              ...(style.fillColor ? { fillColor: style.fillColor } : {}),
+            }
           : isPositionTool(tool)
             ? {
                 posRR: 2,
@@ -2618,6 +2656,26 @@ export function createDrawingController(
       rectMiddleLine: ext.rectMiddleLine === true,
       rectFill: ext.rectFill === true,
       fill: ext.fill === true,
+      // Stage F: an explicit fill colour, or null (fill follows the
+      // line colour). End markers default to none — except an
+      // arrow's right end, which IS its head (see lineMarkerOf in
+      // lib/chart-theme.ts).
+      fillColor:
+        typeof ext.fillColor === 'string' ? ext.fillColor : null,
+      markerStart: ext.markerStart === 'arrow' ? 'arrow' : 'none',
+      markerEnd:
+        ext.markerEnd === 'arrow'
+          ? 'arrow'
+          : ext.markerEnd === 'none'
+            ? 'none'
+            : o.name === 'arrow'
+              ? 'arrow'
+              : 'none',
+      midDot: ext.midDot === true,
+      statsLabel:
+        ext.statsLabel === 'always' || ext.statsLabel === 'hover'
+          ? ext.statsLabel
+          : 'never',
       fibTrendline: ext.showTrendline === true,
       fibLevelColors,
       fibExtend: fibExtendOf({ extendData: ext }, o.name),
@@ -2693,10 +2751,12 @@ export function createDrawingController(
       ext.rectMiddleLine = next.rectMiddleLine;
       ext.rectFill = next.rectFill;
       ext.fillOpacity = next.fillOpacity;
+      ext.fillColor = next.fillColor ?? undefined;
     }
     if (next.name === 'ellipse' || next.name === 'triangle') {
       ext.fill = next.fill;
       ext.fillOpacity = next.fillOpacity;
+      ext.fillColor = next.fillColor ?? undefined;
     }
     if (isFibTool(next.name)) {
       if (next.name !== 'fibSpiral') {
@@ -2731,8 +2791,15 @@ export function createDrawingController(
       if (next.name === 'fibonacciRetracement') {
         ext.fibBackground = next.fibBackground;
         ext.showTrendline = next.fibTrendline;
+        ext.fillColor = next.fillColor ?? undefined;
       }
       ext.fibLevelText = next.fibLevelText;
+    }
+    if (isLineTool(next.name)) {
+      ext.markerStart = next.markerStart;
+      ext.markerEnd = next.markerEnd;
+      ext.midDot = next.midDot;
+      ext.statsLabel = next.statsLabel;
     }
     if (isPitchforkTool(next.name)) {
       ext.pitchExtend = next.pitchExtend;
@@ -2766,6 +2833,7 @@ export function createDrawingController(
           opacity: next.opacity,
         },
         next.fillOpacity,
+        next.fillColor,
       ),
       lock: next.lock,
       visible: next.visible,
@@ -2779,7 +2847,8 @@ export function createDrawingController(
       patch.size !== undefined ||
       patch.style !== undefined ||
       patch.fillOpacity !== undefined ||
-      patch.opacity !== undefined
+      patch.opacity !== undefined ||
+      patch.fillColor !== undefined
     ) {
       saveLastOverlayStyle({
         color: next.color,
@@ -2787,6 +2856,13 @@ export function createDrawingController(
         style: next.style,
         opacity: next.opacity,
         fillOpacity: next.fillOpacity,
+        // A patch that never touches the fill colour must not drop
+        // the stored one (a line-tool edit would otherwise clear
+        // the last-used fill colour for the next shape).
+        fillColor:
+          patch.fillColor !== undefined
+            ? (next.fillColor ?? undefined)
+            : deps.getLastOverlayStyle().fillColor,
       });
     }
     syncTextAnnotation(cur.id);
@@ -3574,6 +3650,11 @@ export function createDrawingController(
     rectFill: cur.rectFill,
     fill: cur.fill,
     fillOpacity: cur.fillOpacity,
+    fillColor: cur.fillColor,
+    markerStart: cur.markerStart,
+    markerEnd: cur.markerEnd,
+    midDot: cur.midDot,
+    statsLabel: cur.statsLabel,
     fibTrendline: cur.fibTrendline,
     fibLevelColors: [...cur.fibLevelColors],
     fibExtend: cur.fibExtend,
@@ -3734,10 +3815,12 @@ export function createDrawingController(
       ext.rectMiddleLine = draft.rectMiddleLine;
       ext.rectFill = draft.rectFill;
       ext.fillOpacity = draft.fillOpacity;
+      ext.fillColor = draft.fillColor ?? undefined;
     }
     if (o.name === 'ellipse' || o.name === 'triangle') {
       ext.fill = draft.fill;
       ext.fillOpacity = draft.fillOpacity;
+      ext.fillColor = draft.fillColor ?? undefined;
     }
     if (isFibTool(o.name)) {
       if (o.name !== 'fibSpiral') {
@@ -3755,8 +3838,15 @@ export function createDrawingController(
       if (o.name === 'fibonacciRetracement') {
         ext.fibBackground = draft.fibBackground;
         ext.showTrendline = draft.fibTrendline;
+        ext.fillColor = draft.fillColor ?? undefined;
       }
       ext.fibLevelText = draft.fibLevelText;
+    }
+    if (isLineTool(o.name)) {
+      ext.markerStart = draft.markerStart;
+      ext.markerEnd = draft.markerEnd;
+      ext.midDot = draft.midDot;
+      ext.statsLabel = draft.statsLabel;
     }
     if (isPitchforkTool(o.name)) {
       ext.pitchExtend = draft.pitchExtend;
@@ -3815,6 +3905,7 @@ export function createDrawingController(
         opacity: draft.opacity,
       },
       draft.fillOpacity,
+      draft.fillColor,
     );
     // klinecharts overrideOverlay deep-merges extendData arrays by
     // index (merge() recurses into arrays), so a SHORTER levels list
@@ -3887,6 +3978,11 @@ export function createDrawingController(
       style: draft.style,
       opacity: draft.opacity,
       fillOpacity: draft.fillOpacity,
+      // Same rule as applyEdit: a tool with no fill colour must not
+      // drop the stored one.
+      fillColor: hasFillColor(o.name)
+        ? (draft.fillColor ?? undefined)
+        : deps.getLastOverlayStyle().fillColor,
     });
     if (isPositionTool(o.name)) {
       // The confirmed inputs become the defaults for the next new

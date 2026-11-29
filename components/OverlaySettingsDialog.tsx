@@ -31,8 +31,10 @@ import {
   TOOL_LABELS_BY_NAME,
   lineFamilyOf,
   type ExtendId,
+  type LineEndMarker,
   type LineFamily,
   type LineStyleId,
+  type StatsLabelMode,
 } from '@/lib/chart-config';
 import { DEFAULT_OVERLAY_TEXT, type OverlayText } from '@/lib/store';
 import { INTERVALS, INTERVAL_LABELS } from '@/lib/types';
@@ -55,6 +57,16 @@ export interface OverlayDialogDraft {
   /** Closed geometry shapes (ellipse, triangle): fill on/off. */
   fill: boolean;
   fillOpacity: number;
+  /** Stage F: explicit fill colour (null = the fill follows the
+   *  line colour). Only rectangle / ellipse / triangle /
+   *  fibonacciRetracement use it. */
+  fillColor: string | null;
+  /** Stage F: line-tool end markers / midpoint dot / stats label.
+   *  Only segment / straightLine / rayLine / arrow use them. */
+  markerStart: LineEndMarker;
+  markerEnd: LineEndMarker;
+  midDot: boolean;
+  statsLabel: StatsLabelMode;
   /** Fibonacci: trend line, per-level colours, level extend, background. */
   fibTrendline: boolean;
   fibLevelColors: string[];
@@ -369,6 +381,9 @@ export default function OverlaySettingsDialog({
   const [tab, setTab] = useState<DialogTab>(initialTab);
   const [draft, setDraft] = useState<OverlayDialogDraft>(initial);
   const family: LineFamily | null = lineFamilyOf(toolName);
+  /** Stage F: line tools with end markers / midpoint dot / stats
+   *  label (the 'line' family plus arrow). */
+  const isLineTool = family === 'line' || toolName === 'arrow';
   const isFib = isFibTool(toolName);
   const isPitchfork = isPitchforkTool(toolName);
   const isGann = isGannTool(toolName);
@@ -504,6 +519,40 @@ export default function OverlaySettingsDialog({
       ...d,
       text: d.text ? { ...d.text, ...p } : { ...DEFAULT_OVERLAY_TEXT, ...p },
     }));
+
+  /** Stage F: fill colour row, shown inside the rect / shape /
+   *  retracement fill sections while the fill is on. Null =
+   *  the fill follows the line colour. */
+  const fillColorRow = (
+    <div>
+      <label className={FIELD_LABEL}>填色顏色</label>
+      <div className="flex items-center gap-2">
+        <input
+          type="color"
+          value={draft.fillColor ?? draft.color}
+          onChange={(e) => patch({ fillColor: e.target.value })}
+          className="h-6 w-8 cursor-pointer bg-transparent p-0"
+          data-testid="dialog-fill-color"
+        />
+        <span className="font-mono text-xs uppercase">
+          {draft.fillColor ?? draft.color}
+        </span>
+        {draft.fillColor !== null && (
+          <button
+            onClick={() => patch({ fillColor: null })}
+            className="rounded border border-[#2a2e39] px-2 py-0.5 text-xs hover:bg-white/5"
+          >
+            跟隨線條顏色
+          </button>
+        )}
+      </div>
+      {draft.fillColor === null && (
+        <p className="mt-1 text-xs leading-relaxed text-[#787b86]">
+          目前跟隨線條顏色。
+        </p>
+      )}
+    </div>
+  );
 
   /** Root key handling: Escape closes; Delete/Backspace/Ctrl+Z must not
    *  reach the chart's global shortcuts while the dialog is open.
@@ -812,6 +861,68 @@ export default function OverlaySettingsDialog({
                   </select>
                 </div>
               )}
+              {isLineTool && (
+                <div className="space-y-2 rounded border border-[#2a2e39] p-2">
+                  <div>
+                    <label className={FIELD_LABEL}>起點標記</label>
+                    <select
+                      value={draft.markerStart}
+                      onChange={(e) =>
+                        patch({
+                          markerStart: e.target.value as LineEndMarker,
+                        })
+                      }
+                      className={SELECT}
+                      data-testid="dialog-marker-start"
+                    >
+                      <option value="none">無</option>
+                      <option value="arrow">箭頭</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className={FIELD_LABEL}>終點標記</label>
+                    <select
+                      value={draft.markerEnd}
+                      onChange={(e) =>
+                        patch({
+                          markerEnd: e.target.value as LineEndMarker,
+                        })
+                      }
+                      className={SELECT}
+                      data-testid="dialog-marker-end"
+                    >
+                      <option value="none">無</option>
+                      <option value="arrow">箭頭</option>
+                    </select>
+                  </div>
+                  <label className={CHECK_ROW}>
+                    <input
+                      type="checkbox"
+                      checked={draft.midDot}
+                      onChange={(e) => patch({ midDot: e.target.checked })}
+                      className="accent-[#2962ff]"
+                    />
+                    中點圓點
+                  </label>
+                  <div>
+                    <label className={FIELD_LABEL}>統計標籤</label>
+                    <select
+                      value={draft.statsLabel}
+                      onChange={(e) =>
+                        patch({
+                          statsLabel: e.target.value as StatsLabelMode,
+                        })
+                      }
+                      className={SELECT}
+                      data-testid="dialog-stats-label"
+                    >
+                      <option value="never">不顯示</option>
+                      <option value="hover">懸停／選取時顯示</option>
+                      <option value="always">總是顯示</option>
+                    </select>
+                  </div>
+                </div>
+              )}
               {(family !== null || isRect || isFib || isPriceLine) &&
                 !isSimpleTag && (
                 <label className={CHECK_ROW}>
@@ -875,6 +986,7 @@ export default function OverlaySettingsDialog({
                       />
                     </div>
                   )}
+                  {draft.rectFill && fillColorRow}
                 </div>
               )}
               {isShape && (
@@ -906,6 +1018,7 @@ export default function OverlaySettingsDialog({
                       />
                     </div>
                   )}
+                  {draft.fill && fillColorRow}
                 </div>
               )}
               {isFib &&
@@ -1031,6 +1144,7 @@ export default function OverlaySettingsDialog({
                       背景填色（0–100% 區間）
                     </label>
                   )}
+                  {isRetracement && draft.fibBackground && fillColorRow}
                 </div>
               )}
               {isPitchfork && (

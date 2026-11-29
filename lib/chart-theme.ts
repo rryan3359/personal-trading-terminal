@@ -11,6 +11,9 @@
  * - Built-in overlays: straightLine, segment, rayLine,
  *   horizontalStraightLine, horizontalRayLine, verticalStraightLine,
  *   parallelStraightLine, fibonacciLine, … — but NO rectangle.
+ *   (Stage F: `segment` / `straightLine` / `rayLine` are
+ *   re-registered below under the same names — same geometry as
+ *   the built-ins, plus end markers / midpoint dot / stats labels.)
  * - The built-in fibonacciLine hardcodes levels [1, 0.786, 0.618, 0.5,
  *   0.382, 0.236, 0] and draws every level with one shared line style,
  *   so per-level colours need the custom `fibonacciRetracement` below.
@@ -33,6 +36,14 @@
  *                           reads extendData.tagText (else the price)
  *                           instead of the raw extendData object, and
  *                           the point figure is on so it is selectable.
+ *   Line tools (Stage F: re-registrations of the built-ins under
+ *   the same names — same geometry, plus extendData options):
+ *   segment / straightLine / rayLine -> end markers (markerStart /
+ *                           markerEnd: 'none' | 'arrow'), midpoint
+ *                           dot (midDot), stats label (statsLabel:
+ *                           'always' | 'hover' | 'never'); arrow
+ *                           shares the same builder (its head is the
+ *                           default right-end marker).
  *   Geometry batch (TV-only tools, no klinecharts built-ins):
  *   ellipse              -> 2 points (bounding-box corners), polygon-
  *                           sampled ellipse, optional fill
@@ -109,6 +120,7 @@
 import {
   registerFigure,
   registerOverlay,
+  type Bounding,
   type Chart,
   type DeepPartial,
   type Overlay,
@@ -118,7 +130,11 @@ import {
   type TextAttrs,
   type TextStyle,
 } from 'klinecharts';
-import { MULTI_POINT_MAX_POINTS } from '@/lib/chart-config';
+import {
+  MULTI_POINT_MAX_POINTS,
+  type LineEndMarker,
+  type StatsLabelMode,
+} from '@/lib/chart-config';
 import {
   calcPosition,
   readPositionSettings,
@@ -132,7 +148,9 @@ import {
  * carries this handler so a right-click opens the app's context menu
  * instead of silently deleting the drawing. Built-in overlays have no
  * template here; Chart.tsx's overlayCreate carries the same handler
- * for them.
+ * for them — except segment / straightLine / rayLine, which Stage F
+ * re-registers here under the same names (their templates carry the
+ * handler too).
  */
 const preventOverlayRightClickDelete = (e: OverlayEvent<unknown>): void => {
   e.preventDefault?.();
@@ -232,6 +250,21 @@ export function hexToRgba(hex: string, alpha: number): string {
     return `rgba(${Number(rgb[1])}, ${Number(rgb[2])}, ${Number(rgb[3])}, ${alpha})`;
   }
   return hex;
+}
+
+/**
+ * Stage F: explicit fill colour for a closed shape, from
+ * extendData.fillColor. Absent (or not a #rrggbb hex) = the fill
+ * follows the line colour, so old saves and new drawings without an
+ * explicit pick render exactly like before.
+ */
+function fillColorOf(
+  overlay: { extendData?: unknown },
+  lineColor: string,
+): string {
+  const ext = (overlay.extendData ?? {}) as Record<string, unknown>;
+  const c = ext.fillColor;
+  return typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? c : lineColor;
 }
 
 let rectangleRegistered = false;
@@ -348,7 +381,7 @@ export function registerRectangleOverlay(): void {
                 : showBorder
                   ? 'stroke'
                   : 'fill',
-            color: hexToRgba(border, fillOpacity),
+            color: hexToRgba(fillColorOf(overlay, border), fillOpacity),
             borderColor: border,
             borderSize: size,
             borderStyle,
@@ -1338,6 +1371,360 @@ export function registerSimpleTagOverlay(): void {
   });
 }
 
+// ---- line tools batch (Stage F) -----------------------------------------
+
+type LineToolKind = 'segment' | 'straightLine' | 'rayLine' | 'arrow';
+
+/** Pixel Y of the line through p0-p1 at x (slope-intercept
+ *  extrapolation — the built-in getLinearYFromCoordinates). */
+function lineYAt(
+  p0: { x: number; y: number },
+  p1: { x: number; y: number },
+  x: number,
+): number {
+  if (p1.x === p0.x) return p0.y;
+  const k = (p1.y - p0.y) / (p1.x - p0.x);
+  return p0.y + k * (x - p0.x);
+}
+
+/** The ray from p0 through p1, ending at the pane edge — the
+ *  built-in getRayLine, verbatim in behaviour. */
+function rayLineEnd(
+  p0: { x: number; y: number },
+  p1: { x: number; y: number },
+  bounding: Bounding,
+): { x: number; y: number } {
+  if (p0.x === p1.x && p0.y !== p1.y) {
+    return { x: p0.x, y: p0.y < p1.y ? bounding.height : 0 };
+  }
+  if (p0.x > p1.x) return { x: 0, y: lineYAt(p0, p1, 0) };
+  return { x: bounding.width, y: lineYAt(p0, p1, bounding.width) };
+}
+
+/** Visible ends of a line tool's drawn segment: the two points for
+ *  segment / arrow, the ray end for rayLine, the pane edges for a
+ *  straight line (full height when vertical). */
+function lineToolVisibleEnds(
+  kind: LineToolKind,
+  p0: { x: number; y: number },
+  p1: { x: number; y: number },
+  bounding: Bounding,
+): [{ x: number; y: number }, { x: number; y: number }] {
+  if (kind === 'straightLine') {
+    if (p0.x === p1.x) {
+      return [
+        { x: p0.x, y: 0 },
+        { x: p0.x, y: bounding.height },
+      ];
+    }
+    return [
+      { x: 0, y: lineYAt(p0, p1, 0) },
+      { x: bounding.width, y: lineYAt(p0, p1, bounding.width) },
+    ];
+  }
+  if (kind === 'rayLine') return [p0, rayLineEnd(p0, p1, bounding)];
+  return [p0, p1];
+}
+
+/** One extendData end-marker option, or the tool default. */
+function lineMarkerOf(
+  overlay: { extendData?: unknown },
+  key: 'markerStart' | 'markerEnd',
+  fallback: LineEndMarker,
+): LineEndMarker {
+  const ext = (overlay.extendData ?? {}) as Record<string, unknown>;
+  const v = ext[key];
+  return v === 'arrow' || v === 'none' ? v : fallback;
+}
+
+/** Filled triangular head at `tip`, pointing along unit vector
+ *  (ux, uy). Same geometry as the arrow tool (headLen 14,
+ *  headHalf 5.5). */
+function arrowHeadFigure(
+  tip: { x: number; y: number },
+  ux: number,
+  uy: number,
+  color: string,
+): Record<string, unknown> {
+  const nx = -uy;
+  const ny = ux;
+  const headLen = 14;
+  const headHalf = 5.5;
+  const bx = tip.x - ux * headLen;
+  const by = tip.y - uy * headLen;
+  return {
+    type: 'polygon',
+    attrs: {
+      coordinates: [
+        { x: tip.x, y: tip.y },
+        { x: bx + nx * headHalf, y: by + ny * headHalf },
+        { x: bx - nx * headHalf, y: by - ny * headHalf },
+      ],
+    },
+    styles: { style: 'fill', color },
+  };
+}
+
+/** `YYYY-MM-DD HH:mm` in local time (stats label date range). */
+function formatLineDate(timestamp: number): string {
+  const d = new Date(timestamp);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Whether a stats label in `mode` is shown for this overlay right
+ *  now. 'hover' = hovered or selected (the library's own rule for
+ *  showing default point figures). Guarded like
+ *  resetChartClickOverlay in the controller: getChartStore is not
+ *  in the public types, so a missing internal silently means "not
+ *  shown" instead of throwing. */
+function lineStatsVisible(
+  chart: Chart,
+  overlay: Overlay,
+  mode: StatsLabelMode,
+): boolean {
+  if (mode === 'always') return true;
+  if (mode !== 'hover') return false;
+  try {
+    const store = (
+      chart as unknown as {
+        getChartStore?: () => {
+          getHoverOverlayInfo?: () => { overlay?: { id?: string } | null };
+          getClickOverlayInfo?: () => { overlay?: { id?: string } | null };
+        };
+      }
+    ).getChartStore?.();
+    const hoverId = store?.getHoverOverlayInfo?.()?.overlay?.id;
+    const clickId = store?.getClickOverlayInfo?.()?.overlay?.id;
+    return hoverId === overlay.id || clickId === overlay.id;
+  } catch {
+    return false;
+  }
+}
+
+/** Stats text for a line tool (price range, % change, bar count,
+ *  date range, pixel distance, screen angle). Bar count is exact:
+ *  candles in the data list between the two timestamps, inclusive.
+ *  Returns null when the points carry no data values. */
+function lineStatsLines(
+  chart: Chart,
+  overlay: Overlay,
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+): string[] | null {
+  const p0 = overlay.points[0];
+  const p1 = overlay.points[1];
+  if (
+    p0?.value === undefined ||
+    p1?.value === undefined ||
+    p0?.timestamp === undefined ||
+    p1?.timestamp === undefined
+  ) {
+    return null;
+  }
+  const precision = chart.getSymbol()?.pricePrecision ?? 2;
+  const fmt = (v: number) =>
+    v.toLocaleString('en-US', {
+      minimumFractionDigits: precision,
+      maximumFractionDigits: precision,
+    });
+  const diff = p1.value - p0.value;
+  const pct = p0.value !== 0 ? (diff / p0.value) * 100 : 0;
+  const sign = diff >= 0 ? '+' : '';
+  let bars: number | null = null;
+  try {
+    const data = chart.getDataList() ?? [];
+    const lo = Math.min(p0.timestamp, p1.timestamp);
+    const hi = Math.max(p0.timestamp, p1.timestamp);
+    let n = 0;
+    for (const d of data) {
+      if (d.timestamp >= lo && d.timestamp <= hi) n++;
+    }
+    bars = n > 0 ? n : null;
+  } catch {
+    bars = null;
+  }
+  const distPx = Math.round(Math.hypot(b.x - a.x, b.y - a.y));
+  let angle = (Math.atan2(-(b.y - a.y), b.x - a.x) * 180) / Math.PI;
+  if (angle > 90) angle -= 180;
+  if (angle < -90) angle += 180;
+  const rangeLine =
+    bars !== null
+      ? `${bars}根K棒 · ${formatLineDate(p0.timestamp)} → ${formatLineDate(p1.timestamp)}`
+      : `${formatLineDate(p0.timestamp)} → ${formatLineDate(p1.timestamp)}`;
+  return [
+    `${sign}${fmt(diff)} (${sign}${pct.toFixed(2)}%)`,
+    rangeLine,
+    `距離 ${distPx}px · 角度 ${angle.toFixed(1)}°`,
+  ];
+}
+
+/**
+ * Shared point figures for the line tools (segment / straightLine /
+ * rayLine / arrow): the base line in the overlay's own line style,
+ * optional end markers, optional midpoint dot, optional stats label.
+ * The base geometry matches the klinecharts built-ins exactly
+ * (verified against the installed bundle).
+ */
+function lineToolFigures(
+  {
+    chart,
+    coordinates,
+    bounding,
+    overlay,
+  }: {
+    chart: Chart;
+    coordinates: Array<{ x: number; y: number }>;
+    bounding: Bounding;
+    overlay: Overlay;
+  },
+  kind: LineToolKind,
+): Array<Record<string, unknown>> {
+  if (coordinates.length < 2) return [];
+  const [p0, p1] = coordinates;
+  if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 2) return [];
+  const line = geomLineStyle(overlay);
+  const styles = geomLineFigureStyles(line);
+  const [start, end] = lineToolVisibleEnds(kind, p0, p1, bounding);
+  const figures: Array<Record<string, unknown>> = [
+    {
+      type: 'line',
+      attrs: { coordinates: [start, end] },
+      styles,
+    },
+  ];
+  // End markers. The arrow tool's head IS its right-end marker, so
+  // it defaults to 'arrow'; the other tools default to none.
+  const markerStart = lineMarkerOf(overlay, 'markerStart', 'none');
+  const markerEnd = lineMarkerOf(
+    overlay,
+    'markerEnd',
+    kind === 'arrow' ? 'arrow' : 'none',
+  );
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const len = Math.hypot(dx, dy);
+  const ext = (overlay.extendData ?? {}) as Record<string, unknown>;
+  if (len >= 2) {
+    const ux = dx / len;
+    const uy = dy / len;
+    if (markerStart === 'arrow') {
+      figures.push(arrowHeadFigure(start, -ux, -uy, line.color));
+    }
+    if (markerEnd === 'arrow') {
+      figures.push(arrowHeadFigure(end, ux, uy, line.color));
+    }
+    // Midpoint dot on the visible segment (decorative: it never
+    // steals hover from the line itself).
+    if (ext.midDot === true) {
+      figures.push({
+        type: 'circle',
+        isCheckEvent: false,
+        attrs: {
+          x: (start.x + end.x) / 2,
+          y: (start.y + end.y) / 2,
+          r: 3.5,
+        },
+        styles: { color: line.color },
+      });
+    }
+  }
+  // Stats label (measure-style dark box at the visible midpoint).
+  const statsMode =
+    ext.statsLabel === 'always' || ext.statsLabel === 'hover'
+      ? (ext.statsLabel as StatsLabelMode)
+      : 'never';
+  if (statsMode !== 'never' && lineStatsVisible(chart, overlay, statsMode)) {
+    const textLines = lineStatsLines(chart, overlay, p0, p1);
+    if (textLines !== null) {
+      const fontSize = 12;
+      const lineH = 14;
+      const padX = 8;
+      const padY = 6;
+      const boxW =
+        Math.max(
+          ...textLines.map((t) => textNoHitWidth(t, fontSize, 'normal')),
+        ) +
+        padX * 2;
+      const boxH = textLines.length * lineH + padY * 2;
+      const mx = (start.x + end.x) / 2;
+      const my = (start.y + end.y) / 2;
+      const belowY = my + 8;
+      const boxY = belowY + boxH > bounding.height ? my - 8 - boxH : belowY;
+      const boxX = Math.min(
+        Math.max(mx - boxW / 2, 0),
+        Math.max(0, bounding.width - boxW),
+      );
+      figures.push({
+        type: 'rect',
+        isCheckEvent: false,
+        attrs: { x: boxX, y: boxY, width: boxW, height: boxH },
+        styles: { style: 'fill', color: 'rgba(30, 34, 45, 0.95)' },
+      });
+      figures.push({
+        type: 'text',
+        isCheckEvent: false,
+        attrs: textLines.map((text, i) => ({
+          x: boxX + padX,
+          y: boxY + padY + i * lineH,
+          text,
+          baseline: 'top',
+        })),
+        styles: { color: '#d1d4dc' },
+      });
+    }
+  }
+  return figures;
+}
+
+let lineToolsRegistered = false;
+
+/**
+ * Register the custom "segment" / "straightLine" / "rayLine"
+ * overlays once per page load. These REPLACE the klinecharts
+ * built-ins of the same names (registerOverlay is a plain map
+ * assignment, so a later registration wins — same mechanism as
+ * registerSimpleTagOverlay). The base geometry is the built-in one,
+ * verified against the installed bundle; the additions are the
+ * Stage F extendData options (markerStart / markerEnd, midDot,
+ * statsLabel), shared with the arrow tool via lineToolFigures.
+ */
+export function registerLineToolsOverlays(): void {
+  if (lineToolsRegistered) return;
+  lineToolsRegistered = true;
+
+  registerOverlay({
+    name: 'segment',
+    onRightClick: preventOverlayRightClickDelete,
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: (params) =>
+      lineToolFigures(params, 'segment') as never,
+  });
+  registerOverlay({
+    name: 'straightLine',
+    onRightClick: preventOverlayRightClickDelete,
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: (params) =>
+      lineToolFigures(params, 'straightLine') as never,
+  });
+  registerOverlay({
+    name: 'rayLine',
+    onRightClick: preventOverlayRightClickDelete,
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: (params) =>
+      lineToolFigures(params, 'rayLine') as never,
+  });
+}
+
 let fibonacciRegistered = false;
 
 /**
@@ -1404,7 +1791,7 @@ export function registerFibonacciRetracementOverlay(): void {
           },
           styles: {
             style: 'fill',
-            color: hexToRgba(lineColor, fillOpacity),
+            color: hexToRgba(fillColorOf(overlay, lineColor), fillOpacity),
           },
         });
       }
@@ -1742,7 +2129,7 @@ function geomPolygonFigure(
       attrs: { coordinates },
       styles: {
         style: fill ? 'stroke_fill' : 'stroke',
-        color: hexToRgba(line.color, fillOpacity),
+        color: hexToRgba(fillColorOf(overlay, line.color), fillOpacity),
         borderColor: line.color,
         borderSize: line.size,
         borderStyle: line.style,
@@ -2005,41 +2392,11 @@ export function registerGeometryOverlays(): void {
     needDefaultPointFigure: true,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ coordinates, overlay }) => {
-      if (coordinates.length < 2) return [];
-      const [p0, p1] = coordinates;
-      const dx = p1.x - p0.x;
-      const dy = p1.y - p0.y;
-      const len = Math.hypot(dx, dy);
-      if (len < 2) return [];
-      const line = geomLineStyle(overlay);
-      const ux = dx / len;
-      const uy = dy / len;
-      const nx = -uy;
-      const ny = ux;
-      const headLen = 14;
-      const headHalf = 5.5;
-      const bx = p1.x - ux * headLen;
-      const by = p1.y - uy * headLen;
-      return [
-        {
-          type: 'line',
-          attrs: { coordinates: [p0, p1] },
-          styles: geomLineFigureStyles(line),
-        },
-        {
-          type: 'polygon',
-          attrs: {
-            coordinates: [
-              { x: p1.x, y: p1.y },
-              { x: bx + nx * headHalf, y: by + ny * headHalf },
-              { x: bx - nx * headHalf, y: by - ny * headHalf },
-            ],
-          },
-          styles: { style: 'fill', color: line.color },
-        },
-      ] as never;
-    },
+    // Stage F: same builder as segment / straightLine / rayLine —
+    // the head is the default right-end marker, so the default look
+    // is unchanged (line + filled triangular head at p1).
+    createPointFigures: (params) =>
+      lineToolFigures(params, 'arrow') as never,
   });
 }
 

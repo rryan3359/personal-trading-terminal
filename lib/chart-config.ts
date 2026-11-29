@@ -10,11 +10,14 @@
 /**
  * Drawing tool ids. Values are klinecharts 10.1.1 overlay names, verified
  * against the installed bundle (node_modules/klinecharts/dist/index.esm.js):
- * segment, straightLine, rayLine, horizontalStraightLine,
- * horizontalRayLine, verticalStraightLine, parallelStraightLine,
- * horizontalSegment, verticalSegment, verticalRayLine, priceLine,
- * priceChannelLine, brush and simpleTag are all built-ins.
- * `rectangle`, `fibonacciRetracement` and `measure` are custom overlays
+ * horizontalStraightLine, horizontalRayLine, verticalStraightLine,
+ * parallelStraightLine, horizontalSegment, verticalSegment,
+ * verticalRayLine, priceLine, priceChannelLine, brush and simpleTag
+ * are all built-ins. `segment`, `straightLine` and `rayLine` are
+ * custom re-registrations of the built-ins under the same names
+ * (Stage F: end markers / midpoint dot / stats labels, see
+ * lib/chart-theme.ts registerLineToolsOverlays); `rectangle`,
+ * `fibonacciRetracement` and `measure` are custom overlays
  * registered in lib/chart-theme.ts; `textAnnotation` is the custom
  * text overlay (Phase 2), and `simpleTag` is a custom re-registration
  * of the built-in (its Y-axis tag reads extendData as a raw string,
@@ -94,6 +97,9 @@ export type DrawingTool =
 
 /** Custom overlays (registered in lib/chart-theme.ts, not klinecharts built-ins). */
 export const CUSTOM_OVERLAYS: ReadonlySet<string> = new Set([
+  'segment',
+  'straightLine',
+  'rayLine',
   'fibonacciRetracement',
   'fibChannel',
   'crossLine',
@@ -204,6 +210,15 @@ export const LINE_STYLE_OPTIONS: Array<{ id: LineStyleId; label: string }> = [
  * and horizontal families use 'left'/'right'.
  */
 export type ExtendId = 'none' | 'left' | 'right' | 'up' | 'down' | 'both';
+
+/** Stage F: end marker of a line tool (segment / straightLine /
+ *  rayLine / arrow), per end. 'arrow' draws a filled triangular
+ *  head at that end, pointing along the line. */
+export type LineEndMarker = 'none' | 'arrow';
+
+/** Stage F: when a line tool's stats label is shown. 'hover' =
+ *  hovered or selected; 'never' is the default (old look). */
+export type StatsLabelMode = 'always' | 'hover' | 'never';
 
 /** Line families that support the extend option. */
 export type LineFamily = 'line' | 'horizontal' | 'vertical';

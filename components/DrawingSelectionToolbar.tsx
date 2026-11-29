@@ -289,9 +289,10 @@ const LINE_WIDTH_OPTIONS = [1, 2, 3, 4];
 
 /** Closed shapes with a fill switch (mirrors the settings dialog):
  *  rectangle (rectFill), ellipse / triangle (fill), retracement
- *  (fibBackground). The fill colour is the main line colour
- *  (stylesForOverlay: rect colour = colour + fillOpacity), so the
- *  panel only carries the on/off switch + the opacity slider. */
+ *  (fibBackground). Stage F: the fill colour is independent
+ *  (extendData.fillColor, null = follow the line colour), so the
+ *  panel carries the on/off switch + the opacity slider + a fill
+ *  colour picker. */
 type FillKind = 'rect' | 'shape' | 'fib' | null;
 function fillKindFor(name: string): FillKind {
   if (name === 'rectangle') return 'rect';
@@ -554,6 +555,9 @@ const DrawingSelectionToolbar = forwardRef<
         size: tpl.style.size,
         style: tpl.style.style,
         fillOpacity: tpl.style.fillOpacity,
+        // Stage F: a template without an explicit fill colour clears
+        // it (the fill follows the line colour again).
+        fillColor: tpl.style.fillColor ?? null,
       });
       setOpenPanel(null);
       setShowSaveAs(false);
@@ -576,6 +580,10 @@ const DrawingSelectionToolbar = forwardRef<
       size: cur.size,
       style: cur.style,
       fillOpacity: cur.fillOpacity,
+      // Stage F: the template stores the fill colour (absent = the
+      // fill follows the line colour). Line tools carry null here,
+      // which JSON drops.
+      fillColor: cur.fillColor ?? undefined,
     };
     setTemplates((prev) => {
       const group = prev[cur.name] ?? [];
@@ -793,10 +801,10 @@ const DrawingSelectionToolbar = forwardRef<
             />
           </button>
           {/* Stage B: fill switch for closed shapes only (line tools
-              have nothing to fill). The fill colour is the main line
-              colour (see fillKindFor); this button only toggles the
-              fill + opens the opacity slider. Stage C: no fill in
-              multi mode (fill is per tool type). */}
+              have nothing to fill). Stage F: the fill colour is
+              independent now (see the fill panel below); this button
+              only toggles the fill + opens the panel. Stage C: no
+              fill in multi mode (fill is per tool type). */}
           {fillKind !== null && !isMulti && (
             <button
               title={
@@ -1207,9 +1215,40 @@ const DrawingSelectionToolbar = forwardRef<
               />
             </div>
           )}
-          <div className="px-1 pb-1 pt-1 text-xs text-tv-muted">
-            填色使用線條顏色
-          </div>
+          {fillOn && (
+            <div className="px-1 pb-1 pt-1">
+              <div className="mb-1 text-xs text-tv-muted">填色顏色</div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="color"
+                  value={selected.fillColor ?? selected.color}
+                  aria-label="填色顏色"
+                  data-testid="floating-bar-fill-color"
+                  onChange={(e) =>
+                    onApplyEdit({ fillColor: e.target.value }, false)
+                  }
+                  className="h-6 w-8 cursor-pointer bg-transparent p-0"
+                />
+                <span className="font-mono text-xs uppercase">
+                  {selected.fillColor ?? selected.color}
+                </span>
+                {selected.fillColor !== null && (
+                  <button
+                    onClick={() => onApplyEdit({ fillColor: null })}
+                    data-testid="floating-bar-fill-follow"
+                    className="rounded border border-tv-border px-2 py-0.5 text-xs hover:bg-tv-elevated"
+                  >
+                    跟隨線條顏色
+                  </button>
+                )}
+              </div>
+              {selected.fillColor === null && (
+                <div className="mt-1 text-xs text-tv-muted">
+                  填色使用線條顏色
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
       {/* Stage B: "⋯" menu — visual order, clone, lock, hide,

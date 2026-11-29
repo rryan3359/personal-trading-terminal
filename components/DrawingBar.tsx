@@ -150,7 +150,8 @@ export interface DrawingBarProps {
   /** Stage B (parity pass): cursor mode (Cross / Dot / Arrow /
    *  Eraser), owned by the page and persisted `ptt:cursor-mode`. */
   cursorMode: CursorMode;
-  /** Stage B: switch the cursor mode (flyout pick, Alt+C). */
+  /** Stage B: switch the cursor mode (flyout pick only — Alt+C
+   *  arms the Cross Line tool since Stage E). */
   onCursorModeChange: (mode: CursorMode) => void;
   /** Stage C (parity pass): chart-level drawing flags (hide all /
    *  lock all), owned by the page and persisted
@@ -1783,7 +1784,7 @@ export default function DrawingBar({
           <GripIcon />
         </div>
         <button
-          title={`游標：${cursorLabel}（點按選擇游標；Alt+C 切換十字游標）`}
+          title={`游標：${cursorLabel}（點按選擇游標；Alt+C 十字線工具）`}
           aria-label={`游標：${cursorLabel}`}
           aria-expanded={cursorFlyoutOpen}
           data-testid="desktop-cursor-button"
@@ -2003,7 +2004,7 @@ export default function DrawingBar({
           <GripIcon />
         </div>
         <button
-          title={`游標：${cursorLabel}（點按選擇游標；Alt+C 切換十字游標）`}
+          title={`游標：${cursorLabel}（點按選擇游標；Alt+C 十字線工具）`}
           aria-label={`游標：${cursorLabel}`}
           aria-expanded={cursorFlyoutOpen}
           data-testid="mobile-cursor-button"
