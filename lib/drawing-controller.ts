@@ -427,6 +427,19 @@ export function createDrawingController(
     current: new Map(),
   };
   /**
+   * Item 3 (leftovers): whether the P2 gate EVER flipped this drawing
+   * to 'normal' during the draw. Separate from the live suppression
+   * record above: the non-weak branch deletes the live record when
+   * the mode switches mid-draw (so a return to weak starts clean),
+   * but the draw-end restore must still happen — the finished
+   * overlay keeps the mode in effect at completion, never a stale
+   * 'normal' left behind by the gate. Set when suppression starts,
+   * cleared in onDrawStart / clearWeakMagnetGate.
+   */
+  const weakMagnetEverSuppressedRef: { current: Set<string> } = {
+    current: new Set(),
+  };
+  /**
    * P4 (TV Parity Audit Phase B) drag-time magnet state. While an
    * overlay is dragged its live magnet mode is saved here and the
    * overlay is switched to 'normal', so the drag delta comes from
@@ -434,16 +447,33 @@ export function createDrawingController(
    * magnet drifts a dragged anchor 18px in y). Restored in
    * onPressedMoveEnd; no snap is applied on release (Ryan's
    * default). Keyed by overlay id; at most one drag runs at a time.
-   * Caveat (to verify by probe): the library captures the press
-   * point (snapped, old mode) before onPressedMoveStart runs, so a
-   * whole-overlay drag's move delta is measured against that snapped
-   * press point. Anchor drags are exact (the anchor is set straight
-   * to the raw move point); whole drags may carry a release error
-   * equal to the press-point snap offset — see work/p4-notes.md.
+   * Caveat: the library captures the press point (snapped, old mode)
+   * before onPressedMoveStart runs, so a whole-overlay drag's move
+   * delta is measured against that snapped press point. Anchor drags
+   * are exact (the anchor is set straight to the raw move point);
+   * whole drags carry a release error equal to the press-point snap
+   * offset — corrected at move end by the item 4 compensation below
+   * (applyDragReleaseCompensation), not here.
    */
   const dragMagnetSavedRef: { current: Map<string, OverlayMode> } = {
     current: new Map(),
   };
+  /**
+   * Item 4 (leftovers): raw press point (pane coordinates) of a
+   * whole-overlay drag, for the drag-end release-error compensation.
+   * The library captures the press point with the OLD magnet mode
+   * (snapped) before onPressedMoveStart runs, so a whole drag's
+   * release error equals the press snap offset under strong magnet.
+   * At move end the intended final points are the pre-drag points
+   * translated by the RAW press -> release delta, which needs no
+   * knowledge of the snap rule. Recorded only for whole drags
+   * (control-point drags are already exact; position tools have
+   * their own translate/mirror logic); deleted at move end and on
+   * removal.
+   */
+  const dragPressRawRef: {
+    current: Map<string, { x: number; y: number }>;
+  } = { current: new Map() };
   /**
    * P5 (TV Parity Audit Phase C) hover highlight state. The library
    * fires the public onMouseEnter/onMouseLeave overlay callbacks
@@ -544,10 +574,22 @@ export function createDrawingController(
     cursorY: number | undefined,
   ): void => {
     const id = overlay.id;
-    if (currentOverlayMode() !== 'weak_magnet') {
+    const effectiveMode = currentOverlayMode();
+    if (effectiveMode !== 'weak_magnet') {
       // Effective mode is not weak (strong / off / Ctrl-inverted):
-      // leave the overlay's mode alone and drop any stale record so
-      // a later return to weak starts clean.
+      // the in-progress overlay follows the effective mode live, so
+      // a mid-draw magnet switch applies to the rest of the draw
+      // (item 3: previously the overlay kept its creation mode for
+      // the whole draw, and a switch after a suppression left the
+      // finished overlay at a stale 'normal'). Only when the live
+      // mode differs, so there is no per-frame override cost. The
+      // live suppression record is dropped so a later return to weak
+      // starts clean; the ever-suppressed flag is kept for the
+      // draw-end restore.
+      const live = chart.getOverlays({ id })[0];
+      if (live && live.mode !== effectiveMode) {
+        chart.overrideOverlay({ id, mode: effectiveMode });
+      }
       weakMagnetSuppressedRef.current.delete(id);
       return;
     }
@@ -587,15 +629,26 @@ export function createDrawingController(
       ? WEAK_MAGNET_SUPPRESS_EXIT_PX
       : WEAK_MAGNET_SUPPRESS_ENTER_PX;
     const shouldSuppress = minDist > threshold;
-    if (shouldSuppress === suppressed) return;
+    // Item 3: the live mode is the authority, not the record. The
+    // record only picks the hysteresis threshold; the overlay's mode
+    // may have been moved by the non-weak branch's live tracking
+    // (mid-draw switch / Ctrl) since the record was written, so a
+    // matching record with a mismatched live mode must still resync
+    // (e.g. Ctrl held then released while the cursor is close: the
+    // record was dropped, the live mode is 'normal', the decision is
+    // weak_magnet — without this the draw would stay unsnapped). In
+    // a pure-gate world live always matches the decision, so this is
+    // identical to the old early return there.
     const desired: OverlayMode = shouldSuppress ? 'normal' : 'weak_magnet';
     const live = chart.getOverlays({ id })[0];
     if (live?.mode === desired) {
       weakMagnetSuppressedRef.current.set(id, shouldSuppress);
+      if (shouldSuppress) weakMagnetEverSuppressedRef.current.add(id);
       return;
     }
     chart.overrideOverlay({ id, mode: desired });
     weakMagnetSuppressedRef.current.set(id, shouldSuppress);
+    if (shouldSuppress) weakMagnetEverSuppressedRef.current.add(id);
   };
 
   /** Clear the P2 gate state for one drawing (draw end / discard).
@@ -603,7 +656,76 @@ export function createDrawingController(
    * clearing it here is safe. */
   const clearWeakMagnetGate = (id: string): void => {
     weakMagnetSuppressedRef.current.delete(id);
+    weakMagnetEverSuppressedRef.current.delete(id);
     weakMagnetCandlesRef.current.clear();
+  };
+
+  /** Raw price at a pane point (no magnet: convertFromPixel is a
+   * plain coordinate conversion). Null when the conversion yields
+   * no numeric value. */
+  const pixelToValue = (
+    chart: Chart,
+    pt: { x: number; y: number },
+  ): number | null => {
+    const raw = chart.convertFromPixel([{ x: pt.x, y: pt.y }]);
+    const first = Array.isArray(raw) ? raw[0] : raw;
+    return typeof first?.value === 'number' ? first.value : null;
+  };
+
+  /**
+   * Item 4: whole-drag release-error compensation. The library
+   * translated the points by (raw release value - SNAPPED press
+   * value), so under a snapping magnet the line lands off by the
+   * press snap offset. The intended final points are the pre-drag
+   * points translated by the RAW press -> release delta — no
+   * knowledge of the snap rule needed, and a no-op when nothing
+   * snapped. Value only: timestamps are never snapped, so the x
+   * translation is already exact and is left alone (recomputing it
+   * from pixels could only add rounding noise). Returns true when
+   * a correction was applied. Silently returns false (today's
+   * behaviour) whenever any input is missing or non-numeric.
+   */
+  const applyDragReleaseCompensation = (
+    chart: Chart,
+    overlay: Overlay,
+    snapshot: SavedOverlay[] | null,
+    pressRaw: { x: number; y: number },
+    releaseRaw: { x: number; y: number },
+  ): boolean => {
+    if (snapshot === null) return false;
+    const before = snapshot.find((o) => o.id === overlay.id);
+    if (!before) return false;
+    const live = chart.getOverlays({ id: overlay.id })[0];
+    if (!live) return false;
+    const beforePts = before.points;
+    const livePts = live.points;
+    if (beforePts.length !== livePts.length) return false;
+    const pressVal = pixelToValue(chart, pressRaw);
+    const releaseVal = pixelToValue(chart, releaseRaw);
+    if (pressVal === null || releaseVal === null) return false;
+    const dValue = releaseVal - pressVal;
+    let changed = false;
+    const corrected = livePts.map((p, i) => {
+      const b = beforePts[i];
+      if (
+        typeof p?.value !== 'number' ||
+        typeof b?.value !== 'number' ||
+        typeof p?.timestamp !== 'number' ||
+        typeof b?.timestamp !== 'number'
+      ) {
+        return null;
+      }
+      const v = b.value + dValue;
+      if (v !== p.value) changed = true;
+      return { ...p, value: v };
+    });
+    if (corrected.some((p) => p === null)) return false;
+    if (!changed) return false;
+    chart.overrideOverlay({
+      id: overlay.id,
+      points: corrected as Array<{ timestamp: number; value: number }>,
+    });
+    return true;
   };
 
   /**
@@ -1264,6 +1386,7 @@ export function createDrawingController(
         // lookup plus four pixel conversions).
         weakMagnetCandlesRef.current.clear();
         weakMagnetSuppressedRef.current.delete(e.overlay.id);
+        weakMagnetEverSuppressedRef.current.delete(e.overlay.id);
         for (const d of e.chart.getDataList()) {
           weakMagnetCandlesRef.current.set(d.timestamp, {
             open: d.open,
@@ -1290,9 +1413,14 @@ export function createDrawingController(
         // P2: restore the mode the gate may have flipped to 'normal'
         // during this draw, so the finished overlay drags with the
         // effective magnet mode (drag-time magnet is Phase B's P4).
-        // Only when this draw was actually suppressed: a Ctrl-held
-        // draw keeps the 'normal' mode it was created with.
-        if (weakMagnetSuppressedRef.current.get(e.overlay.id) === true) {
+        // Item 3: the condition is the EVER-suppressed flag, not the
+        // live record — the live record is dropped when the mode
+        // switches mid-draw (the non-weak branch), which used to
+        // leave the finished overlay at a stale 'normal'. A
+        // Ctrl-held draw keeps the 'normal' mode it was created
+        // with: the gate never runs while Ctrl is held, so the flag
+        // is never set for it.
+        if (weakMagnetEverSuppressedRef.current.has(e.overlay.id)) {
           e.chart.overrideOverlay({
             id: e.overlay.id,
             mode: currentOverlayMode(),
@@ -1440,6 +1568,8 @@ export function createDrawingController(
         // P4: a drag interrupted by removal (e.g. Delete mid-drag)
         // must not leave a stale saved mode behind.
         dragMagnetSavedRef.current.delete(e.overlay.id);
+        // Item 4: same for the raw press point of an interrupted drag.
+        dragPressRawRef.current.delete(e.overlay.id);
         if (deps.restoringRef.current || deps.suppressSaveRef.current) return;
         persistDrawings(deps.getSymbol(), deps.getInterval());
       },
@@ -1490,6 +1620,22 @@ export function createDrawingController(
           dragMagnetSavedRef.current.set(e.overlay.id, liveMode);
           e.chart.overrideOverlay({ id: e.overlay.id, mode: 'normal' });
         }
+        // Item 4: record the raw press point for a whole-overlay
+        // drag (not a control-point drag — anchor drags set the
+        // point straight to the raw move point and are already
+        // exact; not a position tool — its figure callback owns the
+        // translation). e.x/e.y are pane coordinates, the same
+        // system convertFromPixel expects. Only after modeOk above:
+        // a refused drag gets no record, matching "no snapshot ->
+        // no history push".
+        if (
+          !isControlPoint &&
+          !isPositionTool(saved.name) &&
+          typeof e.x === 'number' &&
+          typeof e.y === 'number'
+        ) {
+          dragPressRawRef.current.set(e.overlay.id, { x: e.x, y: e.y });
+        }
         // Position tools: mark the drag so the figure callback can
         // tell an entry drag (whole-position move) apart from a
         // dialog edit / restore / preset write, which change the
@@ -1512,6 +1658,11 @@ export function createDrawingController(
         if (isPositionTool(saved.name)) {
           markPositionDragEnd(e.overlay.id);
         }
+        // Item 4: take the raw press point out first (same reason:
+        // the early returns below must not leave it behind). The
+        // compensation itself runs after the early return, below.
+        const pressRaw = dragPressRawRef.current.get(e.overlay.id);
+        dragPressRawRef.current.delete(e.overlay.id);
         // P4: restore the mode saved at drag start. Runs before the
         // early returns below: the overlay keeps its own mode after
         // the drag even when this move is not persisted. A no-op
@@ -1565,6 +1716,24 @@ export function createDrawingController(
           }
         }
         const snapshot = deps.history.takeMoveStartSnapshot();
+        // Item 4: whole-drag release-error compensation, before the
+        // history comparison below so `after` reflects the corrected
+        // points when e.overlay is live (and the comparison stays
+        // correct when it is not: a drag that moved points still
+        // pushes, a plain click still does not).
+        if (
+          pressRaw !== undefined &&
+          typeof e.x === 'number' &&
+          typeof e.y === 'number'
+        ) {
+          applyDragReleaseCompensation(
+            e.chart,
+            e.overlay,
+            snapshot,
+            pressRaw,
+            { x: e.x, y: e.y },
+          );
+        }
         if (snapshot) {
           const before = snapshot.find((o) => o.id === e.overlay.id);
           const after = toSavedOverlay(e.overlay, lineParsers);
