@@ -130,6 +130,7 @@ import {
   applyShiftConstrain,
   applyShiftShapeConstrain,
   isConstrainableTool,
+  isShapeConstrainableTool,
 } from '@/lib/drawing-shift-constrain';
 import { attachShiftMeasureGesture } from '@/lib/drawing-shift-measure';
 import {
@@ -803,8 +804,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       onDrawingPreview: (chart, overlay) => {
         if (!hotkeysRef.current?.isShiftHeld()) return;
         // Stage E: Shift while drawing a rectangle / ellipse
-        // constrains the box to a square / circle.
-        if (overlay.name === 'rectangle' || overlay.name === 'ellipse') {
+        // constrains the box to a square / circle; Stage G: the
+        // range tools share the rectangle's square constrain.
+        if (isShapeConstrainableTool(overlay.name)) {
           applyShiftShapeConstrain(chart, overlay);
           return;
         }
@@ -884,6 +886,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
           ]),
         deleteSelected: () => drawingController.deleteSelected(),
         copySelected: () => drawingController.copySelected(),
+        copyMeasure: () => drawingController.copyMeasure(),
         bringToFront: () => drawingController.bringToFront(),
         sendToBack: () => drawingController.sendToBack(),
         toggleLock: (locked) => drawingController.applyEdit({ lock: locked }),
@@ -1126,11 +1129,15 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
           onToolDoneRef.current();
           return;
         }
-        const measure = engineRef.current?.getChart()?.getOverlays({
-          name: MEASURE_NAME,
-        })[0];
-        if (measure) {
-          engineRef.current?.getChart()?.removeOverlay({ id: measure.id });
+        // Area 1: clear ALL live measures at once (multi-measure).
+        const measures =
+          engineRef.current?.getChart()?.getOverlays({
+            name: MEASURE_NAME,
+          }) ?? [];
+        if (measures.length > 0) {
+          for (const m of measures) {
+            engineRef.current?.getChart()?.removeOverlay({ id: m.id });
+          }
           return;
         }
         if (drawingController.getSelected()) {
@@ -1428,8 +1435,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     }
     const chart = engineRef.current?.getChart() ?? null;
     if (!chart) return;
-    const measure = chart.getOverlays({ name: MEASURE_NAME })[0];
-    if (measure) chart.removeOverlay({ id: measure.id });
+    // Area 1: a blank click clears ALL live measures at once.
+    for (const m of chart.getOverlays({ name: MEASURE_NAME })) {
+      chart.removeOverlay({ id: m.id });
+    }
   };
 
   /**
@@ -1874,6 +1883,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         onMultiApplyEdit={(patch) =>
           drawingController.batchApplyEditMulti(multiIds, patch)
         }
+        onMultiAlign={(mode) =>
+          drawingController.batchAlignMulti(multiIds, mode)
+        }
         onMultiDelete={() =>
           drawingController.batchDeleteMulti(multiIds)
         }
@@ -1932,6 +1944,11 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
                       ? `複製價格 ${formatPrice(contextMenu.price)}`
                       : '複製價格',
                   disabled: contextMenu.price === null,
+                },
+                {
+                  id: 'copy-measure',
+                  label: '複製測量結果',
+                  disabled: !contextMenu.hasMeasure,
                 },
                 {
                   id: 'add-hline',

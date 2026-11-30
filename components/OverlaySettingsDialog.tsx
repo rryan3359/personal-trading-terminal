@@ -257,6 +257,16 @@ function CoordRow({
 /** Endpoint label for the coordinates tab: corner / role per tool. */
 function coordLabel(toolName: string, i: number): string {
   if (toolName === 'crossLine') return `#${i + 1}（交點）`;
+  // Stage G: the line tools take 起點 / 終點; the range tools take
+  // two opposite corners, like the rectangle.
+  if (toolName === 'infoLine' || toolName === 'trendAngle')
+    return `#${i + 1}（${['起點', '終點'][i] ?? '點'}）`;
+  if (
+    toolName === 'priceRange' ||
+    toolName === 'dateRange' ||
+    toolName === 'datePriceRange'
+  )
+    return `#${i + 1}（角 ${i + 1}）`;
   if (toolName === 'rectangle' || toolName === 'triangle')
     return `#${i + 1}（角 ${i + 1}）`;
   if (toolName === 'arc')

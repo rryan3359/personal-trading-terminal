@@ -34,6 +34,7 @@ import {
 import ColorPicker from '@/components/ColorPicker';
 import type { DialogTab } from '@/components/OverlaySettingsDialog';
 import { LINE_STYLE_OPTIONS } from '@/lib/chart-config';
+import type { AlignMode } from '@/lib/drawing-align';
 import { hexToRgba } from '@/lib/chart-theme';
 import { TEXT_ANNOTATION_NAME } from '@/lib/drawing-model';
 import type {
@@ -91,6 +92,8 @@ export interface DrawingSelectionToolbarProps {
   onMultiLock?: (lock: boolean) => void;
   onMultiVisible?: (visible: boolean) => void;
   onMultiDeselect?: () => void;
+  /** Area 3: align / distribute the multi-selection (one history step). */
+  onMultiAlign?: (mode: AlignMode | 'distributeH' | 'distributeV') => void;
   onDeselect: () => void;
   onOpenDialog: (id: string, tab: DialogTab) => void;
   /** Opacity-slider history guard (one push per drag, owned by Chart). */
@@ -248,6 +251,17 @@ function BarCopyIcon() {
   );
 }
 
+/** Align icon: left-aligned bars of different lengths. */
+function BarAlignIcon() {
+  return (
+    <svg {...BAR_ICON_PROPS} aria-hidden="true">
+      <line x1="3" y1="5" x2="17" y2="5" />
+      <line x1="3" y1="10" x2="12" y2="10" />
+      <line x1="3" y1="15" x2="15" y2="15" />
+    </svg>
+  );
+}
+
 /** Text icon (T). */
 function BarTextIcon() {
   return (
@@ -300,6 +314,17 @@ function fillKindFor(name: string): FillKind {
   if (name === 'fibonacciRetracement') return 'fib';
   return null;
 }
+
+/** Stage G prediction/measure tools: their labels are intrinsic, so
+ *  they have no template seeds — hide the template button for them
+ *  (it would open an empty panel). */
+const PREDICTION_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'infoLine',
+  'trendAngle',
+  'priceRange',
+  'dateRange',
+  'datePriceRange',
+]);
 
 // Stage B: floating-bar position (centre-x + top, px, relative to
 // the chart wrapper). Persisted in localStorage; default top-centre.
@@ -368,6 +393,7 @@ const DrawingSelectionToolbar = forwardRef<
     onMultiLock,
     onMultiVisible,
     onMultiDeselect,
+    onMultiAlign,
     onOpacitySliderStart,
     onOpacitySliderEnd,
     loadTemplates,
@@ -380,7 +406,7 @@ const DrawingSelectionToolbar = forwardRef<
 ) {
   /** Which floating-bar popover is open, if any. */
   const [openPanel, setOpenPanel] = useState<
-    'color' | 'lineStyle' | 'template' | 'fill' | 'more' | null
+    'color' | 'lineStyle' | 'template' | 'fill' | 'more' | 'align' | null
   >(null);
   /** Overlay style templates, grouped by overlay name (tool type). */
   const [templates, setTemplates] =
@@ -536,7 +562,7 @@ const DrawingSelectionToolbar = forwardRef<
   }, [openPanel, barRef]);
 
   const togglePanel = (
-    panel: 'color' | 'lineStyle' | 'template' | 'fill' | 'more',
+    panel: 'color' | 'lineStyle' | 'template' | 'fill' | 'more' | 'align',
   ) => {
     setOpenPanel((cur) => (cur === panel ? null : panel));
     // The save-as name row only lives inside the template menu:
@@ -748,7 +774,7 @@ const DrawingSelectionToolbar = forwardRef<
               template button either (same as the colour /
               line-style controls). Stage C: no templates in multi
               mode (templates are per tool type). */}
-          {!isMulti && (
+          {!isMulti && !PREDICTION_TOOL_NAMES.has(selected.name) && (
           <button
             title="範本"
             aria-label="範本"
@@ -852,6 +878,21 @@ const DrawingSelectionToolbar = forwardRef<
       >
         <BarCopyIcon />
       </button>
+      {/* Area 3: align / distribute (multi mode only). Opens the
+          align panel below; align needs 2+ members, distribute 3+. */}
+      {isMulti && (
+      <button
+        title="對齊"
+        aria-label="對齊"
+        data-testid="floating-bar-align"
+        onClick={() => togglePanel('align')}
+        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-sm hover:bg-tv-elevated ${
+          openPanel === 'align' ? 'bg-white/10' : ''
+        }`}
+      >
+        <BarAlignIcon />
+      </button>
+      )}
       {/* Stage B: "⋯" menu — visual order, clone, lock, hide,
           settings, delete. Stage C: no ⋯ menu in multi mode (its
           actions are per-overlay). */}
@@ -1050,6 +1091,56 @@ const DrawingSelectionToolbar = forwardRef<
                 {selected.size === w && (
                   <span className="ml-auto text-[#2962ff]">✓</span>
                 )}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {openPanel === 'align' && (
+        <div
+          className={`${panelClass} w-44 rounded-md border border-tv-border bg-[#1e222d]/80 p-1 shadow-xl backdrop-blur-xl`}
+        >
+          {(
+            [
+              ['left', '靠左對齊'],
+              ['right', '靠右對齊'],
+              ['top', '靠上對齊'],
+              ['bottom', '靠下對齊'],
+              ['centerH', '水平置中'],
+              ['centerV', '垂直置中'],
+            ] as const
+          ).map(([mode, label]) => (
+            <button
+              key={mode}
+              data-testid={`floating-bar-align-${mode}`}
+              disabled={(multiInfo?.count ?? 0) < 2}
+              onClick={() => {
+                onMultiAlign?.(mode);
+                setOpenPanel(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-tv-elevated disabled:opacity-40 max-md:py-2.5"
+            >
+              <span>{label}</span>
+            </button>
+          ))}
+          <div className="border-t border-tv-border pt-1">
+            {(
+              [
+                ['distributeH', '水平等距分布'],
+                ['distributeV', '垂直等距分布'],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                data-testid={`floating-bar-align-${mode}`}
+                disabled={(multiInfo?.count ?? 0) < 3}
+                onClick={() => {
+                  onMultiAlign?.(mode);
+                  setOpenPanel(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-tv-elevated disabled:opacity-40 max-md:py-2.5"
+              >
+                <span>{label}</span>
               </button>
             ))}
           </div>

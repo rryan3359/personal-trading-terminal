@@ -79,6 +79,7 @@ import {
   isPositionTool,
   markPositionDragEnd,
   markPositionDragStart,
+  measureStatsLines,
   mirrorPositionStop,
   mirrorPositionTarget,
   pitchExtendOf,
@@ -119,6 +120,13 @@ import {
   shiftPoints,
   type AxisLock,
 } from '@/lib/drawing-axis-lock';
+import {
+  alignTargets,
+  boundsOf,
+  distributeTargets,
+  type AlignBox,
+  type AlignMode,
+} from '@/lib/drawing-align';
 import { nudgeStepFor, type NudgeDirection } from '@/lib/drawing-nudge';
 import {
   DEFAULT_OVERLAY_STYLE,
@@ -472,6 +480,14 @@ export interface DrawingController {
   ) => void;
   deleteSelected: () => void;
   copySelected: () => void;
+  /**
+   * Area 1: copy the live measure stats text to the clipboard.
+   * Measure overlays are never persisted and never selected, so
+   * they cannot go through the SavedOverlay clipboard; the text is
+   * built from measureStatsLines instead. Returns whether anything
+   * was copied.
+   */
+  copyMeasure: () => boolean;
   /** Stage E (item 8): every selected drawing as SavedOverlays (for Ctrl+C). */
   getSelectedSavedList: () => SavedOverlay[];
   /**
@@ -533,6 +549,17 @@ export interface DrawingController {
     pushHist?: boolean,
   ) => void;
   batchCloneMulti: (ids: string[]) => void;
+  /**
+   * Area 3: align / distribute every id in the batch. One history
+   * step for the whole batch (same rule as the other batch actions).
+   * 'distributeH' / 'distributeV' spread the members evenly along
+   * one axis; the six AlignMode values align against the
+   * selection's bounding box.
+   */
+  batchAlignMulti: (
+    ids: string[],
+    mode: AlignMode | 'distributeH' | 'distributeV',
+  ) => void;
   toggleObjectList: () => void;
   toggleAllChecked: () => void;
 }
@@ -1804,6 +1831,14 @@ export function createDrawingController(
           axisLockRef.current = null;
         }
         if (deps.restoringRef.current || deps.suppressSaveRef.current) return;
+        // A discarded in-progress draw (Esc / disarm / tool switch)
+        // was never in the save — but klinecharts fires onRemoved
+        // BEFORE it splices the overlay out of the store
+        // (StoreImp.removeOverlay, 10.1.1 bundle), so a persist here
+        // would still see the draft and write it back as a 1-point
+        // phantom that restores on reload. Skip the persist for the
+        // in-progress draw; every other removal still persists.
+        if (drawingIdRef.current === e.overlay.id) return;
         persistDrawings(deps.getSymbol(), deps.getInterval());
       },
       onPressedMoveStart: (e) => {
@@ -2961,6 +2996,69 @@ export function createDrawingController(
   };
 
   /**
+   * Area 1: copy the live measure stats text to the clipboard.
+   * Best-effort and silent on failure (same pattern as copyPriceAt
+   * in lib/chart-context-menu.ts): clipboard permission depends on
+   * the browser. Multiple measures are joined by a blank line.
+   * Returns whether anything was copied.
+   */
+  const copyMeasure = (): boolean => {
+    const chart = deps.getChart();
+    if (!chart) return false;
+    const texts: string[] = [];
+    for (const o of chart.getOverlays({ name: MEASURE_NAME })) {
+      const pts = o.points.filter(
+        (p): p is { timestamp: number; value: number } =>
+          p.timestamp !== undefined && p.value !== undefined,
+      );
+      if (pts.length < 2) continue;
+      const raw = chart.convertToPixel(
+        pts.map((p) => ({ timestamp: p.timestamp, value: p.value })),
+      );
+      const coords = (Array.isArray(raw) ? raw : [raw]) as Array<{
+        x?: number;
+        y?: number;
+      }>;
+      if (coords.length < 2 || coords[0].x === undefined || coords[1].x === undefined) continue;
+      const lines = measureStatsLines(
+        chart,
+        o,
+        { x: coords[0].x, y: coords[0].y ?? 0 },
+        { x: coords[1].x, y: coords[1].y ?? 0 },
+      );
+      if (lines) texts.push(lines.join('\n'));
+    }
+    if (texts.length === 0) return false;
+    const text = texts.join('\n\n');
+    if (process.env.NODE_ENV !== 'production') {
+      (
+        window as unknown as { __pttCopiedMeasure?: string }
+      ).__pttCopiedMeasure = text;
+    }
+    try {
+      const done = navigator.clipboard?.writeText(text);
+      if (done && typeof done.catch === 'function') done.catch(() => {});
+    } catch {
+      // Silent: a failed copy must never surface an error.
+    }
+    try {
+      if (!navigator.clipboard) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+    } catch {
+      // Silent (see above).
+    }
+    return true;
+  };
+
+  /**
    * Stage E (item 8): every selected drawing as SavedOverlays (for
    * Ctrl+C). Primary first, then the canvas multi-select set,
    * de-duplicated. Measure and ':text' companions never survive
@@ -3602,6 +3700,78 @@ export function createDrawingController(
     refreshObjectList();
   };
 
+  /**
+   * Area 3: align / distribute every id in the batch in ONE history
+   * step. Same skeleton as batchApplyEditMulti: one pushHistory up
+   * front, per-id overrideOverlay + syncTextAnnotation, one persist
+   * at the end. Points move by raw ms / value shifts (shiftPoints)
+   * — never through pixels, so alignment survives the library's
+   * bar quantisation. Locked overlays, ':text' companions and the
+   * measure never move (same exclusion as multi-select drag).
+   * Position tools also shift posBoxLeft by dtMs (same as the
+   * multi-drag follower path). No-ops (already aligned, or fewer
+   * than 3 members for distribute) push no history.
+   */
+  const batchAlignMulti = (
+    ids: string[],
+    mode: AlignMode | 'distributeH' | 'distributeV',
+  ) => {
+    const chart = deps.getChart();
+    if (!chart || ids.length === 0) return;
+    const boxes: AlignBox[] = [];
+    for (const id of ids) {
+      if (id.endsWith(':text')) continue;
+      const o = chart.getOverlays({ id })[0];
+      if (!o) continue;
+      if (o.lock === true) continue;
+      if (o.name === MEASURE_NAME) continue;
+      const box = boundsOf(id, o.points);
+      if (box) boxes.push(box);
+    }
+    if (boxes.length < 2) return;
+    const targets =
+      mode === 'distributeH'
+        ? distributeTargets(boxes, 'h')
+        : mode === 'distributeV'
+          ? distributeTargets(boxes, 'v')
+          : alignTargets(boxes, mode);
+    let anyMove = false;
+    for (const s of targets.values()) {
+      if (s.dtMs !== 0 || s.dv !== 0) {
+        anyMove = true;
+        break;
+      }
+    }
+    if (!anyMove) return;
+    pushHistory();
+    for (const box of boxes) {
+      const shift = targets.get(box.id);
+      if (!shift || (shift.dtMs === 0 && shift.dv === 0)) continue;
+      const live = chart.getOverlays({ id: box.id })[0];
+      if (!live) continue;
+      const points = shiftPoints(live.points, shift.dtMs, shift.dv);
+      if (isPositionTool(live.name)) {
+        const ext = (live.extendData ?? {}) as Record<string, unknown>;
+        const boxLeft =
+          typeof ext.posBoxLeft === 'number'
+            ? ext.posBoxLeft + shift.dtMs
+            : undefined;
+        chart.overrideOverlay({
+          id: box.id,
+          points,
+          ...(boxLeft !== undefined
+            ? { extendData: { ...ext, posBoxLeft: boxLeft } }
+            : {}),
+        });
+      } else {
+        chart.overrideOverlay({ id: box.id, points });
+      }
+      syncTextAnnotation(box.id);
+    }
+    persistDrawings(deps.getSymbol(), deps.getInterval());
+    refreshObjectList();
+  };
+
   /** Clone every id in the batch (in place, max zLevel + 1 each).
    *  The clones become the new multi-selection. */
   const batchCloneMulti = (ids: string[]) => {
@@ -4068,6 +4238,7 @@ export function createDrawingController(
     applyEdit,
     deleteSelected,
     copySelected,
+    copyMeasure,
     getSelectedSavedList,
     pasteSavedList,
     nudgeSelected,
@@ -4100,6 +4271,7 @@ export function createDrawingController(
     batchSetVisibleMulti,
     batchApplyEditMulti,
     batchCloneMulti,
+    batchAlignMulti,
     toggleObjectList,
     toggleAllChecked,
   };

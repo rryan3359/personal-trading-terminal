@@ -48,6 +48,7 @@
  * - `actions.openDialogFor` takes only the overlay id here; Chart
  *   binds the 'style' tab (DialogTab lives in Chart).
  */
+import { MEASURE_NAME } from '@/lib/drawing-model';
 import { formatPrice } from '@/lib/format';
 import type { Chart, KLineData } from 'klinecharts';
 
@@ -66,6 +67,9 @@ export interface ContextMenuState {
   selectedId: string | null;
   locked: boolean;
   visible: boolean;
+  /** True when at least one live measure overlay exists (the
+   *  複製測量結果 item is enabled only then). */
+  hasMeasure: boolean;
 }
 
 /** The selection fields the menu snapshot needs (subset of Chart's SelectedOverlayState). */
@@ -81,6 +85,8 @@ export interface ContextMenuActions {
   armVerticalAt: (timestamp: number, price: number) => void;
   deleteSelected: () => void;
   copySelected: () => void;
+  /** Area 1: copy the live measure stats text (no-op when none). */
+  copyMeasure: () => void;
   bringToFront: () => void;
   sendToBack: () => void;
   toggleLock: (locked: boolean) => void;
@@ -224,6 +230,7 @@ export function createContextMenuController(
       selectedId: sel?.id ?? null,
       locked: sel?.lock ?? false,
       visible: sel?.visible ?? true,
+      hasMeasure: chart.getOverlays({ name: MEASURE_NAME }).length > 0,
     };
     if (deps.isOpen()) {
       setMenu(anchor);
@@ -291,6 +298,9 @@ export function createContextMenuController(
         } else {
           close();
         }
+        break;
+      case 'copy-measure':
+        runMenuAction(() => deps.actions.copyMeasure());
         break;
       case 'add-hline':
         if (current.price !== null) {

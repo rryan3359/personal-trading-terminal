@@ -31,9 +31,27 @@ export function isConstrainableTool(tool: string): boolean {
     tool === 'straightLine' ||
     tool === 'rayLine' ||
     tool === 'arrow' ||
+    // Stage G: the two-point line tools constrain like a trend line.
+    tool === 'infoLine' ||
+    tool === 'trendAngle' ||
     tool === 'parallelStraightLine' ||
     tool === 'priceChannelLine' ||
     tool === 'fibChannel'
+  );
+}
+
+/**
+ * Stage G: two-point rect tools whose bounding box Shift constrains
+ * to a square, like the rectangle. The range tools share the
+ * rectangle's geometry, so they share its Shift behaviour.
+ */
+export function isShapeConstrainableTool(tool: string): boolean {
+  return (
+    tool === 'rectangle' ||
+    tool === 'ellipse' ||
+    tool === 'priceRange' ||
+    tool === 'dateRange' ||
+    tool === 'datePriceRange'
   );
 }
 
@@ -136,18 +154,19 @@ export function applyShiftConstrain(chart: Chart, overlay: Overlay): void {
 
 /**
  * Stage E: Shift while drawing a rectangle / ellipse constrains the
- * bounding box to a square (rectangle) / circle (ellipse). Same
- * pattern as applyShiftConstrain: mutate the preview point in place
- * (p1 around the p0 anchor), in pixels, keeping the drag direction:
- * the side is the larger of |dx| / |dy|, with each sign preserved.
- * No-op for other tools, fewer than 2 usable points, or a zero-size
- * preview.
+ * bounding box to a square (rectangle) / circle (ellipse). Stage G:
+ * the range tools (priceRange / dateRange / datePriceRange) share
+ * the rectangle's square constrain. Same pattern as
+ * applyShiftConstrain: mutate the preview point in place (p1 around
+ * the p0 anchor), in pixels, keeping the drag direction: the side
+ * is the larger of |dx| / |dy|, with each sign preserved. No-op for
+ * other tools, fewer than 2 usable points, or a zero-size preview.
  */
 export function applyShiftShapeConstrain(
   chart: Chart,
   overlay: Overlay,
 ): void {
-  if (overlay.name !== 'rectangle' && overlay.name !== 'ellipse') return;
+  if (!isShapeConstrainableTool(overlay.name)) return;
   const pts = overlay.points;
   if (pts.length < 2) return;
   const p0 = pts[0];

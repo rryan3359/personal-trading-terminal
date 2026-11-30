@@ -73,6 +73,7 @@ import {
   registerPatternOverlays,
   registerPitchforkOverlays,
   registerPositionOverlays,
+  registerPredictionToolsOverlays,
   registerRectangleOverlay,
   registerCrossLineOverlay,
   registerSimpleTagOverlay,
@@ -354,6 +355,7 @@ export function createChartEngine(
   registerRectangleOverlay();
   registerCrossLineOverlay();
   registerLineToolsOverlays();
+  registerPredictionToolsOverlays();
   registerFibonacciRetracementOverlay();
   registerFibonacciToolsOverlays();
   registerPitchforkOverlays();

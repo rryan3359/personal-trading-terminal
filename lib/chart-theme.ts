@@ -44,6 +44,18 @@
  *                           'always' | 'hover' | 'never'); arrow
  *                           shares the same builder (its head is the
  *                           default right-end marker).
+ *   Prediction / measurement batch (Stage G: TV-only tools, no
+ *   klinecharts built-ins):
+ *   infoLine             -> 2 points, line + always-on stats box
+ *                           (Stage F stats: price, %, bars, dates,
+ *                           distance, angle)
+ *   trendAngle           -> 2 points, line + angle label only
+ *   priceRange           -> 2 points, shaded rect + price stats
+ *                           (price change, %, ticks)
+ *   dateRange            -> 2 points, shaded rect + date stats
+ *                           (bar count, days, date range)
+ *   datePriceRange       -> 2 points, shaded rect + price and date
+ *                           stats
  *   Geometry batch (TV-only tools, no klinecharts built-ins):
  *   ellipse              -> 2 points (bounding-box corners), polygon-
  *                           sampled ellipse, optional fill
@@ -1502,6 +1514,19 @@ function lineStatsVisible(
   }
 }
 
+/** Screen angle of a→b in degrees: up positive, normalised to ±90°
+ *  (Stage F stats definition; shared with the Stage G trendAngle
+ *  label). */
+function lineAngleDeg(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+): number {
+  let angle = (Math.atan2(-(b.y - a.y), b.x - a.x) * 180) / Math.PI;
+  if (angle > 90) angle -= 180;
+  if (angle < -90) angle += 180;
+  return angle;
+}
+
 /** Stats text for a line tool (price range, % change, bar count,
  *  date range, pixel distance, screen angle). Bar count is exact:
  *  candles in the data list between the two timestamps, inclusive.
@@ -1545,9 +1570,7 @@ function lineStatsLines(
     bars = null;
   }
   const distPx = Math.round(Math.hypot(b.x - a.x, b.y - a.y));
-  let angle = (Math.atan2(-(b.y - a.y), b.x - a.x) * 180) / Math.PI;
-  if (angle > 90) angle -= 180;
-  if (angle < -90) angle += 180;
+  const angle = lineAngleDeg(a, b);
   const rangeLine =
     bars !== null
       ? `${bars}根K棒 · ${formatLineDate(p0.timestamp)} → ${formatLineDate(p1.timestamp)}`
@@ -1557,6 +1580,232 @@ function lineStatsLines(
     rangeLine,
     `距離 ${distPx}px · 角度 ${angle.toFixed(1)}°`,
   ];
+}
+
+/** Size of a measure-style dark stats box for `textLines`
+ *  (12px text, 14px line height, 8px / 6px padding). */
+function darkStatsBoxSize(textLines: string[]): {
+  boxW: number;
+  boxH: number;
+} {
+  const fontSize = 12;
+  const lineH = 14;
+  const padX = 8;
+  const padY = 6;
+  return {
+    boxW:
+      Math.max(
+        ...textLines.map((t) => textNoHitWidth(t, fontSize, 'normal')),
+      ) +
+      padX * 2,
+    boxH: textLines.length * lineH + padY * 2,
+  };
+}
+
+/**
+ * Measure-style dark stats box (two figures: filled rect + text
+ * lines, never hit-testable). The caller picks the box origin; the
+ * width follows the longest line.
+ */
+function darkStatsBoxFigures(
+  textLines: string[],
+  boxX: number,
+  boxY: number,
+): Array<Record<string, unknown>> {
+  const lineH = 14;
+  const padX = 8;
+  const padY = 6;
+  const { boxW, boxH } = darkStatsBoxSize(textLines);
+  return [
+    {
+      type: 'rect',
+      isCheckEvent: false,
+      attrs: { x: boxX, y: boxY, width: boxW, height: boxH },
+      styles: { style: 'fill', color: 'rgba(30, 34, 45, 0.85)', borderRadius: 4 },
+    },
+    {
+      type: 'text',
+      isCheckEvent: false,
+      attrs: textLines.map((text, i) => ({
+        x: boxX + padX,
+        y: boxY + padY + i * lineH,
+        text,
+        baseline: 'top',
+      })),
+      styles: { color: '#d1d4dc' },
+    },
+  ];
+}
+
+/**
+ * Label lines for the Stage G range tools (priceRange / dateRange /
+ * datePriceRange). Price part: `+586.51 (+1.00%)` plus a ticks line
+ * (`+58651 ticks`, measure's formula). Date part: `37根K棒， 8日`
+ * plus `2026-11-28 21:45 → 2026-11-29 06:45`. Bar count is the
+ * Stage F exact count (candles in getDataList between the two
+ * timestamps, inclusive); when no loaded candle falls in the range
+ * the bars part is omitted. Days are inclusive calendar days
+ * (measure's definition). Returns null when the points carry no
+ * data values.
+ */
+function rangeStatsLines(
+  chart: Chart,
+  overlay: Overlay,
+  kind: 'priceRange' | 'dateRange' | 'datePriceRange',
+): string[] | null {
+  const p0 = overlay.points[0];
+  const p1 = overlay.points[1];
+  if (
+    p0?.value === undefined ||
+    p1?.value === undefined ||
+    p0?.timestamp === undefined ||
+    p1?.timestamp === undefined
+  ) {
+    return null;
+  }
+  const lines: string[] = [];
+  if (kind !== 'dateRange') {
+    const precision = chart.getSymbol()?.pricePrecision ?? 2;
+    const fmt = (v: number) =>
+      v.toLocaleString('en-US', {
+        minimumFractionDigits: precision,
+        maximumFractionDigits: precision,
+      });
+    const diff = p1.value - p0.value;
+    const pct = p0.value !== 0 ? (diff / p0.value) * 100 : 0;
+    const sign = diff >= 0 ? '+' : '';
+    lines.push(`${sign}${fmt(diff)} (${sign}${pct.toFixed(2)}%)`);
+    const ticks = Math.round(diff / Math.pow(10, -precision));
+    lines.push(
+      ticks >= 0
+        ? `+${ticks.toLocaleString('en-US')} ticks`
+        : `${ticks.toLocaleString('en-US')} ticks`,
+    );
+  }
+  if (kind !== 'priceRange') {
+    let bars: number | null = null;
+    try {
+      const data = chart.getDataList() ?? [];
+      const lo = Math.min(p0.timestamp, p1.timestamp);
+      const hi = Math.max(p0.timestamp, p1.timestamp);
+      let n = 0;
+      for (const d of data) {
+        if (d.timestamp >= lo && d.timestamp <= hi) n++;
+      }
+      bars = n > 0 ? n : null;
+    } catch {
+      bars = null;
+    }
+    const days =
+      Math.floor(Math.abs(p1.timestamp - p0.timestamp) / 86400000) + 1;
+    lines.push(bars !== null ? `${bars}根K棒， ${days}日` : `${days}日`);
+    lines.push(
+      `${formatLineDate(p0.timestamp)} → ${formatLineDate(p1.timestamp)}`,
+    );
+  }
+  return lines;
+}
+
+/**
+ * Shared point figures for the Stage G line tools (infoLine /
+ * trendAngle): the base line in the overlay's own line style plus
+ * an always-on stats box at the visible midpoint. infoLine reuses
+ * the full Stage F stats (lineStatsLines); trendAngle shows only
+ * the screen angle.
+ */
+function infoLineFigures(
+  {
+    chart,
+    coordinates,
+    bounding,
+    overlay,
+  }: {
+    chart: Chart;
+    coordinates: Array<{ x: number; y: number }>;
+    bounding: Bounding;
+    overlay: Overlay;
+  },
+  kind: 'infoLine' | 'trendAngle',
+): Array<Record<string, unknown>> {
+  if (coordinates.length < 2) return [];
+  const [p0, p1] = coordinates;
+  if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 2) return [];
+  const line = geomLineStyle(overlay);
+  const figures: Array<Record<string, unknown>> = [
+    {
+      type: 'line',
+      attrs: { coordinates: [p0, p1] },
+      styles: geomLineFigureStyles(line),
+    },
+  ];
+  const textLines =
+    kind === 'infoLine'
+      ? lineStatsLines(chart, overlay, p0, p1)
+      : [`角度 ${lineAngleDeg(p0, p1).toFixed(1)}°`];
+  if (textLines !== null) {
+    const { boxW, boxH } = darkStatsBoxSize(textLines);
+    const mx = (p0.x + p1.x) / 2;
+    const my = (p0.y + p1.y) / 2;
+    const belowY = my + 8;
+    const boxY = belowY + boxH > bounding.height ? my - 8 - boxH : belowY;
+    const boxX = Math.min(
+      Math.max(mx - boxW / 2, 0),
+      Math.max(0, bounding.width - boxW),
+    );
+    figures.push(...darkStatsBoxFigures(textLines, boxX, boxY));
+  }
+  return figures;
+}
+
+/**
+ * Shared point figures for the Stage G range tools (priceRange /
+ * dateRange / datePriceRange): a measure-style shaded rect between
+ * the two points plus the stats box below it (above when there is
+ * no room below), left-aligned with the rect. No direction arrows:
+ * TV's Date / Price Range tools show a plain shaded rect + label.
+ */
+function rangeToolFigures(
+  {
+    chart,
+    coordinates,
+    overlay,
+  }: {
+    chart: Chart;
+    coordinates: Array<{ x: number; y: number }>;
+    bounding: Bounding;
+    overlay: Overlay;
+  },
+  kind: 'priceRange' | 'dateRange' | 'datePriceRange',
+): Array<Record<string, unknown>> {
+  if (coordinates.length < 2) return [];
+  const [a, b] = coordinates;
+  const color = overlay.styles?.line?.color ?? '#2962ff';
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  const width = Math.abs(b.x - a.x);
+  const height = Math.abs(b.y - a.y);
+  const figures: Array<Record<string, unknown>> = [
+    {
+      type: 'rect',
+      attrs: { x, y, width, height },
+      styles: {
+        style: 'stroke_fill',
+        color: hexToRgba(color, 0.12),
+        borderColor: color,
+        borderSize: 1,
+      },
+    },
+  ];
+  const textLines = rangeStatsLines(chart, overlay, kind);
+  if (textLines !== null) {
+    const { boxH } = darkStatsBoxSize(textLines);
+    const paneH = chart.getSize('candle_pane')?.height ?? null;
+    const belowY = y + height + 6;
+    const boxY =
+      paneH !== null && belowY + boxH > paneH ? y - 6 - boxH : belowY;
+    figures.push(...darkStatsBoxFigures(textLines, x, boxY));
+  }
+  return figures;
 }
 
 /**
@@ -1637,16 +1886,7 @@ function lineToolFigures(
   if (statsMode !== 'never' && lineStatsVisible(chart, overlay, statsMode)) {
     const textLines = lineStatsLines(chart, overlay, p0, p1);
     if (textLines !== null) {
-      const fontSize = 12;
-      const lineH = 14;
-      const padX = 8;
-      const padY = 6;
-      const boxW =
-        Math.max(
-          ...textLines.map((t) => textNoHitWidth(t, fontSize, 'normal')),
-        ) +
-        padX * 2;
-      const boxH = textLines.length * lineH + padY * 2;
+      const { boxW, boxH } = darkStatsBoxSize(textLines);
       const mx = (start.x + end.x) / 2;
       const my = (start.y + end.y) / 2;
       const belowY = my + 8;
@@ -1655,23 +1895,7 @@ function lineToolFigures(
         Math.max(mx - boxW / 2, 0),
         Math.max(0, bounding.width - boxW),
       );
-      figures.push({
-        type: 'rect',
-        isCheckEvent: false,
-        attrs: { x: boxX, y: boxY, width: boxW, height: boxH },
-        styles: { style: 'fill', color: 'rgba(30, 34, 45, 0.95)' },
-      });
-      figures.push({
-        type: 'text',
-        isCheckEvent: false,
-        attrs: textLines.map((text, i) => ({
-          x: boxX + padX,
-          y: boxY + padY + i * lineH,
-          text,
-          baseline: 'top',
-        })),
-        styles: { color: '#d1d4dc' },
-      });
+      figures.push(...darkStatsBoxFigures(textLines, boxX, boxY));
     }
   }
   return figures;
@@ -1722,6 +1946,73 @@ export function registerLineToolsOverlays(): void {
     needDefaultYAxisFigure: true,
     createPointFigures: (params) =>
       lineToolFigures(params, 'rayLine') as never,
+  });
+}
+
+let predictionToolsRegistered = false;
+
+/**
+ * Register the Stage G prediction/measurement tools once per page
+ * load (TV's Info Line / Trend Angle / Price Range / Date Range /
+ * Date and Price Range; klinecharts 10.1.1 has no built-ins for
+ * them). All five are two-point tools, persisted like any other
+ * drawing (unlike the transient `measure` tool). Stats follow the
+ * Stage F definitions; the range rects reuse the measure look
+ * (line colour at 0.12 fill, 1px border).
+ */
+export function registerPredictionToolsOverlays(): void {
+  if (predictionToolsRegistered) return;
+  predictionToolsRegistered = true;
+
+  registerOverlay({
+    name: 'infoLine',
+    onRightClick: preventOverlayRightClickDelete,
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: (params) =>
+      infoLineFigures(params, 'infoLine') as never,
+  });
+  registerOverlay({
+    name: 'trendAngle',
+    onRightClick: preventOverlayRightClickDelete,
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: (params) =>
+      infoLineFigures(params, 'trendAngle') as never,
+  });
+  registerOverlay({
+    name: 'priceRange',
+    onRightClick: preventOverlayRightClickDelete,
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: (params) =>
+      rangeToolFigures(params, 'priceRange') as never,
+  });
+  registerOverlay({
+    name: 'dateRange',
+    onRightClick: preventOverlayRightClickDelete,
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: (params) =>
+      rangeToolFigures(params, 'dateRange') as never,
+  });
+  registerOverlay({
+    name: 'datePriceRange',
+    onRightClick: preventOverlayRightClickDelete,
+    totalStep: 3,
+    needDefaultPointFigure: true,
+    needDefaultXAxisFigure: true,
+    needDefaultYAxisFigure: true,
+    createPointFigures: (params) =>
+      rangeToolFigures(params, 'datePriceRange') as never,
   });
 }
 
@@ -1868,6 +2159,88 @@ let measureRegistered = false;
  * uses extendData.intervalMs (ms per candle); ticks assume one
  * tick = 10^-pricePrecision (the symbol info has no tickSize).
  */
+/**
+ * Stats text for the measure tool (price range, % change, ticks,
+ * bar count, date range, mean price change per bar, screen angle,
+ * summed volume). Bar count uses the measure's own definition
+ * (round(|dt| / intervalMs) + 1 from extendData.intervalMs); the
+ * date range reuses formatLineDate. Shared by the overlay figures
+ * below and the copy-measure action (drawing-controller). Returns
+ * null when the points carry no data values.
+ */
+export function measureStatsLines(
+  chart: Chart,
+  overlay: Overlay,
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+): string[] | null {
+  const p0 = overlay.points[0];
+  const p1 = overlay.points[1];
+  if (
+    p0?.value === undefined ||
+    p1?.value === undefined ||
+    p0?.timestamp === undefined ||
+    p1?.timestamp === undefined
+  ) {
+    return null;
+  }
+  const diff = p1.value - p0.value;
+  const pct = p0.value !== 0 ? (diff / p0.value) * 100 : 0;
+  const sign = diff >= 0 ? '+' : '';
+  const precision = chart.getSymbol()?.pricePrecision ?? 2;
+  const fmt = (v: number) =>
+    v.toLocaleString('en-US', {
+      minimumFractionDigits: precision,
+      maximumFractionDigits: precision,
+    });
+  const ticks = Math.round(diff / Math.pow(10, -precision));
+  const ticksText =
+    ticks >= 0
+      ? `+${ticks.toLocaleString('en-US')}`
+      : ticks.toLocaleString('en-US');
+  const ext = (overlay.extendData ?? {}) as Record<string, unknown>;
+  const intervalMs =
+    typeof ext.intervalMs === 'number' ? ext.intervalMs : 0;
+  const bars =
+    intervalMs > 0
+      ? Math.round(Math.abs(p1.timestamp - p0.timestamp) / intervalMs) + 1
+      : 0;
+  // Calendar days, inclusive (93 daily bars span 93 days).
+  const days =
+    Math.floor(Math.abs(p1.timestamp - p0.timestamp) / 86400000) + 1;
+  // Summed volume over the bars inside the range (inclusive).
+  let volume: number | null = null;
+  try {
+    const data = chart.getDataList() ?? [];
+    const lo = Math.min(p0.timestamp, p1.timestamp);
+    const hi = Math.max(p0.timestamp, p1.timestamp);
+    let sum = 0;
+    let n = 0;
+    for (const d of data) {
+      if (d.timestamp >= lo && d.timestamp <= hi) {
+        sum += d.volume ?? 0;
+        n++;
+      }
+    }
+    volume = n > 0 ? sum : null;
+  } catch {
+    volume = null;
+  }
+  const mean = bars > 0 ? diff / bars : null;
+  const angle = lineAngleDeg(a, b);
+  return [
+    `${sign}${fmt(diff)} (${sign}${pct.toFixed(2)}%) ${ticksText}`,
+    bars > 0 ? `${bars}根K棒， ${days}日` : `${days}日`,
+    `${formatLineDate(p0.timestamp)} → ${formatLineDate(p1.timestamp)}`,
+    mean !== null
+      ? `均值 ${sign}${fmt(mean)} / 根 · 角度 ${angle.toFixed(1)}°`
+      : `角度 ${angle.toFixed(1)}°`,
+    ...(volume !== null
+      ? [`成交量 ${formatCompactVolume(volume)}`]
+      : []),
+  ];
+}
+
 export function registerMeasureOverlay(): void {
   if (measureRegistered) return;
   measureRegistered = true;
@@ -1879,7 +2252,7 @@ export function registerMeasureOverlay(): void {
     needDefaultPointFigure: true,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ chart, coordinates, overlay }) => {
+    createPointFigures: ({ chart, coordinates, bounding, overlay }) => {
       if (coordinates.length < 2) return [];
       const points = overlay.points;
       const p0 = points[0];
@@ -1901,56 +2274,9 @@ export function registerMeasureOverlay(): void {
       const width = Math.abs(b.x - a.x);
       const height = Math.abs(b.y - a.y);
       const diff = p1.value - p0.value;
-      const pct = p0.value !== 0 ? (diff / p0.value) * 100 : 0;
-      const sign = diff >= 0 ? '+' : '';
-      const precision = chart.getSymbol()?.pricePrecision ?? 2;
-      const fmt = (v: number) =>
-        v.toLocaleString('en-US', {
-          minimumFractionDigits: precision,
-          maximumFractionDigits: precision,
-        });
-      const ticks = Math.round(diff / Math.pow(10, -precision));
-      const ticksText =
-        ticks >= 0
-          ? `+${ticks.toLocaleString('en-US')}`
-          : ticks.toLocaleString('en-US');
-      const ext = (overlay.extendData ?? {}) as Record<string, unknown>;
-      const intervalMs =
-        typeof ext.intervalMs === 'number' ? ext.intervalMs : 0;
-      const bars =
-        intervalMs > 0
-          ? Math.round(
-              Math.abs(p1.timestamp - p0.timestamp) / intervalMs,
-            ) + 1
-          : 0;
-      // Calendar days, inclusive (93 daily bars span 93 days).
-      const days =
-        Math.floor(Math.abs(p1.timestamp - p0.timestamp) / 86400000) + 1;
-      // Summed volume over the bars inside the range (inclusive).
-      let volume: number | null = null;
-      try {
-        const data = chart.getDataList() ?? [];
-        const lo = Math.min(p0.timestamp, p1.timestamp);
-        const hi = Math.max(p0.timestamp, p1.timestamp);
-        let sum = 0;
-        let n = 0;
-        for (const d of data) {
-          if (d.timestamp >= lo && d.timestamp <= hi) {
-            sum += d.volume ?? 0;
-            n++;
-          }
-        }
-        volume = n > 0 ? sum : null;
-      } catch {
-        volume = null;
-      }
-      const textLines = [
-        `${sign}${fmt(diff)} (${sign}${pct.toFixed(2)}%) ${ticksText}`,
-        bars > 0 ? `${bars}根K棒， ${days}日` : `${days}日`,
-        ...(volume !== null
-          ? [`成交量 ${formatCompactVolume(volume)}`]
-          : []),
-      ];
+      // Stats text lives in measureStatsLines (shared with the
+      // copy-measure action); the figures below only lay it out.
+      const textLines = measureStatsLines(chart, overlay, a, b) ?? [];
       const figures: Array<Record<string, unknown>> = [
         {
           type: 'rect',
@@ -2018,41 +2344,19 @@ export function registerMeasureOverlay(): void {
           styles: { style: 'fill', color },
         });
       }
-      // Dark stats box below the rect (above it when there is no
-      // room below), left-aligned with the rect.
-      const fontSize = 12;
-      const lineH = 14;
-      const padX = 8;
-      const padY = 6;
-      const boxW =
-        Math.max(
-          ...textLines.map((t) => textNoHitWidth(t, fontSize, 'normal')),
-        ) +
-        padX * 2;
-      const boxH = textLines.length * lineH + padY * 2;
-      const paneH = chart.getSize('candle_pane')?.height ?? null;
-      const belowY = y + height + 6;
-      const boxY =
-        paneH !== null && belowY + boxH > paneH ? y - 6 - boxH : belowY;
-      figures.push({
-        type: 'rect',
-        attrs: { x, y: boxY, width: boxW, height: boxH },
-        styles: {
-          style: 'fill',
-          color: 'rgba(30, 34, 45, 0.95)',
-        },
-      });
-      figures.push({
-        type: 'text',
-        isCheckEvent: false,
-        attrs: textLines.map((text, i) => ({
-          x: x + padX,
-          y: boxY + padY + i * lineH,
-          text,
-          baseline: 'top',
-        })),
-        styles: { color: '#d1d4dc' },
-      });
+      // Dark stats box at the visible midpoint (same style as the
+      // Stage G tools: rounded, semi-transparent, centred on the
+      // midpoint, below it when there is room).
+      const { boxW, boxH } = darkStatsBoxSize(textLines);
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const belowY = my + 8;
+      const boxY = belowY + boxH > bounding.height ? my - 8 - boxH : belowY;
+      const boxX = Math.min(
+        Math.max(mx - boxW / 2, 0),
+        Math.max(0, bounding.width - boxW),
+      );
+      figures.push(...darkStatsBoxFigures(textLines, boxX, boxY));
       return figures as never;
     },
   });

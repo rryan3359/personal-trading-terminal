@@ -26,7 +26,7 @@
  * bars (one state); both bars show them in group order.
  *
  * The full tool list (both surfaces) has 7 tabs covering all 11
- * groups (41 tools; the 3 vertical-line tools are hidden per
+ * groups (46 tools; the 3 vertical-line tools are hidden per
  * Ryan's decision, see below), each tool with a star to toggle
  * favorite; picking one arms it and closes the panel/sheet.
  * Double-click (or Shift+click) arms in continuous mode (Phase A
@@ -76,7 +76,7 @@ const hotkeyTitle = (id: DrawingTool, label: string): string => {
 /** Logical groups for the toolbar, in display order (MASTER TASK §4.2).
  *  Cursor & selection is the separate cursor button above, not a
  *  TOOL_GROUPS entry — so cursor + these 11 groups = 12 groups.
- *  44 of the 47 tools are in exactly one group; the 3 vertical-line
+ *  49 of the 52 tools are in exactly one group; the 3 vertical-line
  *  tools (see TOOLBAR_HIDDEN_TOOLS) are registered but hidden from
  *  the toolbar per Ryan's decision, so they are in no group. Tool
  *  ids and registration are untouched. */
@@ -90,7 +90,7 @@ const TOOL_GROUPS: Array<{ title: string; ids: DrawingTool[] }> = [
   { title: '幾何圖形', ids: ['rectangle', 'ellipse', 'triangle', 'arc', 'curve', 'arrow', 'path', 'pen'] },
   { title: '形態', ids: ['headShoulders', 'elliottImpulse', 'elliottCorrection', 'abcdPattern', 'xabcdPattern', 'threeDrives'] },
   { title: '文字與註解', ids: ['brush', 'textAnnotation', 'simpleTag'] },
-  { title: '日期範圍', ids: ['measure'] },
+  { title: '預測和測量', ids: ['measure', 'dateRange', 'priceRange', 'datePriceRange', 'infoLine', 'trendAngle'] },
   { title: '部位', ids: ['longPosition', 'shortPosition'] },
 ];
 const TOOL_BY_ID = new Map(DRAWING_TOOLS.map((t) => [t.id, t]));
@@ -537,6 +537,45 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
           <line x1="16" y1="7" x2="16" y2="13" />
         </svg>
       );
+    case 'infoLine':
+      return (
+        <svg {...ICON_PROPS}>
+          <line x1="3.5" y1="16.5" x2="16.5" y2="3.5" />
+          <rect x="7.5" y="7" width="5" height="4" rx="0.5" />
+        </svg>
+      );
+    case 'trendAngle':
+      return (
+        <svg {...ICON_PROPS}>
+          <line x1="3.5" y1="16.5" x2="16.5" y2="6.5" />
+          <line x1="3.5" y1="16.5" x2="10" y2="16.5" />
+          <path d="M9.5 16.5 A6 6 0 0 1 8.3 12.9" />
+        </svg>
+      );
+    case 'priceRange':
+      return (
+        <svg {...ICON_PROPS}>
+          <line x1="10" y1="3.5" x2="10" y2="16.5" />
+          <line x1="6.5" y1="3.5" x2="13.5" y2="3.5" />
+          <line x1="6.5" y1="16.5" x2="13.5" y2="16.5" />
+        </svg>
+      );
+    case 'dateRange':
+      return (
+        <svg {...ICON_PROPS}>
+          <rect x="3.5" y="5" width="13" height="11" rx="1" />
+          <line x1="3.5" y1="8.5" x2="16.5" y2="8.5" />
+          <line x1="7" y1="3.5" x2="7" y2="6.5" />
+          <line x1="13" y1="3.5" x2="13" y2="6.5" />
+        </svg>
+      );
+    case 'datePriceRange':
+      return (
+        <svg {...ICON_PROPS}>
+          <rect x="3.5" y="5" width="13" height="10" />
+          <line x1="3.5" y1="13" x2="16.5" y2="7" />
+        </svg>
+      );
     case 'ellipse':
       return (
         <svg {...ICON_PROPS}>
@@ -882,7 +921,7 @@ const SHEET_TAB_DEFS: Array<{ id: string; label: string; titles: string[] }> = [
   { id: 'trend', label: '趨勢線工具', titles: ['趨勢線', '水平線', '通道', 'Pitchfork'] },
   { id: 'fib-gann', label: '江恩和斐波那契', titles: ['斐波那契', 'Gann'] },
   { id: 'patterns', label: '形態', titles: ['形態'] },
-  { id: 'forecast', label: '預測和測量', titles: ['日期範圍', '部位'] },
+  { id: 'forecast', label: '預測和測量', titles: ['預測和測量', '部位'] },
   { id: 'geometry', label: '幾何圖形', titles: ['幾何圖形'] },
   { id: 'annotation', label: '註解', titles: ['文字與註解'] },
 ];

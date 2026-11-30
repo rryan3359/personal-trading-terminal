@@ -30,6 +30,12 @@
  * also registered in lib/chart-theme.ts; they share the fib level
  * options (levels / levelColors / fibExtend / fibLevelText) with
  * `fibonacciRetracement` in extendData.
+ * Stage G batch (custom overlays, TV-only prediction/measurement
+ * tools): `infoLine` (line + always-on stats), `trendAngle`
+ * (line + angle label), `priceRange` / `dateRange` /
+ * `datePriceRange` (two-point rect + stats box) — also registered
+ * in lib/chart-theme.ts; `measure` stays the transient (never
+ * persisted) Shift-gesture tool.
  * Pitchfork batch (custom overlays, TV-only): `pitchfork`,
  * `schiffPitchfork`, `modifiedSchiffPitchfork`, `insidePitchfork` —
  * also registered in lib/chart-theme.ts; options in extendData are
@@ -85,6 +91,11 @@ export type DrawingTool =
   | 'threeDrives'
   | 'rectangle'
   | 'measure'
+  | 'infoLine'
+  | 'trendAngle'
+  | 'priceRange'
+  | 'dateRange'
+  | 'datePriceRange'
   | 'ellipse'
   | 'triangle'
   | 'arc'
@@ -123,6 +134,11 @@ export const CUSTOM_OVERLAYS: ReadonlySet<string> = new Set([
   'threeDrives',
   'rectangle',
   'measure',
+  'infoLine',
+  'trendAngle',
+  'priceRange',
+  'dateRange',
+  'datePriceRange',
   'textAnnotation',
   'simpleTag',
   'ellipse',
@@ -182,7 +198,12 @@ export const DRAWING_TOOLS: Array<{ id: DrawingTool; label: string }> = [
   { id: 'xabcdPattern', label: 'XABCD 諧波形態' },
   { id: 'threeDrives', label: '三驅動形態' },
   { id: 'rectangle', label: '矩形' },
-  { id: 'measure', label: '日期範圍' },
+  { id: 'measure', label: '量測' },
+  { id: 'infoLine', label: '資訊線' },
+  { id: 'trendAngle', label: '趨勢角度' },
+  { id: 'priceRange', label: '價格範圍' },
+  { id: 'dateRange', label: '日期範圍' },
+  { id: 'datePriceRange', label: '日期與價格範圍' },
   { id: 'ellipse', label: '橢圓' },
   { id: 'triangle', label: '三角形' },
   { id: 'arc', label: '弧線' },
@@ -349,7 +370,12 @@ export const TOOL_LABELS_BY_NAME: Record<string, string> = {
   xabcdPattern: 'XABCD 諧波形態',
   threeDrives: '三驅動形態',
   rectangle: '矩形',
-  measure: '日期範圍',
+  measure: '量測',
+  infoLine: '資訊線',
+  trendAngle: '趨勢角度',
+  priceRange: '價格範圍',
+  dateRange: '日期範圍',
+  datePriceRange: '日期與價格範圍',
   ellipse: '橢圓',
   triangle: '三角形',
   arc: '弧線',
