@@ -351,14 +351,22 @@ export function registerCrossLineOverlay(): void {
 
 /**
  * Register the custom "rectangle" overlay once per page load.
- * Two points (opposite corners) -> one filled + stroked rect figure.
- * Colours come from the overlay itself (styles.line = border, fill =
- * border colour at extendData.fillOpacity), so the edit bar can change
- * them per overlay. Corner control points are the library's default
- * point figures (needDefaultPointFigure) — draggable while selected.
- * extendData options (Phase 2 dialog): rectBorder (default true),
- * rectFill (default true), rectMiddleLine (default false), text
- * (OverlayText-like, rendered as an in-box label).
+ * Six points: p0/p1 are the two diagonal corners (click order)
+ * and p2..p5 are the edge midpoints (top / right / bottom / left),
+ * derived values that carry no independent geometry (same pattern
+ * as the position p3 — see normalizeRectanglePoints). Colours come
+ * from the overlay itself (styles.line = border, fill = border
+ * colour at extendData.fillOpacity), so the edit bar can change
+ * them per overlay. Control points are custom figures (the
+ * position Step 2 pattern): a visible dot plus a transparent r=13
+ * hit circle, always visible on coarse pointers, hover/selected-
+ * only on desktop — the library's default points are off for this
+ * overlay (needDefaultPointFigure false) because the defaults are
+ * only drawn when hovered/selected, which a phone's single-gesture
+ * point grab can never satisfy. extendData options (Phase 2
+ * dialog): rectBorder (default true), rectFill (default true),
+ * rectMiddleLine (default false), text (OverlayText-like, rendered
+ * as an in-box label).
  */
 export function registerRectangleOverlay(): void {
   if (rectangleRegistered) return;
@@ -369,17 +377,171 @@ export function registerRectangleOverlay(): void {
     name: 'rectangle',
     onRightClick: preventOverlayRightClickDelete,
     totalStep: 3,
-    needDefaultPointFigure: true,
+    needDefaultPointFigure: false,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ coordinates, overlay }) => {
-      if (coordinates.length < 2) return [];
+    createPointFigures: ({ chart, coordinates, overlay }) => {
+      // ---- Step 2 control points (custom figures; same pattern as
+      // the position Step 2). One visible dot + one transparent hit
+      // circle per point, appended LAST to every return below so
+      // the hit circles win the library's reverse-order hit test.
+      // Visibility: always on coarse pointers (touch),
+      // hover/selected-only on desktop (the library's own rule, via
+      // lineStatsVisible). The hit circle is transparent but
+      // hit-testing is geometric only (checkCoordinateOnCircle), so
+      // it still grabs; its key makes the controller treat the press
+      // as a control-point (Resizing) drag. The visible dot
+      // replicates the default point look (white ring + coloured
+      // centre, r=5/6, active = hovered point) and carries
+      // ignoreEvent so it can never steal a press from its own hit
+      // circle. positionPointStyles / hoveredPositionPointIndex are
+      // the position helpers' names, but both are generic (global
+      // overlay.point styles + the hover figure's key) and shared.
+      const buildPointFigures = (): Array<Record<string, unknown>> => {
+        const showPoints =
+          isCoarsePointer() || lineStatsVisible(chart, overlay, 'hover');
+        if (!showPoints) return [];
+        const pts = positionPointStyles(chart, overlay);
+        const hovered = hoveredPositionPointIndex(chart, overlay);
+        const out: Array<Record<string, unknown>> = [];
+        coordinates.forEach((c, i) => {
+          const active = hovered === i;
+          const fill = active ? pts.activeColor : pts.color;
+          const border = active ? pts.activeBorderColor : pts.borderColor;
+          const rOuter = active ? 7 : 6;
+          const rInner = active ? 6 : 5;
+          out.push({
+            type: 'circle',
+            attrs: { x: c.x, y: c.y, r: rOuter },
+            styles: { color: border },
+            ignoreEvent: true,
+          });
+          out.push({
+            type: 'circle',
+            attrs: { x: c.x, y: c.y, r: rInner },
+            styles: { color: fill },
+            ignoreEvent: true,
+          });
+          out.push({
+            key: `overlay_figure_point_${i}`,
+            type: 'circle',
+            attrs: { x: c.x, y: c.y, r: 13 },
+            styles: { color: 'rgba(0,0,0,0)' },
+          });
+        });
+        return out;
+      };
+      if (coordinates.length < 2) return buildPointFigures() as never;
+      const pts = overlay.points;
+      const p0 = pts[0];
+      const p1 = pts[1];
+      // ---- Step 0: restore non-dragged points (custom-point drags).
+      // Rectangle overlays use custom point figures, and the library
+      // creates their events with figureType 'other' — so a press on
+      // a point runs eventPressedOtherMove, which moves ALL points
+      // from the press-start snapshot, not just the dragged one. The
+      // callback restores every non-dragged point to its
+      // last-rendered value here, which turns the library's
+      // whole-box move back into a single-point drag. The restore is
+      // a no-op for a body drag (no point index recorded). The cache
+      // is the previous render's points, written at the end below.
+      const lastRender = rectangleLastRender.get(overlay.id);
+      if (
+        rectangleDraggingId === overlay.id &&
+        rectangleDraggingPoint !== null &&
+        lastRender !== undefined
+      ) {
+        pts.forEach((pt, i) => {
+          if (i === rectangleDraggingPoint) return;
+          const prev = lastRender[i];
+          if (prev === undefined) return;
+          pt.timestamp = prev.timestamp;
+          pt.value = prev.value;
+        });
+      }
+      // ---- Step 1: midpoint drag -> corner write-back. The library
+      // only moves the dragged midpoint, so the callback writes its
+      // new position into the two adjacent corners: a top/bottom
+      // midpoint moves both corners on that edge in value, a
+      // left/right midpoint moves both corners on that edge in
+      // timestamp. The other axis of a midpoint drag is ignored
+      // (its value is derived — a top midpoint has no independent
+      // x). Only the dragged edge moves; the opposite edge stays.
+      // The write-back takes effect on the next render, the same
+      // pattern as the position mirror write-backs. Which corners
+      // are "top" is read from the restored corner values, so a
+      // zero-height box (both corners equal) moves both corners —
+      // the whole box shifts, which is the only sensible reading.
+      if (
+        rectangleDraggingId === overlay.id &&
+        rectangleDraggingPoint !== null &&
+        rectangleDraggingPoint >= 2 &&
+        p0 !== undefined &&
+        p1 !== undefined &&
+        p0.value !== undefined &&
+        p1.value !== undefined &&
+        p0.timestamp !== undefined &&
+        p1.timestamp !== undefined
+      ) {
+        const mid = pts[rectangleDraggingPoint];
+        if (mid !== undefined) {
+          const topVal = Math.max(p0.value, p1.value);
+          const botVal = Math.min(p0.value, p1.value);
+          const leftTs = Math.min(p0.timestamp, p1.timestamp);
+          const rightTs = Math.max(p0.timestamp, p1.timestamp);
+          if (rectangleDraggingPoint === 2 && mid.value !== undefined) {
+            if (p0.value === topVal) p0.value = mid.value;
+            if (p1.value === topVal) p1.value = mid.value;
+          } else if (
+            rectangleDraggingPoint === 4 &&
+            mid.value !== undefined
+          ) {
+            if (p0.value === botVal) p0.value = mid.value;
+            if (p1.value === botVal) p1.value = mid.value;
+          } else if (
+            rectangleDraggingPoint === 3 &&
+            mid.timestamp !== undefined
+          ) {
+            if (p0.timestamp === rightTs) p0.timestamp = mid.timestamp;
+            if (p1.timestamp === rightTs) p1.timestamp = mid.timestamp;
+          } else if (
+            rectangleDraggingPoint === 5 &&
+            mid.timestamp !== undefined
+          ) {
+            if (p0.timestamp === leftTs) p0.timestamp = mid.timestamp;
+            if (p1.timestamp === leftTs) p1.timestamp = mid.timestamp;
+          }
+        }
+      }
+      // ---- Step 2: re-derive the midpoints from the corners.
+      // Midpoints are derived values: a corner drag, a dialog edit
+      // of a corner, a restore or a paste all flow through here, so
+      // the stored midpoints can never go stale. The write-back
+      // takes effect on the next render.
+      if (
+        p0?.value !== undefined &&
+        p1?.value !== undefined &&
+        p0?.timestamp !== undefined &&
+        p1?.timestamp !== undefined
+      ) {
+        const next = normalizeRectanglePoints(
+          pts as Array<{ timestamp: number; value: number }>,
+        );
+        for (let i = 2; i < 6 && i < next.length; i++) {
+          pts[i] = next[i];
+        }
+      }
+      // ---- Box figures. Built from the coordinates passed in; the
+      // corner write-backs above take effect on the next render (the
+      // same one-frame pattern as the position mirror). A degenerate
+      // box (zero width or height) draws no rect / midline / text,
+      // but its points still render below, so it stays grabbable.
       const [a, b] = coordinates;
       const x = Math.min(a.x, b.x);
       const y = Math.min(a.y, b.y);
       const width = Math.abs(b.x - a.x);
       const height = Math.abs(b.y - a.y);
-      if (width < 1 || height < 1) return [];
+      const hasBox = width >= 1 && height >= 1;
       const line = overlay.styles?.line;
       const border =
         line?.color ?? overlay.styles?.rect?.borderColor ?? '#2962ff';
@@ -392,7 +554,7 @@ export function registerRectangleOverlay(): void {
       const showFill = ext.rectFill !== false;
       const showMiddleLine = ext.rectMiddleLine === true;
       const figures: Array<Record<string, unknown>> = [];
-      if (showBorder || showFill) {
+      if (hasBox && (showBorder || showFill)) {
         figures.push({
           type: 'rect',
           attrs: { x, y, width, height },
@@ -410,7 +572,7 @@ export function registerRectangleOverlay(): void {
           },
         });
       }
-      if (showMiddleLine) {
+      if (hasBox && showMiddleLine) {
         figures.push({
           type: 'line',
           attrs: {
@@ -423,7 +585,12 @@ export function registerRectangleOverlay(): void {
         });
       }
       const text = ext.text as OverlayTextLike | undefined;
-      if (text && typeof text.content === 'string' && text.content.length > 0) {
+      if (
+        hasBox &&
+        text &&
+        typeof text.content === 'string' &&
+        text.content.length > 0
+      ) {
         const tx =
           text.alignH === 'left'
             ? x + 6
@@ -438,7 +605,14 @@ export function registerRectangleOverlay(): void {
               : y + height / 2;
         figures.push(...textFigures(text.content, tx, ty, text));
       }
-      return figures as never;
+      // Cache the rendered points for the next frame's Step 0
+      // restore (written on every render, drag or not — the
+      // restore only ever reads the previous render's values).
+      rectangleLastRender.set(
+        overlay.id,
+        pts.map((pt) => ({ timestamp: pt.timestamp, value: pt.value })),
+      );
+      return [...figures, ...buildPointFigures()] as never;
     },
   });
 }
@@ -536,6 +710,120 @@ export function mirrorPositionTarget(
 ): number {
   if (isLong) return target < entry ? entry + (entry - target) : target;
   return target > entry ? entry - (target - entry) : target;
+}
+
+/**
+ * Last rendered points per rectangle overlay id, for the figure
+ * callback's drag rules (the position `positionLastEntry.points`
+ * pattern). The callback restores every non-dragged point to these
+ * values while a custom point is dragged — custom points route
+ * through eventPressedOtherMove, which moves ALL points, so without
+ * the restore a midpoint drag would move the whole box. Written at
+ * the end of every render; entries are tiny and only live for the
+ * page session, and a deleted overlay's entry is simply never read
+ * again.
+ */
+const rectangleLastRender = new Map<
+  string,
+  Array<{ timestamp: number | undefined; value: number | undefined }>
+>();
+
+/**
+ * Overlay id the user is currently pressing/dragging on a rectangle
+ * (set by the controller's onPressedMoveStart, cleared on
+ * onPressedMoveEnd), plus the control-point index when the press
+ * grabbed a point (null for a body press). Same shape as the
+ * position mark: the figure callback only translates a midpoint
+ * drag while this is set, so a dialog edit / restore / preset write
+ * — which changes the same points but is not a drag — never
+ * translates. Only one overlay can be dragged at a time, so a
+ * single id is enough; a stale id is harmless because it only ever
+ * enables the translate for that one (deleted) overlay.
+ */
+let rectangleDraggingId: string | null = null;
+let rectangleDraggingPoint: number | null = null;
+
+export function markRectangleDragStart(
+  id: string,
+  pointIndex: number | null,
+): void {
+  rectangleDraggingId = id;
+  rectangleDraggingPoint = pointIndex;
+}
+
+/**
+ * Clears the drag mark for an overlay. Returns the point index that
+ * was being dragged (null for a body drag, or when no drag was
+ * marked) so the controller's move-end handler can tell a point
+ * drag from a body drag when it applies the release compensation
+ * and the Shift shape constrain.
+ */
+export function markRectangleDragEnd(id: string): number | null {
+  if (rectangleDraggingId === id) {
+    const pointIndex = rectangleDraggingPoint;
+    rectangleDraggingId = null;
+    rectangleDraggingPoint = null;
+    return pointIndex;
+  }
+  return null;
+}
+
+/**
+ * Rectangle point layout. p0/p1 are the two diagonal corners (click
+ * order, never re-sorted); p2..p5 are the edge midpoints, derived
+ * values that carry no independent geometry (same pattern as the
+ * position p3): p2 = top midpoint, p3 = right midpoint, p4 = bottom
+ * midpoint, p5 = left midpoint. The midpoint timestamp is the
+ * arithmetic mean of the two corner timestamps and the midpoint
+ * value the mean of the two corner values — the pixel midpoint and
+ * the (timestamp, value) midpoint agree to within half a candle,
+ * and the figure callback re-derives them every render, so any
+ * residual offset never persists. Shared by the figure callback
+ * (live, during drags), the draw-end / restore normaliser in the
+ * controller, and the Shift move-end hook. Returns the input array
+ * unchanged when nothing needs deriving.
+ */
+export function normalizeRectanglePoints(
+  points: Array<{ timestamp: number; value: number }>,
+): Array<{ timestamp: number; value: number }> {
+  if (points.length < 2) return points;
+  const p0 = points[0];
+  const p1 = points[1];
+  if (
+    p0?.timestamp === undefined ||
+    p0?.value === undefined ||
+    p1?.timestamp === undefined ||
+    p1?.value === undefined
+  ) {
+    return points;
+  }
+  const leftTs = Math.min(p0.timestamp, p1.timestamp);
+  const rightTs = Math.max(p0.timestamp, p1.timestamp);
+  const topVal = Math.max(p0.value, p1.value);
+  const botVal = Math.min(p0.value, p1.value);
+  const midTs = (leftTs + rightTs) / 2;
+  const midVal = (topVal + botVal) / 2;
+  const derived = [
+    { timestamp: midTs, value: topVal },
+    { timestamp: rightTs, value: midVal },
+    { timestamp: midTs, value: botVal },
+    { timestamp: leftTs, value: midVal },
+  ];
+  let changed = points.length !== 6;
+  if (!changed) {
+    for (let i = 0; i < 4; i++) {
+      const cur = points[2 + i];
+      if (
+        cur?.timestamp !== derived[i].timestamp ||
+        cur?.value !== derived[i].value
+      ) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed) return points;
+  return [p0, p1, ...derived];
 }
 
 /**

@@ -293,3 +293,297 @@ export function applyShiftConstrainOnMoveEnd(
   a1.value = next[1].value;
   return true;
 }
+
+/** Constrain `moved` around `fixed` to a square in pixels: the side
+ * is the larger of |dx| / |dy|, with each sign preserved — the
+ * draw-time applyShiftShapeConstrain rule. Returns the constrained
+ * point, or null when it cannot be computed or is degenerate. */
+function constrainSquareAround(
+  chart: Chart,
+  fixed: { timestamp: number; value: number },
+  moved: { timestamp: number; value: number },
+): { timestamp: number; value: number } | null {
+  const px = toPixels(chart, [fixed, moved]);
+  if (!px) return null;
+  const dx = px[1].x - px[0].x;
+  const dy = px[1].y - px[0].y;
+  const side = Math.max(Math.abs(dx), Math.abs(dy));
+  if (side < 1) return null;
+  const next = fromPixels(chart, [
+    {
+      x: px[0].x + Math.sign(dx) * side,
+      y: px[0].y + Math.sign(dy) * side,
+    },
+  ]);
+  return next?.[0] ?? null;
+}
+
+/** Re-derive a rectangle's four edge midpoints (after[2..5]) from
+ * its two diagonal corners (after[0]/after[1]), in place. Same
+ * layout as normalizeRectanglePoints (chart-theme): top / right /
+ * bottom / left. No-op when the corners are unusable or the array
+ * is short. */
+function rewriteRectangleMidpoints(after: SavedPoint[]): void {
+  if (after.length < 6) return;
+  const p0 = after[0];
+  const p1 = after[1];
+  if (
+    p0?.timestamp === undefined ||
+    p0?.value === undefined ||
+    p1?.timestamp === undefined ||
+    p1?.value === undefined
+  ) {
+    return;
+  }
+  const leftTs = Math.min(p0.timestamp, p1.timestamp);
+  const rightTs = Math.max(p0.timestamp, p1.timestamp);
+  const topVal = Math.max(p0.value, p1.value);
+  const botVal = Math.min(p0.value, p1.value);
+  const midTs = (leftTs + rightTs) / 2;
+  const midVal = (topVal + botVal) / 2;
+  after[2] = { timestamp: midTs, value: topVal };
+  after[3] = { timestamp: rightTs, value: midVal };
+  after[4] = { timestamp: midTs, value: botVal };
+  after[5] = { timestamp: leftTs, value: midVal };
+}
+
+/**
+ * Midpoint + Shift rule (rectangle only). The dragged dimension
+ * leads: its new extent is taken from the dragged midpoint's live
+ * position, the other dimension follows to the same pixel size,
+ * the opposite edge stays fixed, and the following dimension
+ * adjusts symmetrically around the box centre. E.g. a top-midpoint
+ * drag sets the height; the width follows to equal it, the
+ * left/right edges move symmetrically around the centre x, the
+ * bottom edge does not move. The dragged edge's position is read
+ * from the live midpoint point (after[pointIndex]) rather than from
+ * the corners, so the rule still holds when the drag inverts the
+ * box. Pixel math (same space as the draw-time constrain); the
+ * timestamps come back through fromPixels, so they snap to whole
+ * candles and the final box may be a few px off square — the same
+ * approximation the draw-time rule already carries. Returns true
+ * when `after` changed.
+ */
+function constrainMidpointDrag(
+  chart: Chart,
+  before: SavedPoint[],
+  after: SavedPoint[],
+  pointIndex: number,
+): boolean {
+  const b0 = before[0];
+  const b1 = before[1];
+  const mid = after[pointIndex];
+  if (
+    b0?.timestamp === undefined ||
+    b0?.value === undefined ||
+    b1?.timestamp === undefined ||
+    b1?.value === undefined ||
+    mid?.timestamp === undefined ||
+    mid?.value === undefined
+  ) {
+    return false;
+  }
+  const pxBefore = toPixels(chart, [
+    { timestamp: b0.timestamp, value: b0.value },
+    { timestamp: b1.timestamp, value: b1.value },
+  ]);
+  const pxMid = toPixels(chart, [
+    { timestamp: mid.timestamp, value: mid.value },
+  ]);
+  if (!pxBefore || !pxMid) return false;
+  const leftXb = Math.min(pxBefore[0].x, pxBefore[1].x);
+  const rightXb = Math.max(pxBefore[0].x, pxBefore[1].x);
+  const topYb = Math.min(pxBefore[0].y, pxBefore[1].y);
+  const botYb = Math.max(pxBefore[0].y, pxBefore[1].y);
+  let newLeftX = leftXb;
+  let newRightX = rightXb;
+  let newTopY = topYb;
+  let newBotY = botYb;
+  if (pointIndex === 2) {
+    // Top edge dragged: height leads, width follows, bottom fixed.
+    const heightPx = Math.abs(pxMid[0].y - botYb);
+    if (heightPx < 1) return false;
+    const cx = (leftXb + rightXb) / 2;
+    newTopY = pxMid[0].y;
+    newBotY = botYb;
+    newLeftX = cx - heightPx / 2;
+    newRightX = cx + heightPx / 2;
+  } else if (pointIndex === 4) {
+    // Bottom edge dragged: height leads, width follows, top fixed.
+    const heightPx = Math.abs(pxMid[0].y - topYb);
+    if (heightPx < 1) return false;
+    const cx = (leftXb + rightXb) / 2;
+    newTopY = topYb;
+    newBotY = pxMid[0].y;
+    newLeftX = cx - heightPx / 2;
+    newRightX = cx + heightPx / 2;
+  } else if (pointIndex === 3) {
+    // Right edge dragged: width leads, height follows, left fixed.
+    const widthPx = Math.abs(pxMid[0].x - leftXb);
+    if (widthPx < 1) return false;
+    const cy = (topYb + botYb) / 2;
+    newLeftX = leftXb;
+    newRightX = pxMid[0].x;
+    newTopY = cy - widthPx / 2;
+    newBotY = cy + widthPx / 2;
+  } else if (pointIndex === 5) {
+    // Left edge dragged: width leads, height follows, right fixed.
+    const widthPx = Math.abs(pxMid[0].x - rightXb);
+    if (widthPx < 1) return false;
+    const cy = (topYb + botYb) / 2;
+    newLeftX = pxMid[0].x;
+    newRightX = rightXb;
+    newTopY = cy - widthPx / 2;
+    newBotY = cy + widthPx / 2;
+  } else {
+    return false;
+  }
+  // Write the four corners back onto the two stored diagonal
+  // points, keeping each stored corner's role (left/right,
+  // top/bottom) from before the drag. Ties fall to p0 so the two
+  // stored corners always stay diagonal opposites.
+  const left0 =
+    pxBefore[0].x < pxBefore[1].x
+      ? true
+      : pxBefore[0].x > pxBefore[1].x
+        ? false
+        : true;
+  const top0 =
+    pxBefore[0].y < pxBefore[1].y
+      ? true
+      : pxBefore[0].y > pxBefore[1].y
+        ? false
+        : true;
+  const roles = [
+    { left: left0, top: top0 },
+    { left: !left0, top: !top0 },
+  ];
+  const next = fromPixels(chart, [
+    {
+      x: roles[0].left ? newLeftX : newRightX,
+      y: roles[0].top ? newTopY : newBotY,
+    },
+    {
+      x: roles[1].left ? newLeftX : newRightX,
+      y: roles[1].top ? newTopY : newBotY,
+    },
+  ]);
+  if (!next) return false;
+  const a0 = after[0];
+  const a1 = after[1];
+  if (
+    next[0].timestamp === a0?.timestamp &&
+    next[0].value === a0?.value &&
+    next[1].timestamp === a1?.timestamp &&
+    next[1].value === a1?.value
+  ) {
+    return false;
+  }
+  if (a0 === undefined || a1 === undefined) return false;
+  a0.timestamp = next[0].timestamp;
+  a0.value = next[0].value;
+  a1.timestamp = next[1].timestamp;
+  a1.value = next[1].value;
+  rewriteRectangleMidpoints(after);
+  return true;
+}
+
+/**
+ * Move-end hook: constrain a finished shape drag (rectangle /
+ * ellipse / range tools — the isShapeConstrainableTool family).
+ * `before` is the pre-drag snapshot's points, `after` the live
+ * points (mutated in place when the constraint applies), and
+ * `pointIndex` is the dragged control-point index (null for a body
+ * drag, or for tools whose press never records one). Returns true
+ * when `after` was changed. The caller writes the result back with
+ * overrideOverlay and includes it in the history comparison, so one
+ * undo step covers the constrained move.
+ *
+ * Corner drags (pointIndex 0/1, or exactly one corner changed when
+ * the index is unknown) constrain the moved corner around the fixed
+ * opposite corner to a square — the draw-time rule
+ * (applyShiftShapeConstrain): side = max(|dx|, |dy|), sign
+ * preserved. A body drag (both corners moved by the same delta)
+ * never changes the shape, so there is nothing to constrain.
+ *
+ * Midpoint drags (rectangle only, pointIndex 2..5) use the
+ * midpoint rule (constrainMidpointDrag): the dragged dimension
+ * leads, the other follows proportionally, the opposite edge stays
+ * fixed, and the other dimension adjusts symmetrically around the
+ * box centre. The corner-only before/after cannot tell a midpoint
+ * drag from a corner drag (both change exactly one stored diagonal
+ * corner — the other corner of the dragged edge is derived), which
+ * is why the index is a parameter instead of being inferred.
+ */
+export function applyShiftShapeConstrainOnMoveEnd(
+  chart: Chart,
+  tool: string,
+  before: SavedPoint[],
+  after: SavedPoint[],
+  pointIndex: number | null,
+): boolean {
+  if (!isShapeConstrainableTool(tool)) return false;
+  if (before.length < 2 || after.length < 2) return false;
+  const b0 = before[0];
+  const b1 = before[1];
+  const a0 = after[0];
+  const a1 = after[1];
+  if (
+    b0?.timestamp === undefined ||
+    b0?.value === undefined ||
+    b1?.timestamp === undefined ||
+    b1?.value === undefined ||
+    a0?.timestamp === undefined ||
+    a0?.value === undefined ||
+    a1?.timestamp === undefined ||
+    a1?.value === undefined
+  ) {
+    return false;
+  }
+  // Midpoint drags (rectangle only): the dragged dimension leads.
+  if (pointIndex !== null && pointIndex >= 2) {
+    if (tool !== 'rectangle' || after.length < 6) return false;
+    return constrainMidpointDrag(chart, before, after, pointIndex);
+  }
+  // Corner / anchor drags. The moved corner is the recorded index
+  // when known; otherwise it is inferred from which stored corner
+  // changed (a body drag changes both by the same delta, so it is
+  // left alone — a whole drag never changes the shape).
+  let movedIndex: number | null = null;
+  if (pointIndex === 0 || pointIndex === 1) {
+    movedIndex = pointIndex;
+  } else {
+    const changed0 =
+      a0.timestamp !== b0.timestamp || a0.value !== b0.value;
+    const changed1 =
+      a1.timestamp !== b1.timestamp || a1.value !== b1.value;
+    if (!changed0 && !changed1) return false;
+    if (changed0 === changed1) return false;
+    movedIndex = changed0 ? 0 : 1;
+  }
+  const fixed = movedIndex === 0 ? a1 : a0;
+  const moved = movedIndex === 0 ? a0 : a1;
+  if (
+    fixed.timestamp === undefined ||
+    fixed.value === undefined ||
+    moved.timestamp === undefined ||
+    moved.value === undefined
+  ) {
+    return false;
+  }
+  const next = constrainSquareAround(
+    chart,
+    { timestamp: fixed.timestamp, value: fixed.value },
+    { timestamp: moved.timestamp, value: moved.value },
+  );
+  if (!next) return false;
+  if (next.timestamp === moved.timestamp && next.value === moved.value) {
+    return false;
+  }
+  moved.timestamp = next.timestamp;
+  moved.value = next.value;
+  if (tool === 'rectangle' && after.length >= 6) {
+    rewriteRectangleMidpoints(after);
+  }
+  return true;
+}

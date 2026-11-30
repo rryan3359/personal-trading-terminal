@@ -79,9 +79,12 @@ import {
   isPositionTool,
   markPositionDragEnd,
   markPositionDragStart,
+  markRectangleDragEnd,
+  markRectangleDragStart,
   measureStatsLines,
   mirrorPositionStop,
   mirrorPositionTarget,
+  normalizeRectanglePoints,
   pitchExtendOf,
   pitchOptionsOf,
   patternOptionsOf,
@@ -111,7 +114,9 @@ import type {
 import type { DrawingMultiSelect } from '@/lib/drawing-multiselect';
 import {
   applyShiftConstrainOnMoveEnd,
+  applyShiftShapeConstrainOnMoveEnd,
   isConstrainableTool,
+  isShapeConstrainableTool,
 } from '@/lib/drawing-shift-constrain';
 import {
   computeDragDelta,
@@ -1032,6 +1037,118 @@ export function createDrawingController(
   };
 
   /**
+   * Rectangle release-error compensation for a control-point drag
+   * (any of the six points). Same press-snap error as the position
+   * compensation above — the custom points route through
+   * eventPressedOtherMove, whose anchor is the magnet-snapped press
+   * point — but a rectangle point drag is not a rigid translate, so
+   * the whole-points compensation would be wrong for it: it would
+   * move the opposite edge on a corner drag, and it would undo a
+   * midpoint drag (the normaliser re-derives the midpoints from the
+   * corners, so a midpoint-only move gets forced back).
+   * The intended final geometry, rebuilt from the pre-drag snapshot
+   * + the RAW press -> release delta (value only — timestamps are
+   * never snapped, so the x translation is already exact, the Item 4
+   * rule):
+   * - Corner (0/1): the dragged corner takes the live timestamp and
+   *   the snapshot value + dValue; the other corner stays.
+   * - Top/bottom midpoint (2/4): both corners on that edge take the
+   *   snapshot edge value + dValue; timestamps stay.
+   * - Left/right midpoint (3/5): both corners on that edge take the
+   *   dragged midpoint's live timestamp; values stay.
+   * The normaliser then re-derives the midpoints from the corrected
+   * corners. Returns true when a correction was applied. Silently
+   * returns false (today's behaviour) whenever any input is missing
+   * or non-numeric.
+   */
+  const applyRectanglePointDragCompensation = (
+    chart: Chart,
+    overlay: Overlay,
+    snapshot: SavedOverlay[] | null,
+    pressRaw: { x: number; y: number },
+    releaseRaw: { x: number; y: number },
+    pointIndex: number,
+  ): boolean => {
+    if (snapshot === null) return false;
+    const before = snapshot.find((o) => o.id === overlay.id);
+    if (!before) return false;
+    const live = chart.getOverlays({ id: overlay.id })[0];
+    if (!live) return false;
+    const pressVal = pixelToValue(chart, pressRaw);
+    const releaseVal = pixelToValue(chart, releaseRaw);
+    if (pressVal === null || releaseVal === null) return false;
+    const dValue = releaseVal - pressVal;
+    // The snapshot predates the 6-point change for legacy saves —
+    // normalise it first so the rebuild always works on corners +
+    // derived midpoints.
+    const beforePts = normalizeRectanglePoints(
+      before.points as Array<{ timestamp: number; value: number }>,
+    );
+    if (beforePts.length < 2) return false;
+    const livePt = live.points[pointIndex];
+    if (typeof livePt?.timestamp !== 'number') return false;
+    const liveTs = livePt.timestamp;
+    const p0 = beforePts[0];
+    const p1 = beforePts[1];
+    if (
+      p0.timestamp === undefined ||
+      p0.value === undefined ||
+      p1.timestamp === undefined ||
+      p1.value === undefined
+    ) {
+      return false;
+    }
+    const topVal = Math.max(p0.value, p1.value);
+    const botVal = Math.min(p0.value, p1.value);
+    const leftTs = Math.min(p0.timestamp, p1.timestamp);
+    const rightTs = Math.max(p0.timestamp, p1.timestamp);
+    const corrected = beforePts.map((p) => ({ ...p }));
+    if (pointIndex === 0 || pointIndex === 1) {
+      // Corner: the dragged corner moves (live timestamp, snapshot
+      // value + dValue); the other corner stays exactly.
+      const c = corrected[pointIndex];
+      if (c === undefined) return false;
+      c.timestamp = liveTs;
+      if (typeof c.value === 'number') c.value = c.value + dValue;
+    } else if (pointIndex === 2 || pointIndex === 4) {
+      // Top/bottom midpoint: both corners on that edge shift in
+      // value by dValue; timestamps stay.
+      const edgeVal = pointIndex === 2 ? topVal : botVal;
+      for (const c of corrected.slice(0, 2)) {
+        if (c.value === edgeVal && typeof c.value === 'number') {
+          c.value = c.value + dValue;
+        }
+      }
+    } else if (pointIndex === 3 || pointIndex === 5) {
+      // Left/right midpoint: both corners on that edge take the
+      // dragged midpoint's live timestamp; values stay.
+      const edgeTs = pointIndex === 3 ? rightTs : leftTs;
+      for (const c of corrected.slice(0, 2)) {
+        if (c.timestamp === edgeTs) c.timestamp = liveTs;
+      }
+    } else {
+      return false;
+    }
+    const next = normalizeRectanglePoints(
+      corrected as Array<{ timestamp: number; value: number }>,
+    );
+    const livePts = live.points;
+    const differs =
+      next.length !== livePts.length ||
+      next.some(
+        (p, i) =>
+          p.timestamp !== livePts[i]?.timestamp ||
+          p.value !== livePts[i]?.value,
+      );
+    if (!differs) return false;
+    chart.overrideOverlay({
+      id: overlay.id,
+      points: next,
+    });
+    return true;
+  };
+
+  /**
    * P5 hover highlight: bump the hovered overlay's line width by
    * 1px (size 1 -> 2 for the default style). Only the width is
    * touched — never the colour — and the exact saved width is
@@ -1106,6 +1223,41 @@ export function createDrawingController(
       overlay.name as DrawingTool,
       pts as Array<{ timestamp: number; value: number }>,
       posRR,
+    );
+    next.forEach((p, i) => {
+      const live = pts[i];
+      if (live) {
+        live.timestamp = p.timestamp;
+        live.value = p.value;
+      } else {
+        pts.push({ timestamp: p.timestamp, value: p.value });
+      }
+    });
+  };
+
+  /**
+   * Rectangle draw preview: derive the four edge midpoints from the
+   * two diagonal corners while the draw is in progress, so the
+   * finished shape is already showing when the draw ends. Same
+   * pattern as applyPositionPreviewNormalize (mutate overlay.points
+   * in place; never overrideOverlay during a draw). Runs AFTER the
+   * Shift preview hook (onDrawingPreview), so the midpoints derive
+   * from the Shift-constrained corners, not the raw mouse point.
+   */
+  const applyRectanglePreviewNormalize = (overlay: Overlay): void => {
+    if (overlay.name !== 'rectangle') return;
+    const pts = overlay.points;
+    if (pts.length < 2) return;
+    if (
+      pts[0].timestamp === undefined ||
+      pts[0].value === undefined ||
+      pts[1].timestamp === undefined ||
+      pts[1].value === undefined
+    ) {
+      return;
+    }
+    const next = normalizeRectanglePoints(
+      pts as Array<{ timestamp: number; value: number }>,
     );
     next.forEach((p, i) => {
       const live = pts[i];
@@ -1666,6 +1818,11 @@ export function createDrawingController(
     // points[0].timestamp, so the box keeps its original left edge.
     // Normalising twice (armOverlay already normalised preset
     // points) is idempotent.
+    // Rectangle: normalise on restore — a stored rectangle is never
+    // missing its midpoints, and a legacy 2-point save (drawn before
+    // the 6-point change) gains its four edge midpoints here, so
+    // they get draggable dots instead of only existing after the
+    // next draw. Normalising twice is idempotent.
     const pointsForCreate =
       isPositionTool(saved.name) && saved.points.length >= 2
         ? normalizePositionPoints(
@@ -1679,7 +1836,11 @@ export function createDrawingController(
             })),
             typeof ext.posRR === 'number' && ext.posRR > 0 ? ext.posRR : 2,
           )
-        : saved.points;
+        : saved.name === 'rectangle' && saved.points.length >= 2
+          ? normalizeRectanglePoints(
+              saved.points as Array<{ timestamp: number; value: number }>,
+            )
+          : saved.points;
     return {
       ...(saved.id ? { id: saved.id } : {}),
       name: saved.name,
@@ -1740,6 +1901,14 @@ export function createDrawingController(
         // Stage A: live-draw preview hook (Shift constrain). Mutates
         // preview points in place; never overrideOverlays.
         deps.onDrawingPreview?.(e.chart, e.overlay);
+        // Rectangle: derive the edge midpoints from the corners, so
+        // the finished shape is already showing when the draw ends.
+        // Runs AFTER the Shift preview hook above: the midpoints
+        // must derive from the Shift-constrained corners, not the
+        // raw mouse point (a pre-constrain derivation would be one
+        // frame stale, and the draw-end normaliser below re-derives
+        // them anyway).
+        applyRectanglePreviewNormalize(e.overlay);
       },
       onDrawEnd: (e) => {
         if (deps.restoringRef.current) return;
@@ -1816,6 +1985,35 @@ export function createDrawingController(
               e.overlay.name as DrawingTool,
               pts.slice(0, 2) as Array<{ timestamp: number; value: number }>,
               posRR,
+            );
+            e.chart.overrideOverlay({
+              id: e.overlay.id,
+              points: next,
+            });
+          }
+        }
+        // Rectangle: same stale-preview discipline as the position
+        // above (the 0.33 fix). The draw is two clicks (the two
+        // diagonal corners); the preview normaliser appends the four
+        // midpoints from the LIVE mouse position, and the completing
+        // click can land before the preview has processed a mousemove
+        // at the final corner — a stale preview midpoint would
+        // otherwise be committed as-is. Only the first two points
+        // are passed in: the normaliser re-derives all four midpoints
+        // from the committed corners, so a fast second click can
+        // never freeze a midpoint mid-edge. A 2-click draw never has
+        // user-set midpoints, so re-deriving them loses nothing.
+        if (e.overlay.name === 'rectangle') {
+          const pts = e.overlay.points;
+          if (
+            pts.length >= 2 &&
+            pts[0].value !== undefined &&
+            pts[1].value !== undefined &&
+            pts[0].timestamp !== undefined &&
+            pts[1].timestamp !== undefined
+          ) {
+            const next = normalizeRectanglePoints(
+              pts.slice(0, 2) as Array<{ timestamp: number; value: number }>,
             );
             e.chart.overrideOverlay({
               id: e.overlay.id,
@@ -1982,17 +2180,18 @@ export function createDrawingController(
           e.chart.overrideOverlay({ id: e.overlay.id, mode: 'normal' });
         }
         // Item 4: record the raw press point for a whole-overlay
-        // drag and for a position control-point drag. Anchor drags
-        // set the point straight to the raw move point and are
-        // already exact; non-position control-point drags use the
-        // library's default points (eventPressedPointMove is
-        // absolute, so they are exact too). Position control-point
-        // drags are NOT exact: the custom points (Step 2) route
-        // through eventPressedOtherMove, which moves every point by
+        // drag and for a position / rectangle control-point drag.
+        // Anchor drags set the point straight to the raw move point
+        // and are already exact; non-position, non-rectangle
+        // control-point drags use the library's default points
+        // (eventPressedPointMove is absolute, so they are exact
+        // too). Position and rectangle control-point drags are NOT
+        // exact: the custom points (Step 2) route through
+        // eventPressedOtherMove, which moves every point by
         // (current pointer - magnet-snapped press anchor), so the
         // dragged point lands off by the press snap offset — the
-        // move-end compensation below removes it. A position's
-        // figure callback owns the translation/mirror, but the
+        // move-end compensation below removes it. A position's /
+        // rectangle's figure callback owns the translation, but the
         // snap offset is a library-level error the callback cannot
         // see (it has no pointer), so it is corrected here, not
         // there. e.x/e.y are pane coordinates, the same system
@@ -2000,7 +2199,9 @@ export function createDrawingController(
         // a refused drag gets no record, matching "no snapshot ->
         // no history push".
         if (
-          (!isControlPoint || isPositionTool(saved.name)) &&
+          (!isControlPoint ||
+            isPositionTool(saved.name) ||
+            saved.name === 'rectangle') &&
           typeof e.x === 'number' &&
           typeof e.y === 'number'
         ) {
@@ -2026,6 +2227,23 @@ export function createDrawingController(
             pointIndex = Number.isInteger(n) ? n : null;
           }
           markPositionDragStart(e.overlay.id, pointIndex);
+        }
+        // Rectangle: same mark, so the figure callback can tell a
+        // point drag (midpoint translate / restore) apart from a
+        // dialog edit / restore / preset write, which change the
+        // same points but must never translate. The point index
+        // comes from the pressed figure's key, same as position.
+        if (saved.name === 'rectangle') {
+          const key = e.figure?.key;
+          let pointIndex: number | null = null;
+          if (
+            typeof key === 'string' &&
+            key.startsWith('overlay_figure_point_')
+          ) {
+            const n = Number(key.slice('overlay_figure_point_'.length));
+            pointIndex = Number.isInteger(n) ? n : null;
+          }
+          markRectangleDragStart(e.overlay.id, pointIndex);
         }
         // Record the pre-move snapshot; history is pushed at move end
         // only if the overlay actually moved. A plain click on a
@@ -2190,6 +2408,12 @@ export function createDrawingController(
         const dragPointIndex = isPositionTool(saved.name)
           ? markPositionDragEnd(e.overlay.id)
           : null;
+        // Rectangle: same mark-clearing, for the release
+        // compensation and the Shift shape constrain below.
+        const rectDragPointIndex =
+          saved.name === 'rectangle'
+            ? markRectangleDragEnd(e.overlay.id)
+            : null;
         // Item 4: take the raw press point out first (same reason:
         // the early returns below must not leave it behind). The
         // compensation itself runs after the early return, below.
@@ -2266,7 +2490,10 @@ export function createDrawingController(
           // translate: the point compensation rebuilds the
           // geometry from the snapshot + the raw delta (one edge
           // moves, the other stays; entry handles translate all
-          // prices). A body drag (no point index) IS a rigid
+          // prices). A rectangle control-point drag is not one
+          // either: the point compensation rebuilds it from the
+          // snapshot + the raw delta (one corner moves, or one edge
+          // moves). A body drag (no point index) IS a rigid
           // translate, so it keeps the whole-points compensation.
           if (isPositionTool(saved.name) && dragPointIndex !== null) {
             const ext = (e.overlay.extendData ?? {}) as Record<
@@ -2284,6 +2511,18 @@ export function createDrawingController(
               { x: e.x, y: e.y },
               dragPointIndex,
               posRR,
+            );
+          } else if (
+            saved.name === 'rectangle' &&
+            rectDragPointIndex !== null
+          ) {
+            applyRectanglePointDragCompensation(
+              e.chart,
+              e.overlay,
+              snapshot,
+              pressRaw,
+              { x: e.x, y: e.y },
+              rectDragPointIndex,
             );
           } else {
             applyDragReleaseCompensation(
@@ -2323,6 +2562,49 @@ export function createDrawingController(
                 saved.name,
                 beforePts,
                 afterPoints,
+              )
+            ) {
+              e.chart.overrideOverlay({
+                id: e.overlay.id,
+                points: afterPoints,
+              });
+            }
+          }
+        }
+        // Shape tools: Shift constrain on drag end (the B2 fix —
+        // Shift + a corner drag previously did nothing, because the
+        // shape constrain only existed at draw time). `afterLive` is
+        // the live points (after the compensation above); constrain
+        // them against the pre-drag snapshot and write the result
+        // back, so the history comparison below sees the constrained
+        // points and one undo step covers the constrained move. Same
+        // position in the pipeline as the line constrain above
+        // (after compensation, before the follower re-apply and the
+        // history push), same axis-lock skip: a Shift whole drag was
+        // already axis-locked live. The rectangle's dragged point
+        // index tells a midpoint drag (midpoint rule) apart from a
+        // corner drag (square rule); ellipse / range tools pass null
+        // and the hook infers the anchor from which corner changed
+        // (they have no midpoints).
+        if (
+          deps.isShiftHeld?.() &&
+          snapshot &&
+          isShapeConstrainableTool(saved.name) &&
+          axisLockRef.current?.id !== e.overlay.id
+        ) {
+          const beforePts = snapshot.find(
+            (o) => o.id === e.overlay.id,
+          )?.points;
+          const afterLive = toSavedOverlay(e.overlay, lineParsers);
+          if (beforePts !== undefined && afterLive !== null) {
+            const afterPoints = afterLive.points.map((p) => ({ ...p }));
+            if (
+              applyShiftShapeConstrainOnMoveEnd(
+                e.chart,
+                saved.name,
+                beforePts,
+                afterPoints,
+                saved.name === 'rectangle' ? rectDragPointIndex : null,
               )
             ) {
               e.chart.overrideOverlay({

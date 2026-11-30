@@ -182,6 +182,7 @@ function CoordRow({
   bars,
   onPointChange,
   priceReadOnly,
+  barReadOnly,
 }: {
   label: string;
   point: { timestamp: number; value: number };
@@ -195,6 +196,10 @@ function CoordRow({
    *  another point (position p3 = entry price) and editing it
    *  would be a no-op — the time (bar number) stays editable. */
   priceReadOnly?: boolean;
+  /** Bar-number input is shown disabled alongside the price: the
+   *  point is derived from other points (rectangle midpoints) and
+   *  editing either field would be a no-op. */
+  barReadOnly?: boolean;
 }) {
   const index = bars.findIndex((b) => b.timestamp === point.timestamp);
   const [priceText, setPriceText] = useState(String(point.value));
@@ -237,6 +242,7 @@ function CoordRow({
             max={Math.max(0, bars.length - 1)}
             step={1}
             value={indexText}
+            disabled={barReadOnly}
             onChange={(e) => setIndexText(e.target.value)}
             onBlur={() => {
               const n = Number(indexText);
@@ -251,7 +257,7 @@ function CoordRow({
                 setIndexText(index >= 0 ? String(index) : '');
               }
             }}
-            className={INPUT}
+            className={`${INPUT} disabled:opacity-50`}
           />
         </div>
       </div>
@@ -273,7 +279,9 @@ function coordLabel(toolName: string, i: number): string {
     toolName === 'datePriceRange'
   )
     return `#${i + 1}（角 ${i + 1}）`;
-  if (toolName === 'rectangle' || toolName === 'triangle')
+  if (toolName === 'rectangle')
+    return `#${i + 1}（${['角 1', '角 2', '上邊中點', '右邊中點', '下邊中點', '左邊中點'][i] ?? '點'}）`;
+  if (toolName === 'triangle')
     return `#${i + 1}（角 ${i + 1}）`;
   if (toolName === 'arc')
     return `#${i + 1}（${['起點', '終點', '弧上點'][i] ?? '點'}）`;
@@ -1715,36 +1723,77 @@ export default function OverlaySettingsDialog({
                 K 棒編號為已載入 K 線的順序（0＝最舊一根）；修改後端點會
                 移到該 K 棒的開盤時間與輸入的價格。
               </p>
-              {draft.points.map((p, i) => (
-                <CoordRow
-                  // Position p3 (entry-right) shows the entry price:
-                  // its displayed value follows draft.points[0], so
-                  // the row remounts when the entry changes (the
-                  // price input is read-only; the bar number stays
-                  // editable and syncs the right edge).
-                  key={
-                    isPosition && i === 3
-                      ? `p3-${draft.points[0]?.value ?? ''}`
-                      : i
+              {draft.points.map((p, i) => {
+                // Rectangle midpoints are derived from the two
+                // diagonal corners: the displayed point follows the
+                // draft corners (not the stored midpoint, which goes
+                // stale when a corner is edited in this dialog), and
+                // the row remounts when the derived values change.
+                // Both inputs are read-only — editing a midpoint
+                // would be a no-op, the figure callback re-derives
+                // it from the corners on the next render.
+                const isRectMid = toolName === 'rectangle' && i >= 2;
+                const rectMid = (() => {
+                  if (!isRectMid) return null;
+                  const c0 = draft.points[0];
+                  const c1 = draft.points[1];
+                  if (
+                    c0?.timestamp === undefined ||
+                    c0?.value === undefined ||
+                    c1?.timestamp === undefined ||
+                    c1?.value === undefined
+                  ) {
+                    return null;
                   }
-                  label={coordLabel(toolName, i)}
-                  point={
-                    isPosition && i === 3
-                      ? { ...p, value: draft.points[0]?.value ?? p.value }
-                      : p
-                  }
-                  bars={bars}
-                  priceReadOnly={isPosition && i === 3}
-                  onPointChange={(patchPt) => {
-                    setDraft((d) => ({
-                      ...d,
-                      points: d.points.map((q, j) =>
-                        j === i ? { ...q, ...patchPt } : q,
-                      ),
-                    }));
-                  }}
-                />
-              ))}
+                  const leftTs = Math.min(c0.timestamp, c1.timestamp);
+                  const rightTs = Math.max(c0.timestamp, c1.timestamp);
+                  const topVal = Math.max(c0.value, c1.value);
+                  const botVal = Math.min(c0.value, c1.value);
+                  const midTs = (leftTs + rightTs) / 2;
+                  const midVal = (topVal + botVal) / 2;
+                  return (
+                    [
+                      { timestamp: midTs, value: topVal },
+                      { timestamp: rightTs, value: midVal },
+                      { timestamp: midTs, value: botVal },
+                      { timestamp: leftTs, value: midVal },
+                    ][i - 2] ?? null
+                  );
+                })();
+                return (
+                  <CoordRow
+                    // Position p3 (entry-right) shows the entry price:
+                    // its displayed value follows draft.points[0], so
+                    // the row remounts when the entry changes (the
+                    // price input is read-only; the bar number stays
+                    // editable and syncs the right edge).
+                    key={
+                      isPosition && i === 3
+                        ? `p3-${draft.points[0]?.value ?? ''}`
+                        : isRectMid && rectMid
+                          ? `rect-mid-${i}-${rectMid.timestamp}-${rectMid.value}`
+                          : i
+                    }
+                    label={coordLabel(toolName, i)}
+                    point={
+                      isPosition && i === 3
+                        ? { ...p, value: draft.points[0]?.value ?? p.value }
+                        : (rectMid ?? p)
+                    }
+                    bars={bars}
+                    priceReadOnly={(isPosition && i === 3) || isRectMid}
+                    barReadOnly={isRectMid}
+                    onPointChange={(patchPt) => {
+                      setDraft((d) => ({
+                        ...d,
+                        points: d.points.map((q, j) =>
+                          j === i ? { ...q, ...patchPt } : q,
+                        ),
+                      }));
+                    }}
+                  />
+                );
+              })}
                 </>
               )}
             </>
