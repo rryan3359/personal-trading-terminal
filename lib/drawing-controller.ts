@@ -4202,6 +4202,8 @@ export function createDrawingController(
     visibleIntervals: cur.visibleIntervals
       ? [...cur.visibleIntervals]
       : undefined,
+    lock: cur.lock,
+    visible: cur.visible,
   });
 
   const openDialogFor = (
@@ -4257,10 +4259,10 @@ export function createDrawingController(
   /**
    * Apply a confirmed dialog draft as one history step: style/price
    * label/rect/fib options via overrideOverlay, coordinates via
-   * overrideOverlay points, visibility via visibleIntervals, and an
-   * extend change via delete + recreate (same id, points and styles,
-   * new name). Persist BEFORE removing a now-hidden overlay (see
-   * applyEdit).
+   * overrideOverlay points, lock/visible via overrideOverlay,
+   * visibility via visibleIntervals, and an extend change via delete
+   * + recreate (same id, points and styles, new name). Persist
+   * BEFORE removing a now-hidden overlay (see applyEdit).
    */
   const applyDialog = (draft: OverlayDialogDraft) => {
     const cur = selectedRef.current;
@@ -4449,8 +4451,8 @@ export function createDrawingController(
           style: draft.style,
           opacity: draft.opacity,
         },
-        lock: o.lock || undefined,
-        visible: o.visible === false ? false : undefined,
+        lock: draft.lock || undefined,
+        visible: draft.visible === false ? false : undefined,
         extendData: ext,
         visibleIntervals: draft.visibleIntervals
           ? [...draft.visibleIntervals]
@@ -4468,14 +4470,26 @@ export function createDrawingController(
         id: cur.id,
         points,
         styles,
-        lock: o.lock,
-        visible: o.visible,
+        lock: draft.lock,
+        visible: draft.visible,
         needDefaultYAxisFigure: draft.priceLabel,
         extendData: ext,
         zLevel: o.zLevel ?? 0,
         fixedZLevel: true,
       });
       syncTextAnnotation(cur.id);
+    }
+    // Stage C: a per-overlay visible/lock edit while a global flag
+    // is on changes the SHADOW (the per-overlay value), not the
+    // live effective value — same as applyEdit: record the draft
+    // values in the shadow, then re-impose the flags before the
+    // persist below.
+    if (globalFlagsOn()) {
+      deps.globalState?.setShadow(cur.id, {
+        visible: draft.visible,
+        lock: draft.lock,
+      });
+      applyGlobalState();
     }
     saveLastOverlayStyle({
       color: draft.color,

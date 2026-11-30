@@ -122,6 +122,12 @@ export interface OverlayDialogDraft {
   points: Array<{ timestamp: number; value: number }>;
   /** undefined = shown on every interval. */
   visibleIntervals: string[] | undefined;
+  /** Lock / visibility (moved here from the floating bar's lock,
+   *  hide and ⋯ actions): draft fields, applied on 確認 with the
+   *  rest of the draft (one history step, same override path as
+   *  applyEdit). */
+  lock: boolean;
+  visible: boolean;
 }
 
 export interface OverlaySettingsDialogProps {
@@ -133,11 +139,14 @@ export interface OverlaySettingsDialogProps {
   initialTab?: DialogTab;
   onConfirm: (draft: OverlayDialogDraft) => void;
   onClose: () => void;
-  /** One-shot actions (shown in a 更多操作 section on the 樣式 tab).
-   *  Each runs then closes the dialog. */
+  /** One-shot actions (shown in a 更多操作 section below the tab
+   *  content, on every tab — the section is not tied to the 樣式
+   *  tab so text annotations reach it too). Each runs then closes
+   *  the dialog. */
   onCopy?: () => void;
   onBringToFront?: () => void;
   onSendToBack?: () => void;
+  onDelete?: () => void;
   /** Saved templates for this tool type (same list as the floating
    *  bar's template popover). The dialog only APPLIES them; saving a
    *  template stays on the floating bar. */
@@ -399,6 +408,7 @@ export default function OverlaySettingsDialog({
   onCopy,
   onBringToFront,
   onSendToBack,
+  onDelete,
   templates,
   onApplyTemplate,
 }: OverlaySettingsDialogProps) {
@@ -1503,42 +1513,6 @@ export default function OverlaySettingsDialog({
               )}
                 </>
               )}
-              {(onCopy !== undefined ||
-                onBringToFront !== undefined ||
-                onSendToBack !== undefined) && (
-                <div>
-                  <span className={FIELD_LABEL}>更多操作</span>
-                  <div className="flex gap-2">
-                    {onCopy !== undefined && (
-                      <button
-                        type="button"
-                        onClick={onCopy}
-                        className="flex-1 rounded border border-[#2a2e39] px-2 py-2 text-sm hover:bg-white/5"
-                      >
-                        複製
-                      </button>
-                    )}
-                    {onBringToFront !== undefined && (
-                      <button
-                        type="button"
-                        onClick={onBringToFront}
-                        className="flex-1 rounded border border-[#2a2e39] px-2 py-2 text-sm hover:bg-white/5"
-                      >
-                        移到前面
-                      </button>
-                    )}
-                    {onSendToBack !== undefined && (
-                      <button
-                        type="button"
-                        onClick={onSendToBack}
-                        className="flex-1 rounded border border-[#2a2e39] px-2 py-2 text-sm hover:bg-white/5"
-                      >
-                        移到後面
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
             </>
           )}
 
@@ -1830,6 +1804,81 @@ export default function OverlaySettingsDialog({
                 })}
               </div>
             </>
+          )}
+        </div>
+        {/* 更多操作：顯示於所有頁籤（不在任何 tab 內），所以文字
+            標註（文字頁籤）與其他工具都用得到。鎖定／隱藏是草稿
+            欄位，隨 確認 一起寫回（一個 history step）；複製／
+            移到最前／移到最後／刪除是即時動作，執行後關閉對話框。
+            （原浮動列的鎖定、隱藏、⋯ 選單已併入此處。） */}
+        <div className="space-y-2 border-t border-[#2a2e39] px-4 py-3">
+          <span className={FIELD_LABEL}>更多操作</span>
+          <label className={CHECK_ROW}>
+            <input
+              type="checkbox"
+              checked={draft.lock}
+              onChange={(e) => patch({ lock: e.target.checked })}
+              className="accent-[#2962ff]"
+              data-testid="dialog-lock"
+            />
+            鎖定{draft.lock ? '（已鎖定，無法拖曳）' : '（鎖定後無法拖曳）'}
+          </label>
+          <label className={CHECK_ROW}>
+            <input
+              type="checkbox"
+              checked={!draft.visible}
+              onChange={(e) => patch({ visible: !e.target.checked })}
+              className="accent-[#2962ff]"
+              data-testid="dialog-hide"
+            />
+            隱藏
+          </label>
+          {(onCopy !== undefined ||
+            onBringToFront !== undefined ||
+            onSendToBack !== undefined ||
+            onDelete !== undefined) && (
+            <div className="flex gap-2 pt-1">
+              {onCopy !== undefined && (
+                <button
+                  type="button"
+                  onClick={onCopy}
+                  data-testid="dialog-copy"
+                  className="flex-1 rounded border border-[#2a2e39] px-2 py-2 text-sm hover:bg-white/5"
+                >
+                  複製
+                </button>
+              )}
+              {onBringToFront !== undefined && (
+                <button
+                  type="button"
+                  onClick={onBringToFront}
+                  data-testid="dialog-front"
+                  className="flex-1 rounded border border-[#2a2e39] px-2 py-2 text-sm hover:bg-white/5"
+                >
+                  移到最前
+                </button>
+              )}
+              {onSendToBack !== undefined && (
+                <button
+                  type="button"
+                  onClick={onSendToBack}
+                  data-testid="dialog-back"
+                  className="flex-1 rounded border border-[#2a2e39] px-2 py-2 text-sm hover:bg-white/5"
+                >
+                  移到最後
+                </button>
+              )}
+              {onDelete !== undefined && (
+                <button
+                  type="button"
+                  onClick={onDelete}
+                  data-testid="dialog-delete"
+                  className="flex-1 rounded border border-[#2a2e39] px-2 py-2 text-sm text-[#ef5350] hover:bg-white/5"
+                >
+                  刪除
+                </button>
+              )}
+            </div>
           )}
         </div>
 

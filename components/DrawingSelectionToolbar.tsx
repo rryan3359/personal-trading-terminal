@@ -66,9 +66,6 @@ export interface DrawingSelectionToolbarProps {
   onDelete: () => void;
   /** Stage B: clone the selection in place (copySelected). */
   onClone: () => void;
-  /** Stage B: visual order (bring to front / send to back). */
-  onBringToFront: () => void;
-  onSendToBack: () => void;
   /**
    * Stage C: canvas multi-select (Ctrl/Cmd/Shift+click). Empty =
    * single mode. When length > 1 (and multiInfo is non-null) the
@@ -285,19 +282,6 @@ function BarFillIcon() {
   );
 }
 
-/** Horizontal "⋯" (more menu). */
-function BarDotsIcon() {
-  return (
-    <svg {...BAR_ICON_PROPS} aria-hidden="true">
-      <g fill="currentColor" stroke="none">
-        <circle cx="4.5" cy="10" r="1.4" />
-        <circle cx="10" cy="10" r="1.4" />
-        <circle cx="15.5" cy="10" r="1.4" />
-      </g>
-    </svg>
-  );
-}
-
 /** Line-width rows in the line-style panel (TV: width lives with the style). */
 const LINE_WIDTH_OPTIONS = [1, 2, 3, 4];
 
@@ -381,8 +365,6 @@ const DrawingSelectionToolbar = forwardRef<
     onApplyEdit,
     onDelete,
     onClone,
-    onBringToFront,
-    onSendToBack,
     onDeselect,
     onOpenDialog,
     multiIds,
@@ -406,7 +388,7 @@ const DrawingSelectionToolbar = forwardRef<
 ) {
   /** Which floating-bar popover is open, if any. */
   const [openPanel, setOpenPanel] = useState<
-    'color' | 'lineStyle' | 'template' | 'fill' | 'more' | 'align' | null
+    'color' | 'lineStyle' | 'template' | 'fill' | 'align' | null
   >(null);
   /** Overlay style templates, grouped by overlay name (tool type). */
   const [templates, setTemplates] =
@@ -562,7 +544,7 @@ const DrawingSelectionToolbar = forwardRef<
   }, [openPanel, barRef]);
 
   const togglePanel = (
-    panel: 'color' | 'lineStyle' | 'template' | 'fill' | 'more' | 'align',
+    panel: 'color' | 'lineStyle' | 'template' | 'fill' | 'align',
   ) => {
     setOpenPanel((cur) => (cur === panel ? null : panel));
     // The save-as name row only lives inside the template menu:
@@ -711,10 +693,6 @@ const DrawingSelectionToolbar = forwardRef<
   const panelClass = popoversBelow
     ? 'absolute left-0 top-full z-40 mt-1'
     : 'absolute bottom-full left-0 z-40 mb-1';
-  /** Stage B: the ⋯ menu opens the settings dialog on the same tab
-   *  as the gear button. */
-  const settingsTab: DialogTab =
-    selected.name === TEXT_ANNOTATION_NAME ? 'text' : 'style';
 
   return (
     <div
@@ -893,27 +871,13 @@ const DrawingSelectionToolbar = forwardRef<
         <BarAlignIcon />
       </button>
       )}
-      {/* Stage B: "⋯" menu — visual order, clone, lock, hide,
-          settings, delete. Stage C: no ⋯ menu in multi mode (its
-          actions are per-overlay). */}
-      {!isMulti && (
-      <button
-        title="更多"
-        aria-label="更多"
-        aria-expanded={openPanel === 'more'}
-        data-testid="floating-bar-more"
-        onClick={() => togglePanel('more')}
-        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-sm hover:bg-tv-elevated ${
-          openPanel === 'more' ? 'bg-white/10' : ''
-        }`}
-      >
-        <BarDotsIcon />
-      </button>
-      )}
-      {/* Icon-only lock / hide / settings / delete. Stage C: in
-          multi mode the lock / hide toggles apply to the whole
-          batch (lock all when not all locked, show all when not
+      {/* Lock / hide live in the gear (settings dialog) for a
+          single selection; the multi bar keeps them here (it has
+          no gear button, and the toggles apply to the whole
+          batch: lock all when not all locked, show all when not
           all visible). */}
+      {isMulti && (
+      <>
       <button
         title={
           isMulti
@@ -974,6 +938,8 @@ const DrawingSelectionToolbar = forwardRef<
           }
         />
       </button>
+      </>
+      )}
       {!isMulti && (
       <button
         title="設定"
@@ -1340,84 +1306,6 @@ const DrawingSelectionToolbar = forwardRef<
               )}
             </div>
           )}
-        </div>
-      )}
-      {/* Stage B: "⋯" menu — visual order, clone, lock, hide,
-          settings, delete. Each action closes the menu. */}
-      {openPanel === 'more' && (
-        <div
-          className={`${panelClass} w-48 rounded-md border border-tv-border bg-[#1e222d]/80 p-1 shadow-xl backdrop-blur-xl`}
-        >
-          <button
-            data-testid="floating-bar-more-front"
-            onClick={() => {
-              onBringToFront();
-              setOpenPanel(null);
-            }}
-            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated max-md:py-2.5"
-          >
-            移到最前
-          </button>
-          <button
-            data-testid="floating-bar-more-back"
-            onClick={() => {
-              onSendToBack();
-              setOpenPanel(null);
-            }}
-            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated max-md:py-2.5"
-          >
-            移到最後
-          </button>
-          <button
-            data-testid="floating-bar-more-clone"
-            onClick={() => {
-              onClone();
-              setOpenPanel(null);
-            }}
-            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated max-md:py-2.5"
-          >
-            複製
-          </button>
-          <button
-            data-testid="floating-bar-more-lock"
-            onClick={() => {
-              onApplyEdit({ lock: !selected.lock });
-              setOpenPanel(null);
-            }}
-            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated max-md:py-2.5"
-          >
-            {selected.lock ? '解鎖' : '鎖定'}
-          </button>
-          <button
-            data-testid="floating-bar-more-hide"
-            onClick={() => {
-              onApplyEdit({ visible: !selected.visible });
-              setOpenPanel(null);
-            }}
-            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated max-md:py-2.5"
-          >
-            {selected.visible ? '隱藏' : '顯示'}
-          </button>
-          <button
-            data-testid="floating-bar-more-settings"
-            onClick={() => {
-              onOpenDialog(selected.id, settingsTab);
-              setOpenPanel(null);
-            }}
-            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated max-md:py-2.5"
-          >
-            設定
-          </button>
-          <button
-            data-testid="floating-bar-more-delete"
-            onClick={() => {
-              onDelete();
-              setOpenPanel(null);
-            }}
-            className="flex w-full items-center rounded-sm px-2 py-2 text-left text-sm text-[#ef5350] hover:bg-tv-elevated max-md:py-2.5"
-          >
-            刪除
-          </button>
         </div>
       )}
     </div>

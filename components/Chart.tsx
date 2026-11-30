@@ -1855,8 +1855,6 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         onApplyEdit={drawingController.applyEdit}
         onDelete={drawingController.deleteSelected}
         onClone={drawingController.copySelected}
-        onBringToFront={drawingController.bringToFront}
-        onSendToBack={drawingController.sendToBack}
         onDeselect={drawingController.deselect}
         onOpenDialog={drawingController.openDialogFor}
         multiIds={multiIds}
@@ -2008,6 +2006,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
           }}
           onSendToBack={() => {
             drawingController.sendToBack();
+            drawingController.closeDialog();
+          }}
+          onDelete={() => {
+            drawingController.deleteSelected();
             drawingController.closeDialog();
           }}
           templates={templates[selected.name] ?? []}
