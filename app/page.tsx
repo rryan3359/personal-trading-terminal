@@ -129,6 +129,10 @@ export default function Home() {
   const [lastTickAt, setLastTickAt] = useState<number | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [mobileWatchlistOpen, setMobileWatchlistOpen] = useState(false);
+  /** Desktop watchlist panel collapsed to a narrow rail (md+) —
+   *  persisted in localStorage (`ptt:watchlist-collapsed`).
+   *  Mobile is unaffected: the drawer always opens expanded. */
+  const [watchlistCollapsed, setWatchlistCollapsed] = useState(false);
   /** Mobile bottom sheet / centre list open from the top bar /
    *  bottom bar (shared state: the bar and the pill live in
    *  different subtrees). */
@@ -159,6 +163,9 @@ export default function Home() {
     );
     setStockWatchlist(
       loadJSON<string[]>(STORAGE_KEYS.stockWatchlist, []),
+    );
+    setWatchlistCollapsed(
+      loadString(STORAGE_KEYS.watchlistCollapsed, '0') === '1',
     );
     const savedIndicators = loadJSON<string[]>(STORAGE_KEYS.indicators, []);
     setIndicators(
@@ -217,6 +224,13 @@ export default function Home() {
     if (!hydrated) return;
     saveJSON(STORAGE_KEYS.stockWatchlist, stockWatchlist);
   }, [stockWatchlist, hydrated]);
+  useEffect(() => {
+    if (!hydrated) return;
+    saveString(
+      STORAGE_KEYS.watchlistCollapsed,
+      watchlistCollapsed ? '1' : '0',
+    );
+  }, [watchlistCollapsed, hydrated]);
   useEffect(() => {
     if (!hydrated) return;
     saveJSON(STORAGE_KEYS.indicators, indicators);
@@ -521,6 +535,8 @@ export default function Home() {
           onRemove={removeSymbol}
           mobileOpen={mobileWatchlistOpen}
           onCloseMobile={() => setMobileWatchlistOpen(false)}
+          collapsed={watchlistCollapsed}
+          onToggleCollapse={() => setWatchlistCollapsed((v) => !v)}
         />
       </div>
       {/* Mobile (<md): bottom bar below the chart row — swipeable

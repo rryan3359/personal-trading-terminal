@@ -49,6 +49,11 @@ export interface WatchlistProps {
   mobileOpen?: boolean;
   /** Mobile only: close the drawer. */
   onCloseMobile?: () => void;
+  /** Desktop only (md+): the right panel is collapsed to a narrow
+   *  rail. Mobile is unaffected — the drawer always opens expanded. */
+  collapsed?: boolean;
+  /** Desktop only: toggle the collapsed rail. */
+  onToggleCollapse?: () => void;
 }
 
 const MAX_SUGGESTIONS = 8;
@@ -119,6 +124,8 @@ export default function Watchlist({
   symbolList = null,
   mobileOpen = false,
   onCloseMobile,
+  collapsed = false,
+  onToggleCollapse,
 }: WatchlistProps) {
   const [tab, setTab] = useState<'crypto' | 'stock'>('crypto');
   const [input, setInput] = useState('');
@@ -255,11 +262,43 @@ export default function Watchlist({
         />
       )}
       <aside
+        data-testid="watchlist-panel"
         className={`flex h-full w-80 shrink-0 flex-col border-l border-tv-border bg-tv-workspace transition-transform duration-200 max-md:bg-[#131722]/80 max-md:backdrop-blur-xl ${
+          collapsed ? 'md:w-10' : 'md:w-80'
+        } ${
           mobileOpen
             ? 'max-md:translate-x-0'
             : 'max-md:translate-x-full'
         } max-md:fixed max-md:inset-y-0 max-md:right-0 max-md:z-50 max-md:w-80 max-md:shadow-2xl`}
+      >
+      {/* Desktop collapsed rail (md+ only): a narrow strip with an
+          expand button, so the panel is never lost once collapsed. */}
+      {collapsed && (
+        <button
+          type="button"
+          data-testid="watchlist-expand"
+          aria-label="展開自選清單"
+          title="展開自選清單"
+          onClick={onToggleCollapse}
+          className="hidden w-full flex-1 flex-col items-center gap-2 pt-3 text-tv-muted hover:bg-tv-hover hover:text-tv-text-strong md:flex"
+        >
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M13 5l-5 5 5 5" />
+            <path d="M8 5l-5 5 5 5" />
+          </svg>
+          <span className="text-[11px] font-medium [writing-mode:vertical-rl]">
+            自選清單
+          </span>
+        </button>
+      )}
+      {/* Panel content. Hidden on desktop while collapsed (md:hidden);
+          the mobile drawer always shows it. The component stays
+          mounted while collapsed, so tab / search text / scroll
+          position are kept. */}
+      <div
+        className={`${
+          collapsed ? 'max-md:flex md:hidden' : 'flex'
+        } min-h-0 flex-1 flex-col`}
       >
       <div className="flex shrink-0 border-b border-tv-border">
         <button
@@ -281,6 +320,32 @@ export default function Watchlist({
           }`}
         >
           股票
+        </button>
+        {/* Desktop: collapse the panel to the narrow rail. */}
+        <button
+          type="button"
+          data-testid="watchlist-collapse"
+          aria-label="收合自選清單"
+          title="收合自選清單"
+          onClick={onToggleCollapse}
+          className="hidden w-8 shrink-0 items-center justify-center text-tv-muted hover:bg-tv-hover hover:text-tv-text-strong md:flex"
+        >
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M7 5l5 5-5 5" />
+            <path d="M12 5l5 5-5 5" />
+          </svg>
+        </button>
+        {/* Mobile: close the drawer. (Was in the crypto search row;
+            moved here so both tabs have the same visible affordance.) */}
+        <button
+          type="button"
+          data-testid="watchlist-close-mobile"
+          aria-label="關閉自選清單"
+          title="關閉自選清單"
+          onClick={onCloseMobile}
+          className="flex w-8 shrink-0 items-center justify-center text-base leading-none text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong md:hidden"
+        >
+          ×
         </button>
       </div>
       {tab === 'crypto' && (
@@ -319,13 +384,6 @@ export default function Watchlist({
             className="shrink-0 rounded bg-tv-accent px-2.5 text-xs font-medium text-tv-text-strong hover:bg-tv-accent-hover"
           >
             新增
-          </button>
-          <button
-            aria-label="關閉自選清單"
-            onClick={onCloseMobile}
-            className="shrink-0 rounded px-2 text-base leading-none text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong md:hidden"
-          >
-            ×
           </button>
         </div>
         {error && <p className="mt-1 text-[11px] text-tv-down">{error}</p>}
@@ -561,6 +619,7 @@ export default function Watchlist({
       </p>
       </>
       )}
+      </div>
       </aside>
     </>
   );

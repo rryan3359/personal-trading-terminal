@@ -45,6 +45,10 @@ export const STORAGE_KEYS = {
   layouts: 'ptt:layouts',
   /** TV Stay-in-drawing-mode (Keep drawing) — Phase A P1. */
   keepDrawing: 'ptt:keep-drawing',
+  /** Watchlist panel collapsed to a narrow rail (desktop md+ only).
+   *  Persisted across reloads; the mobile drawer open state is
+   *  transient and is NOT stored here. */
+  watchlistCollapsed: 'ptt:watchlist-collapsed',
 } as const;
 
 /** Current drawings-store format version. v1 was keyed `${symbol}:${interval}`. v2 keyed bare symbols with scope/interval. v3 replaces scope/interval with visibleIntervals + text. v4 keys `${source}:${symbol}` (TV scopes drawings per symbol+exchange). */
