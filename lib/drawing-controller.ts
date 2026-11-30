@@ -1668,6 +1668,16 @@ export function createDrawingController(
         // the entry (the move-end backfill below completes it then).
         // The entry click's timestamp is the box's left edge and
         // p0 already carries it — nothing is stored separately.
+        // Only the first two points are passed in: during the draw
+        // the preview normaliser appends p2 from the LIVE mouse
+        // position, and the completing click can land before the
+        // preview has processed a mousemove at the final stop (a
+        // fast click, or a programmatic click that teleports the
+        // press) — the stale preview p2 would otherwise be
+        // committed as-is (a fresh draw could show e.g. R:R 0.33
+        // when the preview froze 1/6 of the way to the stop).
+        // A 2-click draw never has a user-set p2, so re-deriving
+        // it from the committed entry/stop loses nothing.
         if (isPositionTool(e.overlay.name)) {
           const pts = e.overlay.points;
           if (
@@ -1685,7 +1695,7 @@ export function createDrawingController(
                 : 2;
             const next = normalizePositionPoints(
               e.overlay.name as DrawingTool,
-              pts as Array<{ timestamp: number; value: number }>,
+              pts.slice(0, 2) as Array<{ timestamp: number; value: number }>,
               posRR,
             );
             e.chart.overrideOverlay({
