@@ -436,41 +436,39 @@ export function registerRectangleOverlay(): void {
 let positionRegistered = false;
 
 /**
- * Last rendered (entry, stop, target) per position overlay id.
- * Used to tell an entry drag apart from a stop / target drag or a
- * programmatic edit (dialog / restore / normalise). `target` is the
- * stored 3rd point's value; it is undefined for legacy 2-point
- * saves, whose target is derived from posRR and follows the entry
- * on its own. `rightTs` is the right-edge timestamp the three
- * points shared at the last render (all three are kept on the
- * stop's timestamp); `boxLeftTs` is extendData.posBoxLeft at the
- * last render. Together they let the figure callback tell a
- * horizontal drag apart from a vertical one: a point drag moves
- * only that point's timestamp, a body drag moves all three
- * together, and the box's left edge only moves on a whole-box
- * time translation. Entries are tiny and only live for the page
- * session; a deleted overlay's entry is simply never read again.
+ * Last rendered (entry, right edge) per position overlay id.
+ * `entry` feeds the entry clamp below: while this overlay is being
+ * dragged, p0's value may not change, so a vertical drag of the
+ * entry point is written back to this cached value. `rightTs` is
+ * the right-edge timestamp p1/p2 shared at the last render; it
+ * tells a p1 drag apart from a p2 drag when the two timestamps
+ * disagree (whoever moved, the other follows). Entries are tiny
+ * and only live for the page session; a deleted overlay's entry
+ * is simply never read again.
+ * (Deviation from the proposal: the proposal said one number
+ * (entry only), but the right-edge sync in §2.3 step 4 needs the
+ * previous right edge — without it a horizontal p2 drag would be
+ * indistinguishable from a p1 drag and would snap back. The cache
+ * still shrinks from 5 fields to 2, and all translation /
+ * drag-kind inference logic is gone.)
  */
-const positionDragCache = new Map<
+const positionLastEntry = new Map<
   string,
   {
     entry: number;
-    stop: number;
-    target: number | undefined;
     rightTs: number | undefined;
-    boxLeftTs: number | undefined;
   }
 >();
 
 /**
  * Overlay id the user is currently pressing/dragging (set by the
  * controller's onPressedMoveStart, cleared on onPressedMoveEnd).
- * The figure callback only translates a position on an entry drag
- * while this is set: a dialog edit, restore or preset write changes
- * the same points but is not a drag, so it must never translate.
+ * The figure callback only clamps the entry price while this is
+ * set: a dialog edit, restore or preset write changes the same
+ * points but is not a drag, so it must never be clamped back.
  * Only one overlay can be dragged at a time, so a single id is
  * enough; a stale id is harmless because it only ever enables the
- * translation for that one (deleted) overlay.
+ * clamp for that one (deleted) overlay.
  */
 let positionDraggingId: string | null = null;
 
@@ -516,21 +514,22 @@ export function mirrorPositionTarget(
 
 /**
  * Register the custom "longPosition" / "shortPosition" overlays once
- * per page load. Three points: p0 = entry, p1 = stop, p2 = target.
+ * per page load. Three points: p0 = entry + LEFT edge, p1 = stop +
+ * right edge, p2 = target + right edge (p1/p2 share one timestamp).
  * The draw takes two clicks (entry, stop); the target is appended
  * at draw end at posRR (default 2 — i.e. 1:2R) from the entry, then
  * drags freely as the third point. Legacy 2-point saves have no p2
  * and keep deriving the target from extendData.posRR. The risk zone
- * spans entry → stop; the profit zone entry → target. All three
- * control dots sit on the box's RIGHT edge (Ryan 2026-11-27): p0's
- * timestamp is kept on the stop's, so the box's horizontal extent
- * is NOT the points' min-x any more — its left edge is
- * extendData.posBoxLeft (the entry click's timestamp, set at draw
- * end / preset creation / restore backfill), converted back to
- * pixels in the figures callback. Without posBoxLeft (mid-draw, or
- * a legacy save that never went through the backfill) p0 still
- * sits on the left edge and nothing is snapped, so the box keeps
- * its width.
+ * spans entry → stop; the profit zone entry → target. The entry
+ * line runs from the left edge (p0) to the right edge (p1/p2); the
+ * entry point has no vertical drag any more (Ryan 2026-11-30
+ * 「垂直不用」) — a vertical drag of p0 is clamped back to the
+ * cached entry in the figures callback, while a horizontal drag
+ * moves the left edge. Dragging p1/p2 vertically changes that
+ * price; dragging them horizontally moves the right edge. A body
+ * drag moves the box in time only (the controller strips the
+ * vertical component); the entry price is edited in the dialog,
+ * with the arrow keys, by multi-select follow or by paste.
  * The stop may never cross the entry line (long: below, short:
  * above) and the target may never cross to the loss side; a point
  * placed or dragged onto the wrong side is mirrored to the correct
@@ -562,10 +561,38 @@ export function registerPositionOverlays(): void {
       const settings = readPositionSettings(ext);
       const posRR =
         typeof ext.posRR === 'number' && ext.posRR > 0 ? ext.posRR : 2;
-      const entry = p0.value;
+      // ---- Entry clamp (step 1 of the new-model rules). The entry
+      // price has no canvas vertical drag any more (Ryan 2026-11-30
+      // 「垂直不用」): while this overlay is being dragged, a
+      // vertical drag of p0 is written back to the cached entry, so
+      // the entry line never moves. Without a drag mark (dialog /
+      // restore / paste / preset) the cache just follows the entry,
+      // so programmatic edits are never clamped. Without a cached
+      // entry (first sight) it is seeded, not clamped. The
+      // write-back takes effect on the next render, the same
+      // pattern as the mirror write-backs below.
+      const entryRaw = p0.value;
       const stopRaw = p1.value;
-      let risk = Math.abs(entry - stopRaw);
-      if (risk <= 0) return [];
+      const lastEntry = positionLastEntry.get(overlay.id);
+      let entry = entryRaw;
+      let entryClamped = false;
+      if (positionDraggingId === overlay.id) {
+        if (lastEntry !== undefined && entryRaw !== lastEntry.entry) {
+          p0.value = lastEntry.entry;
+          entry = lastEntry.entry;
+          entryClamped = true;
+        } else if (lastEntry === undefined) {
+          positionLastEntry.set(overlay.id, {
+            entry: entryRaw,
+            rightTs: undefined,
+          });
+        }
+      } else {
+        positionLastEntry.set(overlay.id, {
+          entry: entryRaw,
+          rightTs: lastEntry?.rightTs,
+        });
+      }
       // The stop may never cross the entry line: a long's stop sits
       // below the entry, a short's above. A stop placed or dragged
       // onto the wrong side is mirrored to the correct side at the
@@ -574,24 +601,21 @@ export function registerPositionOverlays(): void {
       // corrected stop. (The write-back takes effect on the next
       // render; the draw-end normaliser in the controller corrects
       // the committed points immediately, so a freshly drawn
-      // position is never left with a raw stop.) `stopMirrored` is
-      // captured here because the whole-position translation below
-      // also changes `stop`, and the pixel computation further down
-      // must tell the two apart.
-      let stop = mirrorPositionStop(isLong, entry, stopRaw);
+      // position is never left with a raw stop.)
+      const stop = mirrorPositionStop(isLong, entry, stopRaw);
       const stopMirrored = stop !== stopRaw;
       if (stopMirrored) {
         p1.value = stop;
       }
+      const risk = Math.abs(entry - stop);
+      if (risk <= 0) return [];
       // The target is the 3rd point when present; legacy 2-point
       // saves derive it from posRR. A target on the loss side is
       // mirrored to the profit side at the same distance. The
-      // target's timestamp is synced to the box's right edge in the
-      // drag section below (with the other two points); a target
-      // point drag moves the right edge with it, it does not snap
-      // back.
+      // target's timestamp is synced to the box's right edge in
+      // the sync section below; a target point drag moves the
+      // right edge with it, it does not snap back.
       let target: number;
-      let rr: number;
       const p2 = overlay.points[2];
       if (p2?.value !== undefined) {
         const targetRaw = p2.value;
@@ -599,211 +623,101 @@ export function registerPositionOverlays(): void {
         if (target !== targetRaw) {
           p2.value = target;
         }
-        rr = Math.abs(target - entry) / risk;
       } else {
         target = isLong ? entry + posRR * risk : entry - posRR * risk;
-        rr = posRR;
       }
-      // ---- Whole-position drag (TV): dragging the entry point
-      // moves entry, stop and target together by the same price
-      // delta, so the risk distance and R:R are unchanged (the
-      // stats pill's quantity is unchanged; TP/SL P&L follow the
-      // entry). A diagonal drag also moves the box in time: the
-      // entry point's timestamp and posBoxLeft shift by the same
-      // time delta, so the box width is unchanged. Detect both by
-      // comparing the stored points with the last rendered triple
-      // for this overlay, and only while the controller says this
-      // overlay is being dragged (a dialog edit / restore /
-      // preset write changes the same points but is not a drag, so
-      // it must never translate). The library moves only the
-      // pressed point on a point drag, and all points together on
-      // a body drag (from the press-start snapshot), so which
-      // timestamps moved tells the two apart:
-      //   - only the entry moved (value and/or timestamp): entry
-      //     drag -> translate stop/target values by the price
-      //     delta, and translate posBoxLeft + all three
-      //     timestamps by the time delta.
-      //   - only the stop moved: that point's own drag -> the
-      //     right edge follows the stop, posBoxLeft stays.
-      //   - only the target moved: same, the right edge follows
-      //     the target.
-      //   - all three moved by the same time delta (body drag):
-      //     the library already moved every value; translate
-      //     posBoxLeft by the time delta so the box follows
-      //     instead of stretching.
-      //   - several moved differently (dialog / restore /
-      //     normalise): cache only, no translation. The write-back
-      // takes effect on the next render, the same pattern as the
-      // mirror write-backs above; a translation preserves the
-      // entry-stop and entry-target distances, so the mirrors above
-      // stay no-ops for it. The cache update is what makes the
-      // incremental time shifts exact: a second figures run
-      // without a mouse move sees no timestamp change and adds
-      // nothing, so posBoxLeft can never double-count.
-      const dragPrev = positionDragCache.get(overlay.id);
-      // Raw timestamps, read before any sync write-back below.
-      const rawP0Ts = p0.timestamp;
-      const rawP1Ts = p1.timestamp;
-      const rawP2Ts = p2?.timestamp;
-      const prevBoxLeft =
-        typeof ext.posBoxLeft === 'number' ? ext.posBoxLeft : undefined;
-      let newRightTs = rawP1Ts;
-      if (dragPrev !== undefined && positionDraggingId === overlay.id) {
-        const entryMoved = entry !== dragPrev.entry;
-        const stopMoved = stop !== dragPrev.stop;
-        const targetMoved = p2?.value !== dragPrev.target;
-        const prevRightTs = dragPrev.rightTs;
-        const p0TsMoved =
-          prevRightTs !== undefined &&
-          rawP0Ts !== undefined &&
-          rawP0Ts !== prevRightTs;
-        const p1TsMoved =
-          prevRightTs !== undefined &&
-          rawP1Ts !== undefined &&
-          rawP1Ts !== prevRightTs;
-        const p2TsMoved =
-          prevRightTs !== undefined &&
-          rawP2Ts !== undefined &&
-          rawP2Ts !== prevRightTs;
-        const onlyP0Ts = p0TsMoved && !p1TsMoved && !p2TsMoved;
-        const onlyP1Ts = p1TsMoved && !p0TsMoved && !p2TsMoved;
-        const onlyP2Ts = p2TsMoved && !p0TsMoved && !p1TsMoved;
-        const allTsMoved =
-          p0TsMoved &&
-          p1TsMoved &&
-          p2TsMoved &&
-          rawP0Ts === rawP1Ts &&
-          rawP1Ts === rawP2Ts;
-        // Price translation: only an entry drag moves the other
-        // points' values (a stop / target drag moves its own
-        // point; a body drag is already moved by the library).
-        if (entryMoved && !stopMoved && !targetMoved) {
-          const delta = entry - dragPrev.entry;
-          const movedStop = stop + delta;
-          p1.value = movedStop;
-          stop = movedStop;
-          // Risk is unchanged by the translation (entry and stop
-          // moved by the same delta); recompute it first so the
-          // legacy 2-point derived target below uses the right
-          // value.
-          risk = Math.abs(entry - stop);
-          if (p2?.value !== undefined) {
-            const movedTarget = target + delta;
-            p2.value = movedTarget;
-            target = movedTarget;
+      const rr = Math.abs(target - entry) / risk;
+      // ---- Right-edge sync + left <= right (steps 4-5). p1 and p2
+      // share one timestamp (the box's right edge); whoever moved,
+      // the other follows — told apart by the previous right edge
+      // in the cache. A body drag moves both by the same delta, so
+      // they already agree and this is a no-op there; a dialog
+      // edit of one timestamp is picked up the same way. p0's
+      // timestamp is never moved here: it IS the left edge. The
+      // right edge is floored at p0's timestamp (zero width
+      // allowed): dragging p1/p2 left past the entry pins the
+      // right edge at the entry, and dragging p0 right past the
+      // right edge pulls the right edge along with it.
+      const prevRightTs = positionLastEntry.get(overlay.id)?.rightTs;
+      let newRightTs = p1.timestamp;
+      if (
+        p2 !== undefined &&
+        p1.timestamp !== undefined &&
+        p2.timestamp !== undefined
+      ) {
+        if (prevRightTs !== undefined) {
+          const p1Moved = p1.timestamp !== prevRightTs;
+          const p2Moved = p2.timestamp !== prevRightTs;
+          if (p2Moved && !p1Moved) {
+            p1.timestamp = p2.timestamp;
+            newRightTs = p2.timestamp;
+          } else if (p1Moved) {
+            // p1 moved (alone, or both moved together as in a body
+            // drag or a dialog edit of both): p1 wins.
+            p2.timestamp = p1.timestamp;
+            newRightTs = p1.timestamp;
           } else {
-            // Legacy 2-point: the target is derived from entry +
-            // posRR * risk, so it follows the entry on its own
-            // once risk is recomputed.
-            target = isLong
-              ? entry + posRR * risk
-              : entry - posRR * risk;
+            newRightTs = p1.timestamp;
           }
-          rr = Math.abs(target - entry) / risk;
-        }
-        // Time translation: the new right edge is the timestamp of
-        // whichever point moved. Only an entry drag or a body drag
-        // shifts posBoxLeft (whole box); a stop / target drag
-        // moves the right edge only (box width changes).
-        if (onlyP0Ts && rawP0Ts !== undefined) {
-          newRightTs = rawP0Ts;
-          if (prevBoxLeft !== undefined && prevRightTs !== undefined) {
-            ext.posBoxLeft = prevBoxLeft + (rawP0Ts - prevRightTs);
-          }
-        } else if (onlyP1Ts && rawP1Ts !== undefined) {
-          newRightTs = rawP1Ts;
-        } else if (onlyP2Ts && rawP2Ts !== undefined) {
-          newRightTs = rawP2Ts;
-        } else if (
-          allTsMoved &&
-          rawP1Ts !== undefined &&
-          prevRightTs !== undefined
-        ) {
-          newRightTs = rawP1Ts;
-          if (prevBoxLeft !== undefined) {
-            ext.posBoxLeft = prevBoxLeft + (rawP1Ts - prevRightTs);
-          }
+        } else {
+          p2.timestamp = p1.timestamp;
+          newRightTs = p1.timestamp;
         }
       }
-      // Keep all three points on the right edge. The p1/p2 syncs
-      // run always (p2 does not exist mid-draw, and p1 is the right
-      // edge by definition). The p0 sync is gated on a defined
-      // posBoxLeft: during an in-progress draw posBoxLeft is not
-      // set yet and p0 is the entry click (the box's future left
-      // edge) — snapping it to the stop here would destroy the
-      // left edge before onDrawEnd stores it, collapsing the box
-      // to zero width. Outside a drag, with posBoxLeft defined,
-      // this is the restore / normalise safety net. After a time
-      // translation above, all three already share newRightTs, so
-      // this is a no-op there.
-      if (newRightTs !== undefined) {
-        if (p1.timestamp !== newRightTs) p1.timestamp = newRightTs;
-        if (p2 !== undefined && p2.timestamp !== newRightTs) {
-          p2.timestamp = newRightTs;
-        }
-        if (prevBoxLeft !== undefined && p0.timestamp !== newRightTs) {
-          p0.timestamp = newRightTs;
+      if (
+        p0.timestamp !== undefined &&
+        newRightTs !== undefined &&
+        newRightTs < p0.timestamp
+      ) {
+        newRightTs = p0.timestamp;
+        p1.timestamp = newRightTs;
+        if (p2 !== undefined) p2.timestamp = newRightTs;
+      }
+      positionLastEntry.set(overlay.id, { entry, rightTs: newRightTs });
+      // ---- Entry line pixel (step 2). Normally coordinates[0].y;
+      // while p0 is being dragged vertically (step 1 fired) the
+      // live coordinate is the dragged position, so interpolate
+      // from the stationary stop/target pixels instead — the price
+      // axis is linear in pixels, so this lands exactly on the
+      // entry line. Legacy 2-point saves have no target pixel:
+      // interpolate from the dragged entry pixel and the stop
+      // pixel instead. The write-back in step 1 takes effect on
+      // the next render, so this interpolation is only needed for
+      // the frame the drag is live.
+      let entryY = coordinates[0].y;
+      if (entryClamped) {
+        const y1 = coordinates[1].y;
+        if (p2 !== undefined && target !== stop) {
+          const y2 = coordinates[2].y;
+          entryY = y1 + ((y2 - y1) * (entry - stop)) / (target - stop);
+        } else if (entryRaw !== stop) {
+          entryY =
+            y1 +
+            ((entry - stop) * (coordinates[0].y - y1)) / (entryRaw - stop);
         }
       }
-      positionDragCache.set(overlay.id, {
-        entry,
-        stop,
-        target: p2?.value,
-        rightTs: newRightTs,
-        boxLeftTs:
-          typeof ext.posBoxLeft === 'number' ? ext.posBoxLeft : undefined,
-      });
-      const entryY = coordinates[0].y;
       // Pixel y of the (possibly mirrored) stop. The mirror case
       // reflects the raw stop pixel across the entry line (existing
-      // behaviour). After a whole-position translation the stop
-      // moved by the same delta as the entry, so its pixel is the
-      // raw stop pixel rescaled by the (translated stop - entry) /
-      // (raw stop - entry) ratio — which reduces to the raw pixel
-      // when nothing was translated. `stopMirrored` (not
-      // `stop !== stopRaw`) is the test, because a translation also
-      // makes `stop` differ from `stopRaw` without mirroring.
+      // behaviour). There is no translation any more, so the
+      // non-mirrored pixel is just the stop point's own pixel.
       const stopY = stopMirrored
         ? 2 * entryY - coordinates[1].y
-        : entryY +
-          ((stop - entry) / (stopRaw - entry)) *
-            (coordinates[1].y - entryY);
+        : coordinates[1].y;
       // Pixel y for a price, linearly interpolated/extrapolated from
       // the entry→stop segment (works whichever side stop is on).
       const yFor = (price: number) =>
         entryY + ((entry - price) / (entry - stop)) * (stopY - entryY);
       const tpY = yFor(target);
-      // Box horizontal extent. All three points share the right
-      // edge timestamp (synced in the drag section above), so
-      // min/max of the point pixels is one x: the left edge comes
-      // from extendData.posBoxLeft (entry click's timestamp)
-      // converted back to pixels. The snap below is a safety net
-      // for a point that somehow still sits off the right edge.
-      const boxLeftTs =
-        typeof ext.posBoxLeft === 'number' ? ext.posBoxLeft : undefined;
-      if (boxLeftTs !== undefined) {
-        if (p0.timestamp !== undefined && p0.timestamp !== p1.timestamp) {
-          p0.timestamp = p1.timestamp;
-        }
-      }
-      const xs = coordinates.map((c) => c.x);
-      const x1 = Math.max(...xs);
-      let x0 = Math.min(...xs);
-      if (boxLeftTs !== undefined) {
-        try {
-          const conv = chart.convertToPixel({
-            timestamp: boxLeftTs,
-            value: entry,
-          });
-          const lx = (Array.isArray(conv) ? conv[0] : conv)?.x;
-          if (typeof lx === 'number' && Number.isFinite(lx)) {
-            x0 = Math.min(lx, x1);
-          }
-        } catch {
-          // Conversion failed: keep min(xs) — the box collapses to
-          // 1px wide for one render rather than throwing the draw.
-        }
-      }
+      // Box horizontal extent: p0 is the left edge and p1/p2 share
+      // the right edge (synced above), so the left edge is p0's
+      // pixel and the right edge is the rightmost point pixel.
+      // The left <= right clamp above keeps x0 <= x1; the 1px
+      // floor covers the frame a write-back has not landed yet.
+      const x0 = coordinates[0].x;
+      const x1 = Math.max(
+        coordinates[1].x,
+        coordinates[2]?.x ?? -Infinity,
+      );
       const w = Math.max(1, x1 - x0);
       const profitTop = Math.min(entryY, tpY);
       const profitH = Math.max(1, Math.abs(tpY - entryY));
