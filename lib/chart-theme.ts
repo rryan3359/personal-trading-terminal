@@ -888,10 +888,18 @@ export function registerPositionOverlays(): void {
       // (Resizing) drag. The visible dot replicates the default
       // point look (white ring + coloured centre, r=5/6, active
       // = hovered point) and carries ignoreEvent so it can never
-      // steal a press from its own hit circle.
-      const buildPointFigures = (): Array<Record<string, unknown>> => {
+      // steal a press from its own hit circle. forceShow is for
+      // the zero-risk path only (below): a degenerate position has
+      // no box or lines to hover/click, so without forced points
+      // there is nothing hit-testable on desktop when unselected
+      // and the entry line can never be grabbed.
+      const buildPointFigures = (
+        forceShow = false,
+      ): Array<Record<string, unknown>> => {
         const showPoints =
-          isCoarsePointer() || lineStatsVisible(chart, overlay, 'hover');
+          forceShow ||
+          isCoarsePointer() ||
+          lineStatsVisible(chart, overlay, 'hover');
         if (!showPoints) return [];
         const pts = positionPointStyles(chart, overlay);
         const hovered = hoveredPositionPointIndex(chart, overlay);
@@ -1031,8 +1039,12 @@ export function registerPositionOverlays(): void {
       if (risk <= 0) {
         // Degenerate (zero-risk) position: no box to draw, but the
         // points must still render so the stop can be dragged away
-        // from the entry. Seed the cache here (the step 5 write
-        // below is never reached on this path).
+        // from the entry. Forced on (forceShow): this path has no
+        // box or lines, so on desktop the hover/selected gate would
+        // leave nothing hit-testable while unselected and the entry
+        // line could never be grabbed — the bug this fixes. Seed
+        // the cache here (the step 5 write below is never reached
+        // on this path).
         positionLastEntry.set(overlay.id, {
           entry,
           rightTs: p1.timestamp,
@@ -1041,7 +1053,7 @@ export function registerPositionOverlays(): void {
             value: pt.value,
           })),
         });
-        return buildPointFigures() as never;
+        return buildPointFigures(true) as never;
       }
       // The target is the 3rd point when present; legacy 2-point
       // saves derive it from posRR. A target on the loss side is
