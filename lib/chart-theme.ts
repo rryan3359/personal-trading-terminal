@@ -221,8 +221,18 @@ export const DARK_STYLES: DeepPartial<Styles> = {
       // the point figure's hit circle is radius + borderSize
       // (borderSize 1), i.e. 6px idle / 6px active before this
       // change. 6 / 7 gives a 7px idle / 8px active grab radius.
-      radius: 6,
-      activeRadius: 7,
+      // TV Parity Step 1 (2026-11-30, probe-proven H1): radius 10 /
+      // borderSize 2 / activeRadius 10 / activeBorderSize 4 — hit
+      // 12px idle / 14px active, so a press ~9px off a point still
+      // grabs it. Applies to every tool still on default points
+      // (position overlays use custom points with their own r=13
+      // hit circle). Rendered styles are not persisted
+      // (toSavedOverlay only stores line colour/size/style), so no
+      // migration: all tools and old saves pick this up at once.
+      radius: 10,
+      borderSize: 2,
+      activeRadius: 10,
+      activeBorderSize: 4,
     },
     line: { color: '#2962ff' },
     rect: {
@@ -436,48 +446,64 @@ export function registerRectangleOverlay(): void {
 let positionRegistered = false;
 
 /**
- * Last rendered (entry, right edge) per position overlay id.
- * `entry` feeds the entry clamp below: while this overlay is being
- * dragged, p0's value may not change, so a vertical drag of the
- * entry point is written back to this cached value. `rightTs` is
- * the right-edge timestamp p1/p2 shared at the last render; it
- * tells a p1 drag apart from a p2 drag when the two timestamps
- * disagree (whoever moved, the other follows). Entries are tiny
- * and only live for the page session; a deleted overlay's entry
- * is simply never read again.
- * (Deviation from the proposal: the proposal said one number
- * (entry only), but the right-edge sync in §2.3 step 4 needs the
- * previous right edge — without it a horizontal p2 drag would be
- * indistinguishable from a p1 drag and would snap back. The cache
- * still shrinks from 5 fields to 2, and all translation /
- * drag-kind inference logic is gone.)
+ * Last rendered state per position overlay id, for the figure
+ * callback's drag rules. `entry` is the entry price at the last
+ * render — the baseline for the entry translate (step 1): while
+ * an entry handle (p0/p3) is dragged, the stop/target move by
+ * (live handle value − entry). `rightTs` is the right-edge
+ * timestamp p1/p2/p3 shared at the last render; it tells a p1
+ * drag apart from a p2/p3 drag when the timestamps disagree
+ * (whoever moved, the others follow). `points` is a snapshot of
+ * every point (timestamp + value) as rendered last — the restore
+ * baseline for step 0 (see below). Entries are tiny and only live
+ * for the page session; a deleted overlay's entry is simply never
+ * read again.
  */
 const positionLastEntry = new Map<
   string,
   {
     entry: number;
     rightTs: number | undefined;
+    points: Array<{ timestamp: number | undefined; value: number | undefined }>;
   }
 >();
 
 /**
  * Overlay id the user is currently pressing/dragging (set by the
- * controller's onPressedMoveStart, cleared on onPressedMoveEnd).
- * The figure callback only clamps the entry price while this is
- * set: a dialog edit, restore or preset write changes the same
- * points but is not a drag, so it must never be clamped back.
- * Only one overlay can be dragged at a time, so a single id is
- * enough; a stale id is harmless because it only ever enables the
- * clamp for that one (deleted) overlay.
+ * controller's onPressedMoveStart, cleared on onPressedMoveEnd),
+ * plus the control-point index when the press grabbed a point
+ * (null for a body press). The figure callback only translates
+ * the entry while this is set: a dialog edit, restore or preset
+ * write changes the same points but is not a drag, so it must
+ * never translate. Only one overlay can be dragged at a time, so
+ * a single id is enough; a stale id is harmless because it only
+ * ever enables the translate for that one (deleted) overlay.
  */
 let positionDraggingId: string | null = null;
+let positionDraggingPoint: number | null = null;
 
-export function markPositionDragStart(id: string): void {
+export function markPositionDragStart(
+  id: string,
+  pointIndex: number | null,
+): void {
   positionDraggingId = id;
+  positionDraggingPoint = pointIndex;
 }
 
-export function markPositionDragEnd(id: string): void {
-  if (positionDraggingId === id) positionDraggingId = null;
+/**
+ * Clears the drag mark for an overlay. Returns the point index that
+ * was being dragged (null for a body drag, or when no drag was
+ * marked) so the controller's move-end handler can tell a point
+ * drag from a body drag when it applies the release compensation.
+ */
+export function markPositionDragEnd(id: string): number | null {
+  if (positionDraggingId === id) {
+    const pointIndex = positionDraggingPoint;
+    positionDraggingId = null;
+    positionDraggingPoint = null;
+    return pointIndex;
+  }
+  return null;
 }
 
 /**
@@ -514,33 +540,39 @@ export function mirrorPositionTarget(
 
 /**
  * Register the custom "longPosition" / "shortPosition" overlays once
- * per page load. Three points: p0 = entry + LEFT edge, p1 = stop +
- * right edge, p2 = target + right edge (p1/p2 share one timestamp).
- * The draw takes two clicks (entry, stop); the target is appended
- * at draw end at posRR (default 2 — i.e. 1:2R) from the entry, then
- * drags freely as the third point. Legacy 2-point saves have no p2
- * and keep deriving the target from extendData.posRR. The risk zone
- * spans entry → stop; the profit zone entry → target. The entry
- * line runs from the left edge (p0) to the right edge (p1/p2); the
- * entry point has no vertical drag any more (Ryan 2026-11-30
- * 「垂直不用」) — a vertical drag of p0 is clamped back to the
- * cached entry in the figures callback, while a horizontal drag
- * moves the left edge. Dragging p1/p2 vertically changes that
- * price; dragging them horizontally moves the right edge. A body
- * drag moves the box in time only (the controller strips the
- * vertical component); the entry price is edited in the dialog,
- * with the arrow keys, by multi-select follow or by paste.
- * The stop may never cross the entry line (long: below, short:
- * above) and the target may never cross to the loss side; a point
- * placed or dragged onto the wrong side is mirrored to the correct
- * side at the same distance. Zones use the per-overlay profit/risk
- * colours (extendData.posProfitColor / posRiskColor); the entry line
- * uses the overlay line colour. Labels: TP + SL with prices and R
- * multiples (right), entry price (left). The stats pill (TV-style)
- * shows quantity, TP/SL P&L + %, account balance after TP/SL, R:R
- * and open P&L (last close); compact mode and the stats-item preset
- * trim it, and with "always show stats" off only a compact R:R +
- * Qty label is drawn at the entry line.
+ * per page load. Four points: p0 = entry + LEFT edge, p3 = entry +
+ * RIGHT edge (entry-line handle, value always equals the entry),
+ * p1 = stop + right edge, p2 = target + right edge (p1/p2/p3 share
+ * one timestamp). The draw takes two clicks (entry, stop); the
+ * target is appended at draw end at posRR (default 2 — i.e. 1:2R)
+ * from the entry, then drags freely, and the entry-right handle is
+ * appended with it. Legacy 2-/3-point saves gain the missing
+ * points at restore. The risk zone spans entry → stop; the profit
+ * zone entry → target. The entry line runs from the left edge (p0)
+ * to the right edge (p3). Dragging an entry handle vertically moves
+ * the whole box in price (entry/stop/target by the same dollar
+ * distance, R:R unchanged — TV behaviour); dragging p1/p2
+ * vertically changes that price only; dragging p0 horizontally
+ * moves the left edge and dragging p1/p2/p3 horizontally moves the
+ * right edge. A body drag moves the box in time AND price. The
+ * entry price is also editable in the dialog, with the arrow keys,
+ * by multi-select follow or by paste. The stop may never cross the
+ * entry line (long: below, short: above) and the target may never
+ * cross to the loss side; a point placed or dragged onto the wrong
+ * side is mirrored to the correct side at the same distance. Zones
+ * use the per-overlay profit/risk colours (extendData.posProfitColor
+ * / posRiskColor); the entry line uses the overlay line colour.
+ * Labels: TP + SL with prices and R multiples (right), entry price
+ * (left). The stats pill (TV-style) shows quantity, TP/SL P&L + %,
+ * account balance after TP/SL, R:R and open P&L (last close);
+ * compact mode and the stats-item preset trim it, and with "always
+ * show stats" off only a compact R:R + Qty label is drawn at the
+ * entry line. Control points are custom figures (Step 2): a visible
+ * dot plus a transparent r=13 hit circle, always visible on coarse
+ * pointers, hover/selected-only on desktop — the library's default
+ * points are off for these overlays (needDefaultPointFigure false)
+ * because the defaults are only drawn when hovered/selected, which
+ * a phone's single-gesture point grab can never satisfy.
  */
 export function registerPositionOverlays(): void {
   if (positionRegistered) return;
@@ -552,46 +584,142 @@ export function registerPositionOverlays(): void {
       isLong: boolean,
     ): OverlayCreateFiguresCallback<unknown> =>
     ({ chart, coordinates, overlay }) => {
-      if (coordinates.length < 2) return [];
+      // ---- Step 2 control points (custom figures). One visible dot
+      // + one transparent hit circle per point, appended LAST to
+      // every return below so the hit circles win the library's
+      // reverse-order hit test. The library's default points are
+      // off for these overlays (needDefaultPointFigure false):
+      // the defaults are only drawn when hovered/selected, which
+      // a phone's single-gesture point grab can never satisfy —
+      // the root cause of the T1 failure. Visibility: always on
+      // coarse pointers (touch), hover/selected-only on desktop
+      // (the library's own rule, via lineStatsVisible). The hit
+      // circle is transparent but hit-testing is geometric only
+      // (checkCoordinateOnCircle), so it still grabs; its key
+      // makes the controller treat the press as a control-point
+      // (Resizing) drag. The visible dot replicates the default
+      // point look (white ring + coloured centre, r=5/6, active
+      // = hovered point) and carries ignoreEvent so it can never
+      // steal a press from its own hit circle.
+      const buildPointFigures = (): Array<Record<string, unknown>> => {
+        const showPoints =
+          isCoarsePointer() || lineStatsVisible(chart, overlay, 'hover');
+        if (!showPoints) return [];
+        const pts = positionPointStyles(chart, overlay);
+        const hovered = hoveredPositionPointIndex(chart, overlay);
+        const out: Array<Record<string, unknown>> = [];
+        coordinates.forEach((c, i) => {
+          const active = hovered === i;
+          const fill = active ? pts.activeColor : pts.color;
+          const border = active ? pts.activeBorderColor : pts.borderColor;
+          const rOuter = active ? 7 : 6;
+          const rInner = active ? 6 : 5;
+          out.push({
+            type: 'circle',
+            attrs: { x: c.x, y: c.y, r: rOuter },
+            styles: { color: border },
+            ignoreEvent: true,
+          });
+          out.push({
+            type: 'circle',
+            attrs: { x: c.x, y: c.y, r: rInner },
+            styles: { color: fill },
+            ignoreEvent: true,
+          });
+          out.push({
+            key: `overlay_figure_point_${i}`,
+            type: 'circle',
+            attrs: { x: c.x, y: c.y, r: 13 },
+            styles: { color: 'rgba(0,0,0,0)' },
+          });
+        });
+        return out;
+      };
+      if (coordinates.length < 2) return buildPointFigures() as never;
       const p0 = overlay.points[0];
       const p1 = overlay.points[1];
-      if (p0?.value === undefined || p1?.value === undefined) return [];
+      if (p0?.value === undefined || p1?.value === undefined) {
+        return buildPointFigures() as never;
+      }
       const precision = chart.getSymbol?.()?.pricePrecision ?? 2;
       const ext = (overlay.extendData ?? {}) as Record<string, unknown>;
       const settings = readPositionSettings(ext);
       const posRR =
         typeof ext.posRR === 'number' && ext.posRR > 0 ? ext.posRR : 2;
-      // ---- Entry clamp (step 1 of the new-model rules). The entry
-      // price has no canvas vertical drag any more (Ryan 2026-11-30
-      // 「垂直不用」): while this overlay is being dragged, a
-      // vertical drag of p0 is written back to the cached entry, so
-      // the entry line never moves. Without a drag mark (dialog /
-      // restore / paste / preset) the cache just follows the entry,
-      // so programmatic edits are never clamped. Without a cached
-      // entry (first sight) it is seeded, not clamped. The
-      // write-back takes effect on the next render, the same
-      // pattern as the mirror write-backs below.
-      const entryRaw = p0.value;
-      const stopRaw = p1.value;
+      // ---- Step 0: restore non-dragged points (custom-point drags).
+      // Position overlays use custom point figures (Step 2, below),
+      // and the library creates their events with figureType
+      // 'other' — so a press on a point runs eventPressedOtherMove,
+      // which moves ALL points from the press-start snapshot, not
+      // just the dragged one. The callback restores every
+      // non-dragged point to its last-rendered value here, which
+      // turns the library's whole-box move back into a single-point
+      // drag. The restore is a no-op for a body drag (no point
+      // index recorded) and for a default-point drag (the library
+      // only moves the dragged point there). The cache is the
+      // previous render's points, written at the end of step 5.
       const lastEntry = positionLastEntry.get(overlay.id);
-      let entry = entryRaw;
-      let entryClamped = false;
-      if (positionDraggingId === overlay.id) {
-        if (lastEntry !== undefined && entryRaw !== lastEntry.entry) {
-          p0.value = lastEntry.entry;
-          entry = lastEntry.entry;
-          entryClamped = true;
-        } else if (lastEntry === undefined) {
-          positionLastEntry.set(overlay.id, {
-            entry: entryRaw,
-            rightTs: undefined,
-          });
-        }
-      } else {
-        positionLastEntry.set(overlay.id, {
-          entry: entryRaw,
-          rightTs: lastEntry?.rightTs,
+      if (
+        positionDraggingId === overlay.id &&
+        positionDraggingPoint !== null &&
+        lastEntry !== undefined
+      ) {
+        overlay.points.forEach((pt, i) => {
+          if (i === positionDraggingPoint) return;
+          const prev = lastEntry.points[i];
+          if (prev === undefined) return;
+          pt.timestamp = prev.timestamp;
+          pt.value = prev.value;
         });
+      }
+      // ---- Step 1: entry translate (Rule A, TV behaviour). While
+      // an entry handle (p0/p3) is dragged vertically, the whole
+      // box moves in price: stop/target shift by the same dollar
+      // distance as the entry (d = live handle value − cached
+      // entry), so the risk/reward dollar distances and R:R are
+      // unchanged, and the mirror can never trigger on this gesture
+      // (the three prices keep their relative order). The other
+      // entry handle is synced to the new entry. d is driven by
+      // whichever entry handle is being dragged — the report's
+      // §1.3 step 1 as written only reads p0, which would make a
+      // p3 drag a no-op (and step 2 would snap p3 back); the
+      // handle below is the dragged one. Without a drag mark
+      // (dialog / restore / paste / preset) nothing translates —
+      // programmatic edits just move the entry. The write-back
+      // takes effect on the next render, the same pattern as the
+      // mirror write-backs below.
+      const entryRaw = p0.value;
+      let entry = entryRaw;
+      if (
+        positionDraggingId === overlay.id &&
+        (positionDraggingPoint === 0 || positionDraggingPoint === 3)
+      ) {
+        const p3 = overlay.points[3];
+        const handleValue =
+          positionDraggingPoint === 0 ? entryRaw : (p3?.value ?? entryRaw);
+        if (lastEntry !== undefined && handleValue !== lastEntry.entry) {
+          const d = handleValue - lastEntry.entry;
+          entry = handleValue;
+          if (p1.value !== undefined) p1.value = p1.value + d;
+          const p2 = overlay.points[2];
+          if (p2 !== undefined && p2.value !== undefined) {
+            p2.value = p2.value + d;
+          }
+          if (positionDraggingPoint === 0) {
+            if (p3 !== undefined) p3.value = entry;
+          } else {
+            p0.value = entry;
+          }
+        }
+      }
+      // ---- Step 2: p3 identity. The entry-right handle's value is
+      // always the entry price (a derived value, like the rectangle
+      // midpoints): enforce it here so a dialog edit of the entry
+      // or a restore propagates to p3 on the next render. Its
+      // timestamp is the right edge and joins the step 4 sync.
+      const p3 = overlay.points[3];
+      if (p3 !== undefined && p3.value !== entry) {
+        p3.value = entry;
       }
       // The stop may never cross the entry line: a long's stop sits
       // below the entry, a short's above. A stop placed or dragged
@@ -602,13 +730,31 @@ export function registerPositionOverlays(): void {
       // render; the draw-end normaliser in the controller corrects
       // the committed points immediately, so a freshly drawn
       // position is never left with a raw stop.)
-      const stop = mirrorPositionStop(isLong, entry, stopRaw);
-      const stopMirrored = stop !== stopRaw;
+      const stopLive = p1.value;
+      const stop =
+        stopLive !== undefined
+          ? mirrorPositionStop(isLong, entry, stopLive)
+          : entry;
+      const stopMirrored = stopLive !== undefined && stop !== stopLive;
       if (stopMirrored) {
         p1.value = stop;
       }
       const risk = Math.abs(entry - stop);
-      if (risk <= 0) return [];
+      if (risk <= 0) {
+        // Degenerate (zero-risk) position: no box to draw, but the
+        // points must still render so the stop can be dragged away
+        // from the entry. Seed the cache here (the step 5 write
+        // below is never reached on this path).
+        positionLastEntry.set(overlay.id, {
+          entry,
+          rightTs: p1.timestamp,
+          points: overlay.points.map((pt) => ({
+            timestamp: pt.timestamp,
+            value: pt.value,
+          })),
+        });
+        return buildPointFigures() as never;
+      }
       // The target is the 3rd point when present; legacy 2-point
       // saves derive it from posRR. A target on the loss side is
       // mirrored to the profit side at the same distance. The
@@ -627,17 +773,17 @@ export function registerPositionOverlays(): void {
         target = isLong ? entry + posRR * risk : entry - posRR * risk;
       }
       const rr = Math.abs(target - entry) / risk;
-      // ---- Right-edge sync + left <= right (steps 4-5). p1 and p2
-      // share one timestamp (the box's right edge); whoever moved,
-      // the other follows — told apart by the previous right edge
-      // in the cache. A body drag moves both by the same delta, so
-      // they already agree and this is a no-op there; a dialog
-      // edit of one timestamp is picked up the same way. p0's
-      // timestamp is never moved here: it IS the left edge. The
-      // right edge is floored at p0's timestamp (zero width
-      // allowed): dragging p1/p2 left past the entry pins the
-      // right edge at the entry, and dragging p0 right past the
-      // right edge pulls the right edge along with it.
+      // ---- Right-edge sync + left <= right (steps 4-5). p1, p2
+      // and p3 share one timestamp (the box's right edge); whoever
+      // moved, the others follow — told apart by the previous
+      // right edge in the cache. A body drag moves all three by the
+      // same delta, so they already agree and this is a no-op
+      // there; a dialog edit of one timestamp is picked up the same
+      // way. p0's timestamp is never moved here: it IS the left
+      // edge. The right edge is floored at p0's timestamp (zero
+      // width allowed): dragging p1/p2/p3 left past the entry pins
+      // the right edge at the entry, and dragging p0 right past
+      // the right edge pulls the right edge along with it.
       const prevRightTs = positionLastEntry.get(overlay.id)?.rightTs;
       let newRightTs = p1.timestamp;
       if (
@@ -648,19 +794,30 @@ export function registerPositionOverlays(): void {
         if (prevRightTs !== undefined) {
           const p1Moved = p1.timestamp !== prevRightTs;
           const p2Moved = p2.timestamp !== prevRightTs;
-          if (p2Moved && !p1Moved) {
-            p1.timestamp = p2.timestamp;
-            newRightTs = p2.timestamp;
-          } else if (p1Moved) {
-            // p1 moved (alone, or both moved together as in a body
-            // drag or a dialog edit of both): p1 wins.
+          const p3Moved =
+            p3 !== undefined &&
+            p3.timestamp !== undefined &&
+            p3.timestamp !== prevRightTs;
+          if (p1Moved) {
+            // p1 moved (alone, or with others as in a body drag or
+            // a dialog edit of several timestamps): p1 wins.
             p2.timestamp = p1.timestamp;
+            if (p3 !== undefined) p3.timestamp = p1.timestamp;
             newRightTs = p1.timestamp;
+          } else if (p2Moved) {
+            p1.timestamp = p2.timestamp;
+            if (p3 !== undefined) p3.timestamp = p2.timestamp;
+            newRightTs = p2.timestamp;
+          } else if (p3Moved) {
+            p1.timestamp = p3.timestamp;
+            p2.timestamp = p3.timestamp;
+            newRightTs = p3.timestamp;
           } else {
             newRightTs = p1.timestamp;
           }
         } else {
           p2.timestamp = p1.timestamp;
+          if (p3 !== undefined) p3.timestamp = p1.timestamp;
           newRightTs = p1.timestamp;
         }
       }
@@ -672,34 +829,38 @@ export function registerPositionOverlays(): void {
         newRightTs = p0.timestamp;
         p1.timestamp = newRightTs;
         if (p2 !== undefined) p2.timestamp = newRightTs;
+        if (p3 !== undefined) p3.timestamp = newRightTs;
       }
-      positionLastEntry.set(overlay.id, { entry, rightTs: newRightTs });
-      // ---- Entry line pixel (step 2). Normally coordinates[0].y;
-      // while p0 is being dragged vertically (step 1 fired) the
-      // live coordinate is the dragged position, so interpolate
-      // from the stationary stop/target pixels instead — the price
-      // axis is linear in pixels, so this lands exactly on the
-      // entry line. Legacy 2-point saves have no target pixel:
-      // interpolate from the dragged entry pixel and the stop
-      // pixel instead. The write-back in step 1 takes effect on
-      // the next render, so this interpolation is only needed for
-      // the frame the drag is live.
-      let entryY = coordinates[0].y;
-      if (entryClamped) {
-        const y1 = coordinates[1].y;
-        if (p2 !== undefined && target !== stop) {
-          const y2 = coordinates[2].y;
-          entryY = y1 + ((y2 - y1) * (entry - stop)) / (target - stop);
-        } else if (entryRaw !== stop) {
-          entryY =
-            y1 +
-            ((entry - stop) * (coordinates[0].y - y1)) / (entryRaw - stop);
-        }
-      }
+      // Cache the rendered state for the next render's step 0/1:
+      // entry baseline, right edge, and a snapshot of every point.
+      positionLastEntry.set(overlay.id, {
+        entry,
+        rightTs: newRightTs,
+        points: overlay.points.map((pt) => ({
+          timestamp: pt.timestamp,
+          value: pt.value,
+        })),
+      });
+      // ---- Entry line pixel (step 6). The entry is never clamped
+      // any more, so the entry line is the entry handle's own
+      // pixel: coordinates[0] normally, coordinates[3] while the
+      // entry-right handle is being dragged (its pixel is the
+      // pointer's — the library moves the pressed point onto the
+      // pointer, so the entry line tracks the finger exactly with
+      // no one-frame lag; coordinates[0] would be one frame stale
+      // there because p0 only catches up via the step 1 write-back).
+      const entryY =
+        positionDraggingId === overlay.id &&
+        positionDraggingPoint === 3 &&
+        coordinates[3] !== undefined
+          ? coordinates[3].y
+          : coordinates[0].y;
       // Pixel y of the (possibly mirrored) stop. The mirror case
       // reflects the raw stop pixel across the entry line (existing
-      // behaviour). There is no translation any more, so the
-      // non-mirrored pixel is just the stop point's own pixel.
+      // behaviour). The non-mirrored pixel is just the stop point's
+      // own pixel — one frame stale after an entry translate (the
+      // write-back lands on the next render, the same one-frame
+      // pattern as the mirror), exact otherwise.
       const stopY = stopMirrored
         ? 2 * entryY - coordinates[1].y
         : coordinates[1].y;
@@ -717,6 +878,7 @@ export function registerPositionOverlays(): void {
       const x1 = Math.max(
         coordinates[1].x,
         coordinates[2]?.x ?? -Infinity,
+        coordinates[3]?.x ?? -Infinity,
       );
       const w = Math.max(1, x1 - x0);
       const profitTop = Math.min(entryY, tpY);
@@ -759,7 +921,7 @@ export function registerPositionOverlays(): void {
               { x: x1, y: entryY },
             ],
           },
-          styles: { color: lineColor, size: 1, style: 'dashed' },
+          styles: { color: lineColor, size: 1, style: 'solid' },
         },
       ];
       const tpText: OverlayTextLike = {
@@ -831,7 +993,7 @@ export function registerPositionOverlays(): void {
         figures.push(
           ...textFigures(midText.content, x1 - 6, entryY, midText),
         );
-        return figures as never;
+        return [...figures, ...buildPointFigures()] as never;
       }
       // Pill lines (text + per-line colour). The stats preset trims
       // the list; compact mode shows quantity + R:R + TP/SL P&L only.
@@ -954,14 +1116,14 @@ export function registerPositionOverlays(): void {
           ),
         );
       });
-      return figures as never;
+      return [...figures, ...buildPointFigures()] as never;
     };
 
   registerOverlay({
     name: 'longPosition',
     onRightClick: preventOverlayRightClickDelete,
     totalStep: 3,
-    needDefaultPointFigure: true,
+    needDefaultPointFigure: false,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
     createPointFigures: makeFigures(true),
@@ -970,7 +1132,7 @@ export function registerPositionOverlays(): void {
     name: 'shortPosition',
     onRightClick: preventOverlayRightClickDelete,
     totalStep: 3,
-    needDefaultPointFigure: true,
+    needDefaultPointFigure: false,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
     createPointFigures: makeFigures(false),
@@ -1425,6 +1587,110 @@ function lineStatsVisible(
     return hoverId === overlay.id || clickId === overlay.id;
   } catch {
     return false;
+  }
+}
+
+/** Coarse-pointer (touch) detection, cached MediaQueryList — the
+ *  list object is live, so `.matches` stays current if the device
+ *  changes. Guarded for server renders (no window). */
+let coarsePointerMql: MediaQueryList | null = null;
+function isCoarsePointer(): boolean {
+  try {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return false;
+    }
+    if (coarsePointerMql === null) {
+      coarsePointerMql = window.matchMedia('(pointer: coarse)');
+    }
+    return coarsePointerMql.matches;
+  } catch {
+    return false;
+  }
+}
+
+/** Merged point colours for the position custom points: the global
+ *  overlay.point styles (DARK_STYLES + any setStyles) overlaid with
+ *  the overlay's own styles.point, exactly the merge the library
+ *  does for its default points. Fallbacks are the DARK_STYLES
+ *  values. */
+function positionPointStyles(
+  chart: Chart,
+  overlay: Overlay,
+): {
+  color: string;
+  borderColor: string;
+  activeColor: string;
+  activeBorderColor: string;
+} {
+  const fallback = {
+    color: '#2962ff',
+    borderColor: '#ffffff',
+    activeColor: '#2962ff',
+    activeBorderColor: '#ffffff',
+  };
+  try {
+    const global = (
+      chart as unknown as {
+        getStyles?: () => { overlay?: { point?: Record<string, unknown> } };
+      }
+    ).getStyles?.()?.overlay?.point;
+    const local = (
+      overlay as unknown as { styles?: { point?: Record<string, unknown> } }
+    ).styles?.point;
+    const pick = (k: string, fb: string): string => {
+      const v = local?.[k] ?? global?.[k];
+      return typeof v === 'string' ? v : fb;
+    };
+    return {
+      color: pick('color', fallback.color),
+      borderColor: pick('borderColor', fallback.borderColor),
+      activeColor: pick('activeColor', fallback.activeColor),
+      activeBorderColor: pick(
+        'activeBorderColor',
+        fallback.activeBorderColor,
+      ),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+/** Index of the position point the mouse is hovering, if any —
+ *  parsed from the hover figure's key (the library's hover info
+ *  carries the figure, and the key is the only stable point index:
+ *  figureIndex is the index in the figures array, not the point).
+ *  Same guarded getChartStore pattern as lineStatsVisible. */
+function hoveredPositionPointIndex(
+  chart: Chart,
+  overlay: Overlay,
+): number | null {
+  try {
+    const store = (
+      chart as unknown as {
+        getChartStore?: () => {
+          getHoverOverlayInfo?: () => {
+            overlay?: { id?: string } | null;
+            figure?: { key?: string } | null;
+          };
+        };
+      }
+    ).getChartStore?.();
+    const info = store?.getHoverOverlayInfo?.();
+    if (info?.overlay?.id !== overlay.id) return null;
+    const key = info?.figure?.key;
+    if (
+      typeof key === 'string' &&
+      key.startsWith('overlay_figure_point_')
+    ) {
+      const n = Number(key.slice('overlay_figure_point_'.length));
+      return Number.isInteger(n) ? n : null;
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 

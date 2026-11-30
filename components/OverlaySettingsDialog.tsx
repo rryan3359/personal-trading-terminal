@@ -181,6 +181,7 @@ function CoordRow({
   point,
   bars,
   onPointChange,
+  priceReadOnly,
 }: {
   label: string;
   point: { timestamp: number; value: number };
@@ -190,6 +191,10 @@ function CoordRow({
   // number in the same tick — cannot clobber each other through a
   // stale point/draft closure.
   onPointChange: (patch: Partial<{ timestamp: number; value: number }>) => void;
+  /** Price input is shown disabled: the value is derived from
+   *  another point (position p3 = entry price) and editing it
+   *  would be a no-op — the time (bar number) stays editable. */
+  priceReadOnly?: boolean;
 }) {
   const index = bars.findIndex((b) => b.timestamp === point.timestamp);
   const [priceText, setPriceText] = useState(String(point.value));
@@ -208,6 +213,7 @@ function CoordRow({
             type="number"
             step="any"
             value={priceText}
+            disabled={priceReadOnly}
             onChange={(e) => setPriceText(e.target.value)}
             onBlur={() => {
               const v = Number(priceText);
@@ -218,7 +224,7 @@ function CoordRow({
                 setPriceText(String(point.value));
               }
             }}
-            className={INPUT}
+            className={`${INPUT} disabled:opacity-50`}
           />
         </div>
         <div>
@@ -305,7 +311,7 @@ function coordLabel(toolName: string, i: number): string {
   if (toolName === 'path' || toolName === 'pen')
     return `#${i + 1}（點 ${i + 1}）`;
   if (isPositionTool(toolName))
-    return `#${i + 1}（${['入場', '停損', '目標'][i] ?? '點'}）`;
+    return `#${i + 1}（${['入場', '停損', '目標', '入場（右端）'][i] ?? '點'}）`;
   return `#${i + 1}（價格，K棒）`;
 }
 
@@ -1711,10 +1717,24 @@ export default function OverlaySettingsDialog({
               </p>
               {draft.points.map((p, i) => (
                 <CoordRow
-                  key={i}
+                  // Position p3 (entry-right) shows the entry price:
+                  // its displayed value follows draft.points[0], so
+                  // the row remounts when the entry changes (the
+                  // price input is read-only; the bar number stays
+                  // editable and syncs the right edge).
+                  key={
+                    isPosition && i === 3
+                      ? `p3-${draft.points[0]?.value ?? ''}`
+                      : i
+                  }
                   label={coordLabel(toolName, i)}
-                  point={p}
+                  point={
+                    isPosition && i === 3
+                      ? { ...p, value: draft.points[0]?.value ?? p.value }
+                      : p
+                  }
                   bars={bars}
+                  priceReadOnly={isPosition && i === 3}
                   onPointChange={(patchPt) => {
                     setDraft((d) => ({
                       ...d,

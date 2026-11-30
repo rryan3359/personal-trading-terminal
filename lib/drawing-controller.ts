@@ -623,23 +623,31 @@ export function createDrawingController(
    * are exact (the anchor is set straight to the raw move point);
    * whole drags carry a release error equal to the press-point snap
    * offset — corrected at move end by the item 4 compensation below
-   * (applyDragReleaseCompensation), not here.
+   * (applyDragReleaseCompensation), not here. Position
+   * control-point drags carry the same release error (their custom
+   * points route through eventPressedOtherMove, which is
+   * delta-based like a whole drag) — corrected by the point-drag
+   * compensation beside it.
    */
   const dragMagnetSavedRef: { current: Map<string, OverlayMode> } = {
     current: new Map(),
   };
   /**
    * Item 4 (leftovers): raw press point (pane coordinates) of a
-   * whole-overlay drag, for the drag-end release-error compensation.
-   * The library captures the press point with the OLD magnet mode
-   * (snapped) before onPressedMoveStart runs, so a whole drag's
-   * release error equals the press snap offset under strong magnet.
-   * At move end the intended final points are the pre-drag points
-   * translated by the RAW press -> release delta, which needs no
-   * knowledge of the snap rule. Recorded only for whole drags
-   * (control-point drags are already exact; position tools have
-   * their own translate/mirror logic); deleted at move end and on
-   * removal.
+   * drag, for the drag-end release-error compensation. The library
+   * captures the press point with the OLD magnet mode (snapped)
+   * before onPressedMoveStart runs, so a drag's release error
+   * equals the press snap offset. At move end the intended final
+   * points are the pre-drag points translated by the RAW press ->
+   * release delta, which needs no knowledge of the snap rule.
+   * Recorded for whole drags and for position control-point drags:
+   * non-position control-point drags use the library's default
+   * points (eventPressedPointMove is absolute, so they are exact
+   * and need no record), but position control-point drags route
+   * through eventPressedOtherMove (custom points, Step 2), whose
+   * delta is measured against the snapped press anchor — so they
+   * carry the same release error and need the point-drag
+   * compensation. Deleted at move end and on removal.
    */
   const dragPressRawRef: {
     current: Map<string, { x: number; y: number }>;
@@ -922,6 +930,103 @@ export function createDrawingController(
     chart.overrideOverlay({
       id: overlay.id,
       points: corrected as Array<{ timestamp: number; value: number }>,
+    });
+    return true;
+  };
+
+  /**
+   * Item 4b (position Step 2 follow-up): release-error compensation
+   * for a position control-point drag (any of the four points).
+   * Same press-snap error as the whole-drag compensation above —
+   * the custom points route through eventPressedOtherMove, whose
+   * anchor is the magnet-snapped press point — but a point drag
+   * is NOT a rigid translate, so the whole-points compensation
+   * would be wrong for it: it would move the left edge on a
+   * right-edge drag (and vice versa), and it would undo a p2
+   * leftward drag (the normaliser drives the right edge from
+   * p1's timestamp, so a p2-only move gets forced back).
+   * The intended final geometry, rebuilt from the pre-drag
+   * snapshot + the RAW press -> release delta:
+   * - Entry handles (p0/p3): the vertical component is an entry
+   *   translate (Rule A), so ALL values shift by dValue; the
+   *   horizontal component moves one edge only — a p0 drag moves
+   *   the left edge (right edge stays), a p3 drag moves the
+   *   right edge (p1/p2/p3 take the dragged point's live
+   *   timestamp, p0 stays).
+   * - Stop/target (p1/p2): only the dragged value shifts by
+   *   dValue; the horizontal component moves the right edge
+   *   (p1/p2/p3 take the dragged point's live timestamp, p0
+   *   stays). The normaliser then re-applies the mirror (the
+   *   drag may have crossed the entry on the shifted value but
+   *   not the intended one, or vice versa), the p3 identity and
+   *   the right-edge sync. Returns true when a correction was
+   *   applied. Silently returns false (today's behaviour)
+   *   whenever any input is missing or non-numeric.
+   */
+  const applyPositionPointDragCompensation = (
+    chart: Chart,
+    overlay: Overlay,
+    tool: DrawingTool,
+    snapshot: SavedOverlay[] | null,
+    pressRaw: { x: number; y: number },
+    releaseRaw: { x: number; y: number },
+    pointIndex: number,
+    posRR: number,
+  ): boolean => {
+    if (snapshot === null) return false;
+    const before = snapshot.find((o) => o.id === overlay.id);
+    if (!before) return false;
+    const live = chart.getOverlays({ id: overlay.id })[0];
+    if (!live) return false;
+    const pressVal = pixelToValue(chart, pressRaw);
+    const releaseVal = pixelToValue(chart, releaseRaw);
+    if (pressVal === null || releaseVal === null) return false;
+    const dValue = releaseVal - pressVal;
+    const beforePts = before.points;
+    const livePt = live.points[pointIndex];
+    if (typeof livePt?.timestamp !== 'number' || beforePts.length < 2) {
+      return false;
+    }
+    const isEntryHandle = pointIndex === 0 || pointIndex === 3;
+    const liveTs = livePt.timestamp;
+    const corrected = beforePts.map((p, i) => {
+      // Value: entry handles translate every price (Rule A);
+      // stop/target move only the dragged price.
+      const value =
+        isEntryHandle || i === pointIndex
+          ? typeof p.value === 'number'
+            ? p.value + dValue
+            : p.value
+          : p.value;
+      // Timestamp: the dragged edge moves; the other edge stays.
+      // A p0 drag moves the left edge only; a p1/p2/p3 drag moves
+      // the right edge (all three right-edge points follow the
+      // dragged point's live timestamp).
+      let timestamp = p.timestamp;
+      if (pointIndex === 0) {
+        if (i === 0) timestamp = liveTs;
+      } else if (i === 1 || i === 2 || i === 3) {
+        timestamp = liveTs;
+      }
+      return { timestamp, value };
+    });
+    const next = normalizePositionPoints(
+      tool,
+      corrected as Array<{ timestamp: number; value: number }>,
+      posRR,
+    );
+    const livePts = live.points;
+    const differs =
+      next.length !== livePts.length ||
+      next.some(
+        (p, i) =>
+          p.timestamp !== livePts[i]?.timestamp ||
+          p.value !== livePts[i]?.value,
+      );
+    if (!differs) return false;
+    chart.overrideOverlay({
+      id: overlay.id,
+      points: next,
     });
     return true;
   };
@@ -1390,6 +1495,10 @@ export function createDrawingController(
       fixedStop !== points[1].value || rightTs !== points[1].timestamp
         ? { timestamp: rightTs, value: fixedStop }
         : points[1];
+    // p3 = the entry-right handle: value always the entry price,
+    // timestamp always the right edge (a derived point, like the
+    // rectangle midpoints — it carries no independent geometry).
+    const p3 = { timestamp: rightTs, value: p0.value };
     if (points.length < 3) {
       const risk = Math.abs(p0.value - p1.value);
       if (risk > 0) {
@@ -1397,8 +1506,11 @@ export function createDrawingController(
         const target = isLong
           ? p0.value + rr * risk
           : p0.value - rr * risk;
-        return [p0, p1, { timestamp: rightTs, value: target }];
+        return [p0, p1, { timestamp: rightTs, value: target }, p3];
       }
+      // Zero-risk 2-point shape: stays 2-point (no target, no p3)
+      // until the stop is dragged away from the entry; the move-end
+      // backfill below completes it then.
       return p1 !== points[1] ? [p0, p1] : points;
     }
     const fixedTarget = mirrorPositionTarget(
@@ -1406,14 +1518,19 @@ export function createDrawingController(
       p0.value,
       points[2].value,
     );
-    if (
-      fixedTarget === points[2].value &&
-      points[2].timestamp === rightTs &&
-      p1 === points[1]
-    ) {
+    const p2 =
+      fixedTarget !== points[2].value || points[2].timestamp !== rightTs
+        ? { timestamp: rightTs, value: fixedTarget }
+        : points[2];
+    const p3old = points[3];
+    const p3changed =
+      p3old === undefined ||
+      p3old.timestamp !== rightTs ||
+      p3old.value !== p0.value;
+    if (p1 === points[1] && p2 === points[2] && !p3changed) {
       return points;
     }
-    return [p0, p1, { timestamp: rightTs, value: fixedTarget }];
+    return [p0, p1, p2, p3];
   };
 
   const overlayCreate = (saved: SavedOverlay): OverlayCreate => {
@@ -1540,14 +1657,15 @@ export function createDrawingController(
       ext.intervalMs = INTERVAL_MS[deps.getInterval()] ?? 0;
     }
     // Position tools: normalise on restore — a stored position is
-    // never wrong-sided, and a legacy 2-point save (drawn before
-    // the 3-point change, like Ryan's 4h long in the 2026-11-27
-    // video) gains its 3rd point here, so its target gets a
-    // draggable dot instead of only a derived label. The migration
-    // above already moved an old save's left edge (posBoxLeft)
-    // onto points[0].timestamp, so the box keeps its original
-    // left edge. Normalising twice (armOverlay already normalised
-    // preset points) is idempotent.
+    // never wrong-sided, and a legacy 2-/3-point save (drawn before
+    // the 4-point change, like Ryan's 4h long in the 2026-11-27
+    // video) gains its missing points here, so its target gets a
+    // draggable dot instead of only a derived label and its entry
+    // line gets a right-end handle. The migration above already
+    // moved an old save's left edge (posBoxLeft) onto
+    // points[0].timestamp, so the box keeps its original left edge.
+    // Normalising twice (armOverlay already normalised preset
+    // points) is idempotent.
     const pointsForCreate =
       isPositionTool(saved.name) && saved.points.length >= 2
         ? normalizePositionPoints(
@@ -1662,22 +1780,23 @@ export function createDrawingController(
         // snaps to the corrected stop immediately). The draw is two
         // clicks (entry, stop); the normaliser appends the target
         // as the 3rd point at posRR from the entry (on the stop's
-        // timestamp, so the box width is unchanged) — it then drags
-        // freely. A zero-risk draw gets no target: it stays a
+        // timestamp, so the box width is unchanged) and the
+        // entry-right handle as the 4th point — both then drag
+        // freely. A zero-risk draw gets neither: it stays a
         // 2-point legacy shape until the stop is dragged away from
         // the entry (the move-end backfill below completes it then).
         // The entry click's timestamp is the box's left edge and
         // p0 already carries it — nothing is stored separately.
         // Only the first two points are passed in: during the draw
-        // the preview normaliser appends p2 from the LIVE mouse
+        // the preview normaliser appends p2/p3 from the LIVE mouse
         // position, and the completing click can land before the
         // preview has processed a mousemove at the final stop (a
         // fast click, or a programmatic click that teleports the
-        // press) — the stale preview p2 would otherwise be
+        // press) — a stale preview p2/p3 would otherwise be
         // committed as-is (a fresh draw could show e.g. R:R 0.33
         // when the preview froze 1/6 of the way to the stop).
-        // A 2-click draw never has a user-set p2, so re-deriving
-        // it from the committed entry/stop loses nothing.
+        // A 2-click draw never has user-set p2/p3, so re-deriving
+        // them from the committed entry/stop loses nothing.
         if (isPositionTool(e.overlay.name)) {
           const pts = e.overlay.points;
           if (
@@ -1824,8 +1943,10 @@ export function createDrawingController(
         // then Selected -> Moving, or Resizing when the press
         // grabbed a control point: default point figures carry key
         // 'overlay_figure_point_*' (klinecharts 10.1.1 bundle,
-        // OverlayView point-figure creation; custom overlays never
-        // emit 'circle' figures of their own).
+        // OverlayView point-figure creation), and position
+        // overlays' custom points carry the same key (their
+        // transparent hit circles, chart-theme Step 2) — either
+        // way the key is what marks a point press here.
         // The transitions run BEFORE the snapshot / magnet switch /
         // drag mark below, and a refused Moving/Resizing transition
         // returns early: the mode machine refuses the drag when
@@ -1861,27 +1982,50 @@ export function createDrawingController(
           e.chart.overrideOverlay({ id: e.overlay.id, mode: 'normal' });
         }
         // Item 4: record the raw press point for a whole-overlay
-        // drag (not a control-point drag — anchor drags set the
-        // point straight to the raw move point and are already
-        // exact; not a position tool — its figure callback owns the
-        // translation). e.x/e.y are pane coordinates, the same
-        // system convertFromPixel expects. Only after modeOk above:
+        // drag and for a position control-point drag. Anchor drags
+        // set the point straight to the raw move point and are
+        // already exact; non-position control-point drags use the
+        // library's default points (eventPressedPointMove is
+        // absolute, so they are exact too). Position control-point
+        // drags are NOT exact: the custom points (Step 2) route
+        // through eventPressedOtherMove, which moves every point by
+        // (current pointer - magnet-snapped press anchor), so the
+        // dragged point lands off by the press snap offset — the
+        // move-end compensation below removes it. A position's
+        // figure callback owns the translation/mirror, but the
+        // snap offset is a library-level error the callback cannot
+        // see (it has no pointer), so it is corrected here, not
+        // there. e.x/e.y are pane coordinates, the same system
+        // convertFromPixel expects. Only after modeOk above:
         // a refused drag gets no record, matching "no snapshot ->
         // no history push".
         if (
-          !isControlPoint &&
-          !isPositionTool(saved.name) &&
+          (!isControlPoint || isPositionTool(saved.name)) &&
           typeof e.x === 'number' &&
           typeof e.y === 'number'
         ) {
           dragPressRawRef.current.set(e.overlay.id, { x: e.x, y: e.y });
         }
         // Position tools: mark the drag so the figure callback can
-        // tell an entry drag (whole-position move) apart from a
-        // dialog edit / restore / preset write, which change the
-        // same points but must never translate.
+        // tell a point drag (entry translate / restore) apart from
+        // a dialog edit / restore / preset write, which change the
+        // same points but must never translate. The point index
+        // comes from the pressed figure's key ('overlay_figure_
+        // point_N' for default and custom points alike); null for
+        // a body press. The figure callback needs it: only an
+        // entry-handle drag (0/3) translates, and only a point
+        // drag restores the non-dragged points.
         if (isPositionTool(saved.name)) {
-          markPositionDragStart(e.overlay.id);
+          const key = e.figure?.key;
+          let pointIndex: number | null = null;
+          if (
+            typeof key === 'string' &&
+            key.startsWith('overlay_figure_point_')
+          ) {
+            const n = Number(key.slice('overlay_figure_point_'.length));
+            pointIndex = Number.isInteger(n) ? n : null;
+          }
+          markPositionDragStart(e.overlay.id, pointIndex);
         }
         // Record the pre-move snapshot; history is pushed at move end
         // only if the overlay actually moved. A plain click on a
@@ -1987,25 +2131,14 @@ export function createDrawingController(
           // Shift released mid-drag: the lock is a live modifier.
           axisLockRef.current = null;
         }
-        // Position tools (Q1 / 「垂直不用」): a body drag moves the
-        // box in time only — the three prices never change. The
-        // library already moved the live points (values included),
-        // so rebuild them from the press-start snapshot's values +
-        // the live timestamps and write them back this frame; the
-        // next move event recomputes from the snapshot again. The
-        // follower delta below is computed from the corrected
-        // points (afterLive is reassigned), so followers only move
-        // in time too. Point drags never reach here: this handler
-        // early-returns unless the mode is Moving.
-        let afterLive = live;
-        if (isPositionTool(saved.name)) {
-          const corrected = live.map((p, i) => ({
-            timestamp: p.timestamp,
-            value: before.points[i]?.value ?? p.value,
-          }));
-          e.chart.overrideOverlay({ id: e.overlay.id, points: corrected });
-          afterLive = corrected;
-        }
+        // Position tools: no correction here any more. A body drag
+        // moves the box in time AND price (TV parity, Ryan
+        // 2026-11-30 — the old Q1 dv-strip that rebuilt the live
+        // points from the press-start snapshot's values is deleted).
+        // The entry translate for point drags lives in the figure
+        // callback, not here; point drags never reach this handler
+        // (it early-returns unless the mode is Moving).
+        const afterLive = live;
         // Item 7: move every other selected, unlocked overlay by the
         // same delta as the pressed overlay (after the axis lock
         // above, so a locked drag moves its followers locked too).
@@ -2050,10 +2183,13 @@ export function createDrawingController(
       onPressedMoveEnd: (e) => {
         // Clear the drag mark first: the early returns below must
         // not leave it set, or a later dialog edit on this overlay
-        // would be mistaken for a drag.
-        if (isPositionTool(saved.name)) {
-          markPositionDragEnd(e.overlay.id);
-        }
+        // would be mistaken for a drag. Keep the dragged point
+        // index: the release compensation below needs it to tell a
+        // stop/target point drag (correct that point only) from a
+        // body or entry drag (correct the whole rigid translate).
+        const dragPointIndex = isPositionTool(saved.name)
+          ? markPositionDragEnd(e.overlay.id)
+          : null;
         // Item 4: take the raw press point out first (same reason:
         // the early returns below must not leave it behind). The
         // compensation itself runs after the early return, below.
@@ -2071,11 +2207,15 @@ export function createDrawingController(
         }
         if (deps.restoringRef.current || deps.suppressSaveRef.current) return;
         // A zero-risk draw stays a 2-point shape with no target
-        // dot; if this drag pulled the stop away from the entry,
-        // complete it now (target at posRR, on the stop's
+        // dot and no entry-right handle; if this drag pulled the
+        // stop away from the entry, complete it now (target at
+        // posRR + entry-right handle, both on the stop's
         // timestamp) so the target becomes draggable. Before the
         // history comparison below, so one undo step covers the
-        // move and the appended point together.
+        // move and the appended points together. The normaliser is
+        // the single source of truth (same call as onDrawEnd and
+        // overlayCreate); it returns a 2-point array when the risk
+        // is still zero, so no override happens then.
         if (isPositionTool(saved.name)) {
           const pts = e.overlay.points;
           if (
@@ -2085,29 +2225,19 @@ export function createDrawingController(
             pts[0].timestamp !== undefined &&
             pts[1].timestamp !== undefined
           ) {
-            const entry = pts[0].value;
-            const risk = Math.abs(entry - pts[1].value);
-            if (risk > 0) {
-              const ext = (e.overlay.extendData ?? {}) as Record<
-                string,
-                unknown
-              >;
-              const posRR =
-                typeof ext.posRR === 'number' && ext.posRR > 0
-                  ? ext.posRR
-                  : 2;
-              const target =
-                saved.name === 'longPosition'
-                  ? entry + posRR * risk
-                  : entry - posRR * risk;
-              e.chart.overrideOverlay({
-                id: e.overlay.id,
-                points: [
-                  { timestamp: pts[0].timestamp, value: pts[0].value },
-                  { timestamp: pts[1].timestamp, value: pts[1].value },
-                  { timestamp: pts[1].timestamp, value: target },
-                ],
-              });
+            const ext = (e.overlay.extendData ?? {}) as Record<
+              string,
+              unknown
+            >;
+            const posRR =
+              typeof ext.posRR === 'number' && ext.posRR > 0 ? ext.posRR : 2;
+            const next = normalizePositionPoints(
+              saved.name as DrawingTool,
+              pts as Array<{ timestamp: number; value: number }>,
+              posRR,
+            );
+            if (next.length > 2) {
+              e.chart.overrideOverlay({ id: e.overlay.id, points: next });
             }
           }
         }
@@ -2132,13 +2262,38 @@ export function createDrawingController(
             axisLocked?.id === e.overlay.id && axisLocked.axis === 'x'
           )
         ) {
-          applyDragReleaseCompensation(
-            e.chart,
-            e.overlay,
-            snapshot,
-            pressRaw,
-            { x: e.x, y: e.y },
-          );
+          // A position control-point drag is not a rigid
+          // translate: the point compensation rebuilds the
+          // geometry from the snapshot + the raw delta (one edge
+          // moves, the other stays; entry handles translate all
+          // prices). A body drag (no point index) IS a rigid
+          // translate, so it keeps the whole-points compensation.
+          if (isPositionTool(saved.name) && dragPointIndex !== null) {
+            const ext = (e.overlay.extendData ?? {}) as Record<
+              string,
+              unknown
+            >;
+            const posRR =
+              typeof ext.posRR === 'number' && ext.posRR > 0 ? ext.posRR : 2;
+            applyPositionPointDragCompensation(
+              e.chart,
+              e.overlay,
+              saved.name as DrawingTool,
+              snapshot,
+              pressRaw,
+              { x: e.x, y: e.y },
+              dragPointIndex,
+              posRR,
+            );
+          } else {
+            applyDragReleaseCompensation(
+              e.chart,
+              e.overlay,
+              snapshot,
+              pressRaw,
+              { x: e.x, y: e.y },
+            );
+          }
         }
         // Stage A: Shift constrain on drag end. `afterLive` is the
         // live points (after compensation, after the position
