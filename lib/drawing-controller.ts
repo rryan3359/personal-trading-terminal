@@ -82,6 +82,8 @@ import {
   isPositionTool,
   markPositionDragEnd,
   markPositionDragStart,
+  markRayDragEnd,
+  markRayDragStart,
   markRectangleDragEnd,
   markRectangleDragStart,
   measureStatsLines,
@@ -2329,6 +2331,27 @@ export function createDrawingController(
           }
           markRectangleDragStart(e.overlay.id, pointIndex, e.overlay.points);
         }
+        // Horizontal ray: same mark, so the drag hook can tell a
+        // point drag (direction follows the anchor) apart from a
+        // dialog edit / restore / preset write, which change the
+        // same points but must never translate. Only point presses
+        // are marked — a body press never reaches the hook (the
+        // library's whole-box translate keeps the offset), and a
+        // first press on the anchor dot without prior hover lands
+        // on the line figure, so it is a body drag too (the offset
+        // is preserved either way, no flip possible).
+        if (saved.name === 'horizontalRayLine' && isControlPoint) {
+          const key = e.figure?.key;
+          let pointIndex: number | null = null;
+          if (
+            typeof key === 'string' &&
+            key.startsWith('overlay_figure_point_')
+          ) {
+            const n = Number(key.slice('overlay_figure_point_'.length));
+            pointIndex = Number.isInteger(n) ? n : null;
+          }
+          markRayDragStart(e.overlay.id, pointIndex);
+        }
         // Record the pre-move snapshot; history is pushed at move end
         // only if the overlay actually moved. A plain click on a
         // drawing starts a press but moves nothing — pushing there
@@ -2498,6 +2521,11 @@ export function createDrawingController(
           saved.name === 'rectangle'
             ? markRectangleDragEnd(e.overlay.id)
             : null;
+        // Horizontal ray: same mark-clearing, first, so a later
+        // dialog edit on this overlay is never mistaken for a drag.
+        if (saved.name === 'horizontalRayLine') {
+          markRayDragEnd(e.overlay.id);
+        }
         // Rectangle (rule 4): a drag cancelled by Esc/blur restores
         // the mousedown snapshot here, before the history comparison
         // below, so the compensation / Shift / followers / clone /

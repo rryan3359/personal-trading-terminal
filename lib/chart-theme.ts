@@ -752,6 +752,55 @@ export function registerRectangleOverlay(): void {
 let horizontalRayRegistered = false;
 
 /**
+ * Last rendered anchor/direction timestamps per horizontal-ray id,
+ * for the drag hook's follow logic (G2, Phase A). Updated in the
+ * ray figure callback (runs every render) and in the hook itself
+ * after it adjusts a point, so consecutive hook calls without an
+ * intervening render stay consistent. Entries are tiny and live
+ * for the page session; a deleted overlay's entry is never read
+ * again (same pattern as positionLastEntry).
+ */
+const rayLastPoints = new Map<string, { anchorTs: number; dirTs: number }>();
+
+/**
+ * Ray point-drag mark (G2): set by the controller's
+ * onPressedMoveStart for a horizontal-ray control-point press,
+ * cleared on onPressedMoveEnd. The drag hook only translates the
+ * direction point while this is set: a dialog edit / restore /
+ * preset write changes the same points but is not a drag, so it
+ * must never translate (same shape as the position/rectangle
+ * marks). Only one overlay can be dragged at a time, so a single
+ * id is enough; a stale id is harmless because it only ever
+ * enables the translate for that one (deleted) overlay.
+ */
+let rayDraggingId: string | null = null;
+let rayDraggingPoint: number | null = null;
+
+export function markRayDragStart(
+  id: string,
+  pointIndex: number | null,
+): void {
+  rayDraggingId = id;
+  rayDraggingPoint = pointIndex;
+}
+
+/**
+ * Clears the drag mark for an overlay. Returns the point index
+ * that was being dragged (null for a body drag, or when no drag
+ * was marked). Called first in the controller's onPressedMoveEnd
+ * so the early returns there never leave it set.
+ */
+export function markRayDragEnd(id: string): number | null {
+  if (rayDraggingId === id) {
+    const pointIndex = rayDraggingPoint;
+    rayDraggingId = null;
+    rayDraggingPoint = null;
+    return pointIndex;
+  }
+  return null;
+}
+
+/**
  * Register the custom "horizontalRayLine" overlay once per page
  * load. It REPLACES the klinecharts built-in of the same name:
  * registerOverlay overwrites by name (the `overlays` map is keyed
@@ -782,8 +831,24 @@ export function registerHorizontalRayOverlay(): void {
     needDefaultPointFigure: true,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ coordinates, bounding }) => {
+    createPointFigures: ({ coordinates, bounding, overlay }) => {
       if (coordinates.length < 1) return [];
+      // G2 baseline: remember the rendered anchor/direction
+      // timestamps so the drag hook can tell how far the anchor
+      // moved since the last render. Only with two points: during
+      // the draw preview there is just the anchor.
+      const rp0 = overlay.points?.[0];
+      const rp1 = overlay.points?.[1];
+      if (
+        typeof overlay.id === 'string' &&
+        rp0?.timestamp !== undefined &&
+        rp1?.timestamp !== undefined
+      ) {
+        rayLastPoints.set(overlay.id, {
+          anchorTs: rp0.timestamp,
+          dirTs: rp1.timestamp,
+        });
+      }
       // During the draw preview there is only the anchor: extend
       // right from the cursor (TV shows the ray extending right
       // before the click). With two points, the direction point
@@ -811,6 +876,41 @@ export function registerHorizontalRayOverlay(): void {
       if (performPoint.value === undefined) return;
       if (points[0] !== undefined) points[0].value = performPoint.value;
       if (points[1] !== undefined) points[1].value = performPoint.value;
+      // G2: keep the ray extending right. The library already moved
+      // the dragged point to the cursor above; the direction point
+      // must follow the anchor by the same amount, or dragging the
+      // anchor past it flips the whole ray left (the figure rule
+      // draws to the left edge when the direction sits left of the
+      // anchor). The direction point itself is a shadow point:
+      // dragging it must not move it in time either — it stays
+      // pinned to the anchor plus its last rendered offset, so a
+      // zoomed-out direction dot can never flip the ray. Only
+      // while a point drag is marked (controller): this hook also
+      // runs on override (dialog edit / restore / preset write),
+      // which must never translate. An old left-extending save
+      // keeps its (negative) offset, so its direction is preserved,
+      // not flipped.
+      if (rayDraggingId === null) return;
+      const last = rayLastPoints.get(rayDraggingId);
+      if (last === undefined) return;
+      const p0 = points[0];
+      const p1 = points[1];
+      if (p0 === undefined || p1 === undefined) return;
+      if (p0.timestamp === undefined) return;
+      if (rayDraggingPoint === 0) {
+        const delta = p0.timestamp - last.anchorTs;
+        if (delta !== 0 && p1.timestamp !== undefined) {
+          p1.timestamp = p1.timestamp + delta;
+        }
+      } else if (rayDraggingPoint === 1) {
+        p1.timestamp = p0.timestamp + (last.dirTs - last.anchorTs);
+      } else {
+        return;
+      }
+      rayLastPoints.set(rayDraggingId, {
+        anchorTs: p0.timestamp,
+        dirTs: p1.timestamp ?? last.dirTs,
+      });
     },
     performEventMoveForDrawing: ({ currentStep, points, performPoint }) => {
       // Step 2 never occurs with totalStep 2 (the draw ends on the

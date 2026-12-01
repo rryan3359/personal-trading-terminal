@@ -1,0 +1,367 @@
+/**
+ * Press-drag drawing (G1, Phase A §2.2): hold the pointer down and drag
+ * from the first corner to the opposite corner; release to finish.
+ * TV gesture; previously only click-click two-point drawing existed
+ * (probe a1: a press-drag left the draw at step 1 with 1 point).
+ *
+ * Why the library cannot do this on its own (klinecharts 10.1.1,
+ * read from node_modules/klinecharts/dist/index.esm.js):
+ * - While a press is held, the chart routes moves to
+ *   pressedMouseMoveEvent, whose OverlayView handler only drives
+ *   CONTINUOUS-mode draws (pen/path). A step-drawing (rectangle)
+ *   gets no preview-point update, and the un-consumed move pans the
+ *   chart under the cursor (measured: a 200px drag scrolled 20 bars,
+ *   which would skew the rectangle's end point).
+ * - The release click never fires: the EventHandler cancels the
+ *   click once the press moved more than 5px manhattan, so the
+ *   library's mouseClickEvent (step + complete) never runs.
+ * So this gesture drives the draw itself, mirroring the library's
+ * own click/continuous-draw sequences:
+ * - pointerdown: snapshot the hover-preview point (points[0]).
+ *   Nothing is committed yet, so click-click is untouched.
+ * - first pointermove past 6px: pin points[0] to the snapshot and
+ *   call the overlay's nextStep() (step 1 -> 2). From here the
+ *   library's mousemove/touchmove are blocked at window capture
+ *   (the chart must not pan mid-draw); the moves before the
+ *   threshold are at most ~6px of pan, a fraction of a bar.
+ * - every later pointermove: set points[1] via the overlay's own
+ *   stepDrawingModeEventMoveForDrawing (writes points[currentStep-1]
+ *   + runs the template hook) and invoke the overlay's onDrawing so
+ *   the controller's magnet gate, rectangle preview normalise and
+ *   Shift constrain run exactly as on a library-driven move.
+ * - pointerup: do NOT complete here. The library's own click
+ *   (dispatched from mouseup, not from the DOM click event) still
+ *   fires while its _cancelClick flag is clear — the moves were
+ *   hidden from it, so it looks like a plain click — and that click
+ *   runs the library's click-completion (set points[1] to the
+ *   release point, nextStep, progressOverlayComplete, onDrawEnd).
+ *   Under Keep Drawing the re-arm happens inside onDrawEnd, i.e.
+ *   AFTER the click, so the new draw starts clean at step 1.
+ *   Completing here instead would let that click land on the
+ *   re-armed draw and advance it to step 2 with the release point
+ *   as its first corner (the Keep-Drawing stale-point bug: the
+ *   second press-drag then never engages, currentStep !== 1).
+ *   If the library's click never comes (release outside the
+ *   window, a touch drag with no compat click, or _cancelClick set
+ *   by a pre-threshold wiggle), a 150ms fallback completes the
+ *   draw the same way. The DOM click itself is still suppressed
+ *   at window capture, so it cannot toggle the finished
+ *   rectangle's selection off.
+ * - below the threshold the gesture never engages: the release is a
+ *   normal click and the first corner is set by the library, i.e.
+ *   click-click is fully preserved.
+ * - ESC mid-drag: the library cancels the draw; the later
+ *   pointerup finds no overlay and does nothing (the move blockers
+ *   are still removed).
+ * Shared path: the mechanism is tool-agnostic (any totalStep 3
+ * two-point draw); the allowlist is the only tool-specific part.
+ * Phase B §4.2 (drag-to-set-take-profit) only needs to add
+ * longPosition / shortPosition to it.
+ */
+import type { Chart, Overlay } from 'klinecharts';
+
+const PRESS_DRAG_TOOLS = new Set(['rectangle']);
+const PRESS_DRAG_THRESHOLD_PX = 6;
+
+type DrawPoint = { timestamp?: number; dataIndex?: number; value?: number };
+
+type OverlayImp = Overlay & {
+  currentStep: number;
+  totalStep: number;
+  nextStep?: () => void;
+  isDrawing?: () => boolean;
+  stepDrawingModeEventMoveForDrawing?: (point: DrawPoint) => void;
+  onDrawing?: (e: {
+    chart: Chart;
+    overlay: Overlay;
+    x?: number;
+    y?: number;
+  }) => void;
+  onDrawEnd?: (e: {
+    chart: Chart;
+    overlay: Overlay;
+    x?: number;
+    y?: number;
+  }) => void;
+};
+
+type ChartStoreImp = {
+  progressOverlayComplete?: () => void;
+  getProgressOverlayInfo?: () => unknown;
+};
+
+export function attachPressDragDraw(deps: {
+  getChart: () => Chart | null;
+  getDrawingId: () => string | null;
+}): () => void {
+  let press: {
+    id: string;
+    x: number;
+    y: number;
+    point: DrawPoint;
+  } | null = null;
+  let advanced = false;
+  let suppressClick = false;
+  let fallbackTimer: number | null = null;
+
+  const canvasRect = (): { left: number; top: number } | null => {
+    const cv = document.querySelector(
+      '[data-testid="chart-container"] canvas',
+    );
+    if (!cv) return null;
+    const r = cv.getBoundingClientRect();
+    return { left: r.left, top: r.top };
+  };
+
+  // While a press-drag draw is active, the library must not see the
+  // moves: its pressed path would pan the chart under the cursor
+  // (the in-progress overlay's points are data coords, so a pan
+  // would skew the rectangle) and it never drives the preview point
+  // for a step-drawing anyway. Window capture runs before the
+  // library's container/document listeners, so one stopPropagation
+  // is enough. NOTE: no e.buttons check here — a real browser
+  // reports buttons=1 during a drag, but CDP-dispatched moves
+  // (button:'none', the probe harness) report buttons=0 while the
+  // button is held, so a buttons guard would drop the press on the
+  // first move. The press state is owned by pointerdown / pointerup
+  // / pointercancel instead.
+  const blockLibraryMove = (e: Event): void => {
+    e.stopPropagation();
+  };
+  const blockLibraryTouchMove = (e: Event): void => {
+    e.stopPropagation();
+    e.preventDefault();
+  };
+  const startBlockingMoves = (): void => {
+    window.addEventListener('mousemove', blockLibraryMove, true);
+    window.addEventListener('touchmove', blockLibraryTouchMove, {
+      capture: true,
+      passive: false,
+    });
+  };
+  const stopBlockingMoves = (): void => {
+    window.removeEventListener('mousemove', blockLibraryMove, true);
+    // removeEventListener only matches on capture; passive is not
+    // part of its options type.
+    window.removeEventListener('touchmove', blockLibraryTouchMove, true);
+  };
+
+  // The release click must not reach the library: with the moves
+  // hidden from it, the release looks like a plain click on the
+  // finished rectangle and would toggle its selection off.
+  // One-shot; also cleared on the next pointerdown (a touch drag
+  // fires no click, so the flag would otherwise linger).
+  const blockSuppressedClick = (e: Event): void => {
+    if (!suppressClick) return;
+    suppressClick = false;
+    e.stopPropagation();
+    e.preventDefault();
+  };
+
+  // Set the preview point (points[currentStep-1]) from the cursor
+  // pixel, then run the controller's onDrawing hooks, exactly as
+  // the library's mouseMoveEvent handler does for a step-drawing.
+  // Returns false when the pixel converts to no point (cursor off
+  // the chart); the last good preview point is kept then.
+  const drivePreviewTo = (
+    overlay: OverlayImp,
+    chart: Chart,
+    clientX: number,
+    clientY: number,
+  ): boolean => {
+    const rect = canvasRect();
+    if (!rect) return false;
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const raw = chart.convertFromPixel([{ x, y }]);
+    const first = Array.isArray(raw) ? raw[0] : raw;
+    if (
+      typeof first?.timestamp !== 'number' ||
+      typeof first?.value !== 'number'
+    ) {
+      return false;
+    }
+    overlay.stepDrawingModeEventMoveForDrawing?.({
+      timestamp: first.timestamp,
+      dataIndex: first.dataIndex,
+      value: first.value,
+    });
+    overlay.onDrawing?.({ chart, overlay, x, y });
+    return true;
+  };
+
+  // The library's mouseClickEvent completion, invoked directly:
+  // nextStep (2 -> FINISHED for a totalStep 3 draw), then
+  // progressOverlayComplete + onDrawEnd (persist + disarm + select,
+  // via the controller's handler). Guarded like finishDrawing: if
+  // a future klinecharts removes these internals, the draw is left
+  // at step 2 instead of completing.
+  const completeDraw = (
+    overlay: OverlayImp,
+    chart: Chart,
+    clientX: number,
+    clientY: number,
+  ): void => {
+    const rect = canvasRect();
+    const x = rect ? clientX - rect.left : undefined;
+    const y = rect ? clientY - rect.top : undefined;
+    drivePreviewTo(overlay, chart, clientX, clientY);
+    overlay.nextStep?.();
+    if (overlay.isDrawing?.() === false) {
+      const store = (
+        chart as unknown as { getChartStore?: () => ChartStoreImp }
+      ).getChartStore?.();
+      if (
+        typeof store?.progressOverlayComplete === 'function' &&
+        store?.getProgressOverlayInfo?.() != null
+      ) {
+        store.progressOverlayComplete();
+        overlay.onDrawEnd?.({ chart, overlay, x, y });
+      }
+    }
+  };
+
+  const getPressOverlay = (): OverlayImp | undefined => {
+    if (press === null) return undefined;
+    const chart = deps.getChart();
+    if (!chart) return undefined;
+    return chart.getOverlays({ id: press.id })[0] as
+      | OverlayImp
+      | undefined;
+  };
+
+  const onPointerDown = (e: PointerEvent): void => {
+    suppressClick = false;
+    press = null;
+    advanced = false;
+    const chart = deps.getChart();
+    const id = deps.getDrawingId();
+    if (!chart || !id) return;
+    const overlay = chart.getOverlays({ id })[0] as
+      | OverlayImp
+      | undefined;
+    if (!overlay || !PRESS_DRAG_TOOLS.has(overlay.name)) return;
+    if (overlay.currentStep !== 1) return;
+    // The hover preview point: the library sets points[0] from the
+    // cursor on every mousemove while the draw is armed, so at the
+    // press it is the press pixel, magnet-snapped. Snapshot the
+    // whole point (timestamp + dataIndex + value). Touch has no
+    // hover, so a touch press finds no preview point: derive the
+    // press point from the press pixel instead (the library snaps
+    // it to the candle, like the hover preview would have).
+    let p0 = overlay.points[0];
+    if (
+      typeof p0?.timestamp !== 'number' ||
+      typeof p0?.value !== 'number'
+    ) {
+      const rect = canvasRect();
+      if (!rect) return;
+      const raw = chart.convertFromPixel([
+        { x: e.clientX - rect.left, y: e.clientY - rect.top },
+      ]);
+      const first = Array.isArray(raw) ? raw[0] : raw;
+      if (
+        typeof first?.timestamp !== 'number' ||
+        typeof first?.value !== 'number'
+      ) {
+        return;
+      }
+      p0 = first;
+    }
+    press = {
+      id,
+      x: e.clientX,
+      y: e.clientY,
+      point: { ...p0 },
+    };
+  };
+
+  const onPointerMove = (e: PointerEvent): void => {
+    if (press === null) return;
+    const chart = deps.getChart();
+    if (!chart) {
+      press = null;
+      advanced = false;
+      stopBlockingMoves();
+      return;
+    }
+    const overlay = getPressOverlay();
+    // The draw must still be at the step this gesture owns (1
+    // before advancing, 2 after); anything else (a click advanced
+    // it, ESC cancelled it) ends the gesture.
+    if (!overlay || overlay.currentStep !== (advanced ? 2 : 1)) {
+      press = null;
+      advanced = false;
+      stopBlockingMoves();
+      return;
+    }
+    if (!advanced) {
+      const dx = e.clientX - press.x;
+      const dy = e.clientY - press.y;
+      if (Math.hypot(dx, dy) <= PRESS_DRAG_THRESHOLD_PX) return;
+      // Pin the first corner to the press-point snapshot, then
+      // advance to step 2. The library never advances a step from
+      // a move (only from a click), so this is the gesture's own
+      // step transition; if the internals are gone the draw stays
+      // click-click.
+      overlay.points[0] = { ...press.point };
+      overlay.nextStep?.();
+      if (overlay.currentStep !== 2) {
+        press = null;
+        return;
+      }
+      advanced = true;
+      startBlockingMoves();
+    }
+    drivePreviewTo(overlay, chart, e.clientX, e.clientY);
+  };
+
+  const onPointerUp = (e: PointerEvent): void => {
+    if (press === null) return;
+    const wasAdvanced = advanced;
+    const id = press.id;
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    press = null;
+    advanced = false;
+    stopBlockingMoves();
+    if (!wasAdvanced) return;
+    // See the header: the library's mouseup-click completes the
+    // draw; only fall back to completing here when it never comes.
+    suppressClick = true;
+    fallbackTimer = window.setTimeout(() => {
+      fallbackTimer = null;
+      const chart = deps.getChart();
+      if (!chart) return;
+      const overlay = chart.getOverlays({ id })[0] as
+        | OverlayImp
+        | undefined;
+      if (!overlay || overlay.currentStep !== 2) return;
+      completeDraw(overlay, chart, clientX, clientY);
+    }, 150);
+  };
+
+  const onPointerCancel = (): void => {
+    press = null;
+    advanced = false;
+    stopBlockingMoves();
+  };
+
+  window.addEventListener('pointerdown', onPointerDown, true);
+  window.addEventListener('pointermove', onPointerMove, true);
+  window.addEventListener('pointerup', onPointerUp, true);
+  window.addEventListener('pointercancel', onPointerCancel, true);
+  window.addEventListener('click', blockSuppressedClick, true);
+  return () => {
+    if (fallbackTimer !== null) {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    window.removeEventListener('pointerdown', onPointerDown, true);
+    window.removeEventListener('pointermove', onPointerMove, true);
+    window.removeEventListener('pointerup', onPointerUp, true);
+    window.removeEventListener('pointercancel', onPointerCancel, true);
+    window.removeEventListener('click', blockSuppressedClick, true);
+    stopBlockingMoves();
+  };
+}
