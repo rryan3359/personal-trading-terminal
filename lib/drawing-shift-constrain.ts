@@ -489,6 +489,116 @@ function constrainMidpointDrag(
 }
 
 /**
+ * Derived corner (rectangle only, pointIndex 6 top / 7 bottom) from
+ * the two stored diagonal corners. The derived top corner sits on
+ * the side the stored top corner is NOT on, same for the bottom
+ * (the chart-theme rectangleControlPoint rule, duplicated here —
+ * this file stays standalone). Ties fall to a0 so the two derived
+ * corners always stay diagonal opposites.
+ */
+function derivedCorner(
+  a0: SavedPoint,
+  a1: SavedPoint,
+  which: 'top' | 'bottom',
+): { timestamp: number; value: number } | null {
+  if (
+    a0.timestamp === undefined ||
+    a0.value === undefined ||
+    a1.timestamp === undefined ||
+    a1.value === undefined
+  ) {
+    return null;
+  }
+  const leftTs = Math.min(a0.timestamp, a1.timestamp);
+  const rightTs = Math.max(a0.timestamp, a1.timestamp);
+  const topVal = Math.max(a0.value, a1.value);
+  const botVal = Math.min(a0.value, a1.value);
+  const edgeVal = which === 'top' ? topVal : botVal;
+  const storedIsLeft =
+    a0.value === edgeVal
+      ? a0.timestamp === leftTs
+      : a1.timestamp === leftTs;
+  return {
+    timestamp: storedIsLeft ? rightTs : leftTs,
+    value: edgeVal,
+  };
+}
+
+/**
+ * Derived-corner + Shift rule (rectangle only). The dragged corner
+ * (6 top, 7 bottom) is squared around its diagonal opposite (the
+ * other derived corner) with the same draw-time rule as a stored
+ * corner, then the stored diagonal is rebuilt from the new edges
+ * using before's orientation — the same rebuild
+ * computeRectanglePoints does for the live drag. Returns true when
+ * `after` changed.
+ */
+function constrainDerivedCornerDrag(
+  chart: Chart,
+  before: SavedPoint[],
+  after: SavedPoint[],
+  pointIndex: number,
+): boolean {
+  const b0 = before[0];
+  const b1 = before[1];
+  const a0 = after[0];
+  const a1 = after[1];
+  if (
+    b0?.timestamp === undefined ||
+    b0?.value === undefined ||
+    b1?.timestamp === undefined ||
+    b1?.value === undefined ||
+    a0?.timestamp === undefined ||
+    a0?.value === undefined ||
+    a1?.timestamp === undefined ||
+    a1?.value === undefined
+  ) {
+    return false;
+  }
+  const dragged = derivedCorner(
+    a0,
+    a1,
+    pointIndex === 6 ? 'top' : 'bottom',
+  );
+  const opposite = derivedCorner(
+    a0,
+    a1,
+    pointIndex === 6 ? 'bottom' : 'top',
+  );
+  if (dragged === null || opposite === null) return false;
+  const next = constrainSquareAround(chart, opposite, dragged);
+  if (next === null) return false;
+  const leftTs = Math.min(next.timestamp, opposite.timestamp);
+  const rightTs = Math.max(next.timestamp, opposite.timestamp);
+  const topVal = Math.max(next.value, opposite.value);
+  const botVal = Math.min(next.value, opposite.value);
+  const p0IsLeft = b0.timestamp <= b1.timestamp;
+  const p0IsTop = b0.value >= b1.value;
+  const n0 = {
+    timestamp: p0IsLeft ? leftTs : rightTs,
+    value: p0IsTop ? topVal : botVal,
+  };
+  const n1 = {
+    timestamp: p0IsLeft ? rightTs : leftTs,
+    value: p0IsTop ? botVal : topVal,
+  };
+  if (
+    n0.timestamp === a0.timestamp &&
+    n0.value === a0.value &&
+    n1.timestamp === a1.timestamp &&
+    n1.value === a1.value
+  ) {
+    return false;
+  }
+  a0.timestamp = n0.timestamp;
+  a0.value = n0.value;
+  a1.timestamp = n1.timestamp;
+  a1.value = n1.value;
+  rewriteRectangleMidpoints(after);
+  return true;
+}
+
+/**
  * Move-end hook: constrain a finished shape drag (rectangle /
  * ellipse / range tools — the isShapeConstrainableTool family).
  * `before` is the pre-drag snapshot's points, `after` the live
@@ -505,6 +615,8 @@ function constrainMidpointDrag(
  * (applyShiftShapeConstrain): side = max(|dx|, |dy|), sign
  * preserved. A body drag (both corners moved by the same delta)
  * never changes the shape, so there is nothing to constrain.
+ * Derived-corner drags (rectangle only, 6/7) use the same square
+ * rule around their diagonal opposite (constrainDerivedCornerDrag).
  *
  * Midpoint drags (rectangle only, pointIndex 2..5) use the
  * midpoint rule (constrainMidpointDrag): the dragged dimension
@@ -541,9 +653,18 @@ export function applyShiftShapeConstrainOnMoveEnd(
     return false;
   }
   // Midpoint drags (rectangle only): the dragged dimension leads.
-  if (pointIndex !== null && pointIndex >= 2) {
+  if (pointIndex !== null && pointIndex >= 2 && pointIndex <= 5) {
     if (tool !== 'rectangle' || after.length < 6) return false;
     return constrainMidpointDrag(chart, before, after, pointIndex);
+  }
+  // Derived-corner drags (rectangle only, 6/7): square around the
+  // diagonal opposite, like a stored corner. Must come before the
+  // corner branch below: both stored corners change on a derived
+  // drag, so its inference (exactly one corner changed) would
+  // return false.
+  if (pointIndex === 6 || pointIndex === 7) {
+    if (tool !== 'rectangle' || after.length < 6) return false;
+    return constrainDerivedCornerDrag(chart, before, after, pointIndex);
   }
   // Corner / anchor drags. The moved corner is the recorded index
   // when known; otherwise it is inferred from which stored corner

@@ -1119,6 +1119,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       if (isEditableTarget(e.target)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
+        // Rectangle (rule 4): Esc mid-drag restores the mousedown
+        // snapshot; the following mouseup skips the release
+        // compensation / Shift constrain.
+        if (drawingController.cancelRectangleDrag()) return;
         const drawingId = drawingController.getDrawingId();
         if (drawingId) {
           // A path/pen with at least 2 points finishes on Esc
@@ -1185,6 +1189,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       }
     };
     const onBlur = () => {
+      // Rectangle (rule 4): a lost window focus mid-drag restores
+      // the mousedown snapshot.
+      drawingController.cancelRectangleDrag();
       if (!modifierRef.current) return;
       modifierRef.current = false;
       const id = drawingController.getDrawingId();
@@ -1488,7 +1495,40 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       );
       if (coords.length === 0) continue;
       let d: number;
-      if (coords.length === 1) {
+      if (
+        (o.name === 'rectangle' ||
+          o.name === 'priceRange' ||
+          o.name === 'dateRange' ||
+          o.name === 'datePriceRange') &&
+        coords.length >= 2
+      ) {
+        // Rectangle-family: the stored points are the two diagonal
+        // corners (+ derived midpoints, in save order) — the
+        // polyline through them is a zigzag across the box, not the
+        // border. A derived corner sits ~half the box away from
+        // that polyline, so measuring against it makes a press on a
+        // derived corner (or any border point away from a stored
+        // point) read as "not near" — the Shift+measure gesture
+        // then arms the measure tool instead of letting the press
+        // grab the corner. Measure against the four border edges
+        // instead (coords[0]/coords[1] are the diagonal corners).
+        const a = coords[0];
+        const b = coords[1];
+        const leftX = Math.min(a.x, b.x);
+        const rightX = Math.max(a.x, b.x);
+        const topY = Math.min(a.y, b.y);
+        const botY = Math.max(a.y, b.y);
+        const tl = { x: leftX, y: topY };
+        const tr = { x: rightX, y: topY };
+        const br = { x: rightX, y: botY };
+        const bl = { x: leftX, y: botY };
+        d = Math.min(
+          distToSegment(x, y, tl, tr),
+          distToSegment(x, y, tr, br),
+          distToSegment(x, y, br, bl),
+          distToSegment(x, y, bl, tl),
+        );
+      } else if (coords.length === 1) {
         d = Math.hypot(x - coords[0].x, y - coords[0].y);
       } else {
         d = Infinity;

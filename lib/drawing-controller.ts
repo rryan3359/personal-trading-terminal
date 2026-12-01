@@ -67,6 +67,9 @@ import {
 import {
   FIB_LEVEL_COLORS,
   GANN_FAN_ANGLES,
+  cancelRectangleDrag as cancelRectangleDragInTheme,
+  computeRectanglePoints,
+  consumeRectangleDragCancelled,
   fibExtendOf,
   fibLevelsOf,
   gannExtendOf,
@@ -88,6 +91,7 @@ import {
   pitchExtendOf,
   pitchOptionsOf,
   patternOptionsOf,
+  rectangleControlPoint,
 } from '@/lib/chart-theme';
 import {
   readPositionSettings,
@@ -522,6 +526,14 @@ export interface DrawingController {
   getDrawingId: () => string | null;
   clearDrawingId: () => void;
   cancelDrawing: () => boolean;
+  /**
+   * Rectangle (rule 4): cancel an in-progress rectangle drag
+   * (Esc / window blur) — restore the mousedown snapshot. The
+   * drag stays marked cancelled so the following mouseup restores
+   * it explicitly and skips the release compensation / Shift
+   * constrain. Returns whether a drag was cancelled.
+   */
+  cancelRectangleDrag: () => boolean;
   cancelPendingArmPush: () => void;
   openDialogFor: (
     id: string,
@@ -1038,7 +1050,7 @@ export function createDrawingController(
 
   /**
    * Rectangle release-error compensation for a control-point drag
-   * (any of the six points). Same press-snap error as the position
+   * (any of the eight points). Same press-snap error as the position
    * compensation above — the custom points route through
    * eventPressedOtherMove, whose anchor is the magnet-snapped press
    * point — but a rectangle point drag is not a rigid translate, so
@@ -1047,19 +1059,18 @@ export function createDrawingController(
    * midpoint drag (the normaliser re-derives the midpoints from the
    * corners, so a midpoint-only move gets forced back).
    * The intended final geometry, rebuilt from the pre-drag snapshot
-   * + the RAW press -> release delta (value only — timestamps are
-   * never snapped, so the x translation is already exact, the Item 4
-   * rule):
-   * - Corner (0/1): the dragged corner takes the live timestamp and
-   *   the snapshot value + dValue; the other corner stays.
-   * - Top/bottom midpoint (2/4): both corners on that edge take the
-   *   snapshot edge value + dValue; timestamps stay.
-   * - Left/right midpoint (3/5): both corners on that edge take the
-   *   dragged midpoint's live timestamp; values stay.
-   * The normaliser then re-derives the midpoints from the corrected
-   * corners. Returns true when a correction was applied. Silently
-   * returns false (today's behaviour) whenever any input is missing
-   * or non-numeric.
+   * + the RAW press -> release delta via computeRectanglePoints (the
+   * same pure function the figure callback uses live, so preview and
+   * commit can never disagree): the cursor is the dragged control's
+   * live timestamp (the library's bar-snapped value) at the snapshot
+   * value shifted by dValue (the press-snap error lives in the value
+   * only — timestamps are never snapped, the Item 4 rule). A
+   * midpoint's unused axis is ignored by computeRectanglePoints, so
+   * one cursor shape serves all eight controls, including the
+   * derived corners 6/7 (whose live position is computed from the
+   * live stored corners). Returns true when a correction was
+   * applied. Silently returns false (today's behaviour) whenever
+   * any input is missing or non-numeric.
    */
   const applyRectanglePointDragCompensation = (
     chart: Chart,
@@ -1085,53 +1096,23 @@ export function createDrawingController(
       before.points as Array<{ timestamp: number; value: number }>,
     );
     if (beforePts.length < 2) return false;
-    const livePt = live.points[pointIndex];
-    if (typeof livePt?.timestamp !== 'number') return false;
-    const liveTs = livePt.timestamp;
-    const p0 = beforePts[0];
-    const p1 = beforePts[1];
+    const livePt = rectangleControlPoint(
+      live.points as Array<{ timestamp: number; value: number }>,
+      pointIndex,
+    );
+    const beforePt = rectangleControlPoint(beforePts, pointIndex);
     if (
-      p0.timestamp === undefined ||
-      p0.value === undefined ||
-      p1.timestamp === undefined ||
-      p1.value === undefined
+      livePt === null ||
+      beforePt === null ||
+      livePt.timestamp === undefined ||
+      beforePt.value === undefined
     ) {
       return false;
     }
-    const topVal = Math.max(p0.value, p1.value);
-    const botVal = Math.min(p0.value, p1.value);
-    const leftTs = Math.min(p0.timestamp, p1.timestamp);
-    const rightTs = Math.max(p0.timestamp, p1.timestamp);
-    const corrected = beforePts.map((p) => ({ ...p }));
-    if (pointIndex === 0 || pointIndex === 1) {
-      // Corner: the dragged corner moves (live timestamp, snapshot
-      // value + dValue); the other corner stays exactly.
-      const c = corrected[pointIndex];
-      if (c === undefined) return false;
-      c.timestamp = liveTs;
-      if (typeof c.value === 'number') c.value = c.value + dValue;
-    } else if (pointIndex === 2 || pointIndex === 4) {
-      // Top/bottom midpoint: both corners on that edge shift in
-      // value by dValue; timestamps stay.
-      const edgeVal = pointIndex === 2 ? topVal : botVal;
-      for (const c of corrected.slice(0, 2)) {
-        if (c.value === edgeVal && typeof c.value === 'number') {
-          c.value = c.value + dValue;
-        }
-      }
-    } else if (pointIndex === 3 || pointIndex === 5) {
-      // Left/right midpoint: both corners on that edge take the
-      // dragged midpoint's live timestamp; values stay.
-      const edgeTs = pointIndex === 3 ? rightTs : leftTs;
-      for (const c of corrected.slice(0, 2)) {
-        if (c.timestamp === edgeTs) c.timestamp = liveTs;
-      }
-    } else {
-      return false;
-    }
-    const next = normalizeRectanglePoints(
-      corrected as Array<{ timestamp: number; value: number }>,
-    );
+    const next = computeRectanglePoints(beforePts, pointIndex, {
+      timestamp: livePt.timestamp,
+      value: beforePt.value + dValue,
+    });
     const livePts = live.points;
     const differs =
       next.length !== livePts.length ||
@@ -2021,6 +2002,45 @@ export function createDrawingController(
             });
           }
         }
+        // Horizontal ray: single-click placement (totalStep 2, the
+        // custom template). The draw ends with one point — the
+        // anchor at the clicked price — and the direction point is
+        // appended here, one hundred bars to the right at the same
+        // price, so the ray extends right from the click point (TV).
+        // One hundred bars, not one or ten: the library's click
+        // selection only covers the p0->p1 segment, so a short
+        // direction point makes most of the visible ray
+        // unclickable (verified 2026-12-01: clicks at anchor+120px
+        // and beyond did not select, anchor+105 did). One hundred
+        // bars puts the direction point off-screen at a normal zoom
+        // — the visible ray is clickable along its length and only
+        // the anchor dot shows (TV-like). Ten bars was tried first:
+        // it also left the two default point dots ~10px apart, so
+        // pressing the anchor grabbed the direction point instead.
+        // The figure callback already draws the ray to the right
+        // edge from the anchor alone, so the append only fixes the
+        // saved shape (two points, like the old two-click draw) and
+        // the dialog's coordinate rows.
+        if (e.overlay.name === 'horizontalRayLine') {
+          const pts = e.overlay.points;
+          if (
+            pts.length === 1 &&
+            pts[0].value !== undefined &&
+            pts[0].timestamp !== undefined
+          ) {
+            const barMs = INTERVAL_MS[deps.getInterval()] ?? 0;
+            e.chart.overrideOverlay({
+              id: e.overlay.id,
+              points: [
+                { timestamp: pts[0].timestamp, value: pts[0].value },
+                {
+                  timestamp: pts[0].timestamp + (barMs > 0 ? barMs * 100 : 100),
+                  value: pts[0].value,
+                },
+              ],
+            });
+          }
+        }
         // G-11: the draw succeeded, so the arm's pre-draw history
         // push stays (a later cancel must not pop it back).
         deps.history.confirmArmPush();
@@ -2233,6 +2253,9 @@ export function createDrawingController(
         // dialog edit / restore / preset write, which change the
         // same points but must never translate. The point index
         // comes from the pressed figure's key, same as position.
+        // The live points are passed too: the mark snapshots them
+        // for the figure callback's per-frame recompute
+        // (computeRectanglePoints) and for Esc / blur restore.
         if (saved.name === 'rectangle') {
           const key = e.figure?.key;
           let pointIndex: number | null = null;
@@ -2243,7 +2266,7 @@ export function createDrawingController(
             const n = Number(key.slice('overlay_figure_point_'.length));
             pointIndex = Number.isInteger(n) ? n : null;
           }
-          markRectangleDragStart(e.overlay.id, pointIndex);
+          markRectangleDragStart(e.overlay.id, pointIndex, e.overlay.points);
         }
         // Record the pre-move snapshot; history is pushed at move end
         // only if the overlay actually moved. A plain click on a
@@ -2414,6 +2437,23 @@ export function createDrawingController(
           saved.name === 'rectangle'
             ? markRectangleDragEnd(e.overlay.id)
             : null;
+        // Rectangle (rule 4): a drag cancelled by Esc/blur restores
+        // the mousedown snapshot here, before the history comparison
+        // below, so the compensation / Shift / followers / clone /
+        // history all see the restored points and no-op. The figure
+        // callback already pins the live points to the snapshot on
+        // every render while cancelled; this explicit restore covers
+        // a mouseup with no render after the last mousemove.
+        const rectCancelledSnapshot =
+          saved.name === 'rectangle'
+            ? consumeRectangleDragCancelled(e.overlay.id)
+            : null;
+        if (rectCancelledSnapshot !== null) {
+          e.chart.overrideOverlay({
+            id: e.overlay.id,
+            points: rectCancelledSnapshot.map((p) => ({ ...p })),
+          });
+        }
         // Item 4: take the raw press point out first (same reason:
         // the early returns below must not leave it behind). The
         // compensation itself runs after the early return, below.
@@ -2479,6 +2519,7 @@ export function createDrawingController(
         // component.
         const axisLocked = axisLockRef.current;
         if (
+          rectCancelledSnapshot === null &&
           pressRaw !== undefined &&
           typeof e.x === 'number' &&
           typeof e.y === 'number' &&
@@ -2545,6 +2586,7 @@ export function createDrawingController(
         // 45° snap would fight the lock (a 30° drag snaps to 45°,
         // the lock says 0°); the lock already constrained it.
         if (
+          rectCancelledSnapshot === null &&
           deps.isShiftHeld?.() &&
           snapshot &&
           isConstrainableTool(saved.name) &&
@@ -2587,6 +2629,7 @@ export function createDrawingController(
         // and the hook infers the anchor from which corner changed
         // (they have no midpoints).
         if (
+          rectCancelledSnapshot === null &&
           deps.isShiftHeld?.() &&
           snapshot &&
           isShapeConstrainableTool(saved.name) &&
@@ -4568,6 +4611,20 @@ export function createDrawingController(
     return true;
   };
 
+  /**
+   * Rectangle (rule 4): cancel an in-progress rectangle drag
+   * (Esc / window blur) — restore the mousedown snapshot. The
+   * drag stays marked cancelled so the following mouseup restores
+   * it explicitly and skips the release compensation / Shift
+   * constrain; onPressedMoveEnd consumes it. Returns whether a
+   * drag was cancelled.
+   */
+  const cancelRectangleDrag = (): boolean => {
+    const chart = deps.getChart();
+    if (!chart) return false;
+    return cancelRectangleDragInTheme(chart);
+  };
+
   /** Toggle-all for the object list (checked set lives here). */
   const toggleAllChecked = (): void => {
     const items = objectListItemsRef.current;
@@ -4604,6 +4661,7 @@ export function createDrawingController(
     getDrawingId,
     clearDrawingId,
     cancelDrawing,
+    cancelRectangleDrag,
     cancelPendingArmPush,
     openDialogFor,
     closeDialog,

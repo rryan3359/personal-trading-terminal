@@ -68,6 +68,7 @@ import {
   registerFibonacciToolsOverlays,
   registerGannOverlays,
   registerGeometryOverlays,
+  registerHorizontalRayOverlay,
   registerLineToolsOverlays,
   registerMeasureOverlay,
   registerPatternOverlays,
@@ -353,6 +354,7 @@ export function createChartEngine(
   let axisDragApplyRaf = 0;
 
   registerRectangleOverlay();
+  registerHorizontalRayOverlay();
   registerCrossLineOverlay();
   registerLineToolsOverlays();
   registerPredictionToolsOverlays();
