@@ -14,6 +14,8 @@ export interface SymbolInfo {
   baseAsset: string;
   /** Quote asset, e.g. "USDT". */
   quoteAsset: string;
+  /** 交易所 tickSize（PRICE_FILTER），來自 /api/symbols；缺失時以價格精度推導。 */
+  tickSize?: number;
 }
 
 export interface SymbolsResponse {
@@ -92,4 +94,24 @@ export function searchSymbols(
 export function isKnownSymbol(list: SymbolInfo[], symbol: string): boolean {
   const s = symbol.trim().toUpperCase();
   return list.some((info) => info.symbol === s);
+}
+
+/**
+ * Cached symbol lookup (no fetch). Returns null when the symbol list
+ * has not been loaded yet — callers must fall back to a default.
+ */
+export function getCachedSymbol(symbol: string): SymbolInfo | null {
+  if (!cachedList) {
+    return null;
+  }
+  return cachedList.find((s) => s.symbol === symbol) ?? null;
+}
+
+/** Cached exchange tickSize for a symbol (null = not loaded / not provided). */
+export function getCachedTickSize(symbol: string): number | null {
+  const info = getCachedSymbol(symbol);
+  if (!info || typeof info.tickSize !== 'number' || info.tickSize <= 0) {
+    return null;
+  }
+  return info.tickSize;
 }

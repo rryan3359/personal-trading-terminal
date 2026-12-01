@@ -55,12 +55,17 @@
  *   are still removed).
  * Shared path: the mechanism is tool-agnostic (any totalStep 3
  * two-point draw); the allowlist is the only tool-specific part.
- * Phase B §4.2 (drag-to-set-take-profit) only needs to add
- * longPosition / shortPosition to it.
+ * Phase B §4.2 (drag-to-set-take-profit) added longPosition /
+ * shortPosition to it: the first point is the entry click, the
+ * drag sets the take-profit candidate, the release completes.
  */
 import type { Chart, Overlay } from 'klinecharts';
 
-const PRESS_DRAG_TOOLS = new Set(['rectangle']);
+const PRESS_DRAG_TOOLS = new Set([
+  'rectangle',
+  'longPosition',
+  'shortPosition',
+]);
 const PRESS_DRAG_THRESHOLD_PX = 6;
 
 type DrawPoint = { timestamp?: number; dataIndex?: number; value?: number };

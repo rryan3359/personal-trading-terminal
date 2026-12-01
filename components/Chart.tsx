@@ -127,6 +127,7 @@ import {
 import { DrawingMultiSelect } from '@/lib/drawing-multiselect';
 import type { CursorMode } from '@/lib/cursor-mode';
 import { rectangleControlPoint } from '@/lib/chart-theme';
+import { positionControlPoint } from '@/lib/position-v2';
 import {
   applyShiftConstrain,
   applyShiftShapeConstrain,
@@ -772,6 +773,23 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       isModifierHeld: () => modifierRef.current,
       getLastOverlayStyle,
       getLastPositionInputs,
+      // Position v2: the cursor's { timestamp, value } from the
+      // crosshair's last point (paste-to-cursor anchor); null when
+      // the mouse is off the chart.
+      getCursorPoint: () => {
+        const chart = engineRef.current?.getChart() ?? null;
+        const last = crosshairRef.current?.getLastPoint() ?? null;
+        if (!chart || !last) return null;
+        const point = chart.convertFromPixel(
+          [{ x: last.x, y: last.y }],
+          last.paneId ? { paneId: last.paneId } : undefined,
+        );
+        const p = Array.isArray(point) ? point[0] : point;
+        if (p?.timestamp === undefined || p?.value === undefined) {
+          return null;
+        }
+        return { timestamp: p.timestamp, value: p.value };
+      },
       mode: interactionMode,
       history: historyManager,
       persistence,
@@ -1121,6 +1139,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       if (isEditableTarget(e.target)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
+        // Position v2 (rule 4): Esc mid-drag restores the mousedown
+        // snapshot; the following mouseup skips history/followers.
+        if (drawingController.cancelPositionDrag()) return;
         // Rectangle (rule 4): Esc mid-drag restores the mousedown
         // snapshot; the following mouseup skips the release
         // compensation / Shift constrain.
@@ -1191,6 +1212,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       }
     };
     const onBlur = () => {
+      // Position v2 (rule 4): a lost window focus mid-drag restores
+      // the mousedown snapshot.
+      drawingController.cancelPositionDrag();
       // Rectangle (rule 4): a lost window focus mid-drag restores
       // the mousedown snapshot.
       drawingController.cancelRectangleDrag();
@@ -1498,6 +1522,24 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       if (coords.length === 0) continue;
       let d: number;
       if (
+        (o.name === 'longPosition' || o.name === 'shortPosition') &&
+        coords.length >= 3
+      ) {
+        // Position v2: the stored 3 points are [entry-left, target-right,
+        // stop-right]; their polyline (p0->p1->p2) does NOT contain the
+        // entry line or the box, so the generic segment distance misses
+        // clicks on the entry line / inside the box (the 4-point model
+        // had p3 on the entry line, so its polyline covered it). Measure
+        // against the rendered box instead: 0 inside the box, else the
+        // distance to its edge. Zero-risk degenerates to the entry line.
+        const bx0 = Math.min(coords[0].x, coords[1].x);
+        const bx1 = Math.max(coords[0].x, coords[1].x);
+        const by0 = Math.min(coords[1].y, coords[2].y);
+        const by1 = Math.max(coords[1].y, coords[2].y);
+        const dx = Math.max(bx0 - x, 0, x - bx1);
+        const dy = Math.max(by0 - y, 0, y - by1);
+        d = Math.hypot(dx, dy);
+      } else if (
         (o.name === 'rectangle' ||
           o.name === 'priceRange' ||
           o.name === 'dateRange' ||
@@ -1713,15 +1755,157 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     // drag. If no direction was set (first press without a prior
     // hover), fall through to the normal classification: the next
     // small move classifies against points that have caught up.
+    // Same for position point drags (Phase B §4.3).
     if (
       modeRef.current === 'Resizing' &&
       wrapper.hasAttribute('data-resize-cursor')
     ) {
       return;
     }
-    const dir = rectangleResizeCursorAt(e.clientX, e.clientY);
+    const dir =
+      rectangleResizeCursorAt(e.clientX, e.clientY) ??
+      positionResizeCursorAt(e.clientX, e.clientY);
     if (dir) wrapper.setAttribute('data-resize-cursor', dir);
     else wrapper.removeAttribute('data-resize-cursor');
+  };
+
+  /**
+   * Directional resize cursor over a position control point (Phase
+   * B §4.3, TV feedback). Same shape as rectangleResizeCursorAt:
+   * r=13 hit radius matching the point figures and the press-time
+   * classification in the controller. Price controls (target /
+   * stop midpoints, entry line) give ns-resize; time controls
+   * (entryStart / entryEnd) give ew-resize — the ends move time
+   * (and, since Phase B, the entry price too, but their primary
+   * axis is time, matching the task's classification). Body /
+   * empty space keeps the current cursor. Control-point hits win
+   * over the entry-line hit; across overlays the nearest control
+   * wins. Gated like the rectangle classifier: no armed tool, no
+   * draw in progress, and never in eraser mode.
+   */
+  const positionResizeCursorAt = (
+    clientX: number,
+    clientY: number,
+  ): ResizeCursorDir | null => {
+    if (activeToolRef.current || drawingController.getDrawingId()) {
+      return null;
+    }
+    if (effectiveCursorMode === 'eraser') return null;
+    const chart = engineRef.current?.getChart() ?? null;
+    const container = containerRef.current;
+    if (!chart || !container) return null;
+    const rect = container.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    // r=13: must match the transparent hit circles in
+    // buildPointFigures (lib/chart-theme.ts) and the press-time
+    // classification in the controller, or the cursor would
+    // disagree with what a press grabs. LINE_HIT=6 matches the
+    // line-press radius in the controller.
+    const HIT = 13;
+    const LINE_HIT = 6;
+    // Plain scalars (not a narrowed object union): control-point
+    // hits win over the entry-line hit; within a tier the nearest
+    // wins.
+    let controlDir: ResizeCursorDir | null = null;
+    let controlDist = Infinity;
+    let lineDir: ResizeCursorDir | null = null;
+    let lineDist = Infinity;
+    for (const o of chart.getOverlays()) {
+      if (
+        (o.name !== 'longPosition' && o.name !== 'shortPosition') ||
+        o.visible === false
+      ) {
+        continue;
+      }
+      const pts = o.points.filter(
+        (p): p is { timestamp: number; value: number } =>
+          p.timestamp !== undefined && p.value !== undefined,
+      );
+      if (pts.length < 3) continue;
+      const raw = chart.convertToPixel(
+        pts
+          .slice(0, 3)
+          .map((p) => ({ timestamp: p.timestamp, value: p.value })),
+        { absolute: true },
+      );
+      const coords = (Array.isArray(raw) ? raw : [raw]).filter(
+        (c): c is { x: number; y: number } =>
+          typeof c?.x === 'number' &&
+          typeof c?.y === 'number' &&
+          Number.isFinite(c.x) &&
+          Number.isFinite(c.y),
+      );
+      if (coords.length < 3) continue;
+      const x0 = coords[0].x;
+      const x1 = Math.max(coords[1].x, coords[2].x);
+      const topY = Math.min(coords[0].y, coords[1].y, coords[2].y);
+      const botY = Math.max(coords[0].y, coords[1].y, coords[2].y);
+      // Stage 1: the pointer must be near the box at all.
+      if (
+        x < x0 - HIT ||
+        x > x1 + HIT ||
+        y < topY - HIT ||
+        y > botY + HIT
+      ) {
+        continue;
+      }
+      // Stage 2: nearest of the 4 control points, one batched
+      // conversion.
+      const controls: Array<{
+        i: number;
+        timestamp: number;
+        value: number;
+      }> = [];
+      for (let i = 0; i < 4; i++) {
+        const p = positionControlPoint(pts.slice(0, 3), i);
+        if (
+          p !== null &&
+          p.timestamp !== undefined &&
+          p.value !== undefined
+        ) {
+          controls.push({ i, timestamp: p.timestamp, value: p.value });
+        }
+      }
+      if (controls.length === 0) continue;
+      const rawC = chart.convertToPixel(
+        controls.map((c) => ({ timestamp: c.timestamp, value: c.value })),
+        { absolute: true },
+      );
+      const pxArr = Array.isArray(rawC) ? rawC : [rawC];
+      // Plain for loop (not forEach): the `best` narrowing below
+      // only stays sound in straight-line control flow.
+      for (let j = 0; j < controls.length; j++) {
+        const c = controls[j];
+        const pc = pxArr[j];
+        if (
+          c === undefined ||
+          !pc ||
+          typeof pc.x !== 'number' ||
+          typeof pc.y !== 'number' ||
+          !Number.isFinite(pc.x) ||
+          !Number.isFinite(pc.y)
+        ) {
+          continue;
+        }
+        const dist = Math.hypot(pc.x - x, pc.y - y);
+        if (dist > HIT) continue;
+        if (dist > controlDist) continue;
+        controlDist = dist;
+        controlDir = c.i === 0 || c.i === 3 ? 'ew-resize' : 'ns-resize';
+      }
+      // Stage 3: the entry line itself (within 6px) is a price
+      // control. Only when no control point won on this overlay.
+      if (controlDir === null) {
+        const cx = Math.min(Math.max(x, x0), x1);
+        const d = Math.hypot(x - cx, y - coords[0].y);
+        if (d <= LINE_HIT && d < lineDist) {
+          lineDist = d;
+          lineDir = 'ns-resize';
+        }
+      }
+    }
+    return controlDir ?? lineDir;
   };
 
   // Stage A (parity pass): Shift+click-drag from cursor mode starts

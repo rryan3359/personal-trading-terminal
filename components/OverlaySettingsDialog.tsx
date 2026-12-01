@@ -328,7 +328,7 @@ function coordLabel(toolName: string, i: number): string {
   if (toolName === 'path' || toolName === 'pen')
     return `#${i + 1}（點 ${i + 1}）`;
   if (isPositionTool(toolName))
-    return `#${i + 1}（${['入場', '停損', '目標', '入場（右端）'][i] ?? '點'}）`;
+    return `#${i + 1}（${['入場左端', '目標', '停損', '入場右端'][i] ?? '點'}）`;
   return `#${i + 1}（價格，K棒）`;
 }
 
@@ -483,10 +483,9 @@ export default function OverlaySettingsDialog({
   const isPosition = isPositionTool(toolName);
   const isLongPosition = toolName === 'longPosition';
   const tabs = isPosition ? POSITION_TABS : TABS;
-  /** Signed money, same format as the on-chart stats pill (chart-theme):
+  /** Signed money, same format as the on-chart position labels:
    *  +$340.21 / -$170.10 (2 decimals, ASCII sign). The preview shows
-   *  the final TP/SL P&L from calcPosition (leverage-capped qty), so
-   *  it always matches the pill. */
+   *  the final TP/SL P&L from calcPosition (leverage-capped qty). */
   const fmtSignedMoney = (v: number) =>
     `${v < 0 ? '-' : '+'}$${Math.abs(v).toLocaleString('en-US', {
       minimumFractionDigits: 2,
@@ -498,12 +497,17 @@ export default function OverlaySettingsDialog({
     isPosition && draft.points.length >= 2
       ? (() => {
           const entry = draft.points[0].value;
-          const stop = draft.points[1].value;
-          const target =
-            draft.points[2]?.value ??
-            (isLongPosition
+          // v2: points[1] = target, points[2] = stop; the fallback
+          // covers a legacy 2-point draft (points[1] = stop).
+          const hasTarget = draft.points.length >= 3;
+          const stop = hasTarget
+            ? draft.points[2].value
+            : draft.points[1].value;
+          const target = hasTarget
+            ? draft.points[1].value
+            : isLongPosition
               ? entry + draft.posRR * Math.abs(entry - stop)
-              : entry - draft.posRR * Math.abs(entry - stop));
+              : entry - draft.posRR * Math.abs(entry - stop);
           return calcPosition(draft, isLongPosition, entry, stop, target, null);
         })()
       : null;
@@ -513,10 +517,6 @@ export default function OverlaySettingsDialog({
       const points = d.points.map((p) => ({ ...p }));
       if (i < points.length) {
         points[i] = { ...points[i], value };
-      } else if (i === 2 && points.length === 2) {
-        // Editing the target of a legacy 2-point position appends
-        // the 3rd point (on the stop's timestamp).
-        points.push({ timestamp: points[1].timestamp, value });
       }
       return { ...d, points };
     });
@@ -527,11 +527,31 @@ export default function OverlaySettingsDialog({
       ? isLongPosition
         ? draft.points[0].value +
           draft.posRR *
-            Math.abs(draft.points[0].value - draft.points[1].value)
+            Math.abs(
+              draft.points[0].value -
+                (draft.points[2]?.value ?? draft.points[1].value),
+            )
         : draft.points[0].value -
           draft.posRR *
-            Math.abs(draft.points[0].value - draft.points[1].value)
+            Math.abs(
+              draft.points[0].value -
+                (draft.points[2]?.value ?? draft.points[1].value),
+            )
       : 0;
+  /** Coordinates tab rows: positions show a 4th derived row
+   *  (entry-right end = tEnd at the entry price). */
+  const coordRows = isPosition
+    ? [
+        ...draft.points,
+        {
+          timestamp:
+            draft.points[1]?.timestamp ??
+            draft.points[0]?.timestamp ??
+            0,
+          value: draft.points[0]?.value ?? 0,
+        },
+      ]
+    : draft.points;
   const title = TOOL_LABELS_BY_NAME[toolName] ?? toolName;
 
   // Escape closes the dialog even when focus is outside it (e.g. on the
@@ -767,16 +787,16 @@ export default function OverlaySettingsDialog({
                   onCommit={(v) => patchPointValue(0, v)}
                 />
                 <NumberField
-                  key={`stop-${draft.points[1]?.value ?? 0}`}
+                  key={`stop-${draft.points[2]?.value ?? 0}`}
                   label="停損價"
-                  value={draft.points[1]?.value ?? 0}
-                  onCommit={(v) => patchPointValue(1, v)}
+                  value={draft.points[2]?.value ?? 0}
+                  onCommit={(v) => patchPointValue(2, v)}
                 />
                 <NumberField
-                  key={`target-${draft.points[2]?.value ?? derivedTarget}`}
+                  key={`target-${draft.points[1]?.value ?? derivedTarget}`}
                   label="目標價"
-                  value={draft.points[2]?.value ?? derivedTarget}
-                  onCommit={(v) => patchPointValue(2, v)}
+                  value={draft.points[1]?.value ?? derivedTarget}
+                  onCommit={(v) => patchPointValue(1, v)}
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -1453,62 +1473,22 @@ export default function OverlaySettingsDialog({
                       />
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className={FIELD_LABEL}>文字大小</label>
-                      <select
-                        value={draft.posTextSize}
-                        onChange={(e) =>
-                          patch({ posTextSize: Number(e.target.value) })
-                        }
-                        className={SELECT}
-                      >
-                        {TEXT_SIZES.map((s) => (
-                          <option key={s} value={s}>
-                            {s}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className={FIELD_LABEL}>統計項目</label>
-                      <select
-                        value={draft.posStats}
-                        onChange={(e) =>
-                          patch({
-                            posStats: e.target.value as PositionStatsMode,
-                          })
-                        }
-                        className={SELECT}
-                      >
-                        <option value="all">全部統計</option>
-                        <option value="qty-pnl">數量與損益</option>
-                        <option value="balance">帳戶餘額</option>
-                      </select>
-                    </div>
+                  <div>
+                    <label className={FIELD_LABEL}>文字大小</label>
+                    <select
+                      value={draft.posTextSize}
+                      onChange={(e) =>
+                        patch({ posTextSize: Number(e.target.value) })
+                      }
+                      className={SELECT}
+                    >
+                      {TEXT_SIZES.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  <label className={CHECK_ROW}>
-                    <input
-                      type="checkbox"
-                      checked={draft.posCompact}
-                      onChange={(e) =>
-                        patch({ posCompact: e.target.checked })
-                      }
-                      className="accent-[#2962ff]"
-                    />
-                    精簡統計模式（只顯示數量、R:R 與 TP／SL 損益）
-                  </label>
-                  <label className={CHECK_ROW}>
-                    <input
-                      type="checkbox"
-                      checked={draft.posShowStats}
-                      onChange={(e) =>
-                        patch({ posShowStats: e.target.checked })
-                      }
-                      className="accent-[#2962ff]"
-                    />
-                    始終顯示統計（關閉時只顯示 R:R 與數量）
-                  </label>
                 </div>
               )}
                 </>
@@ -1697,7 +1677,7 @@ export default function OverlaySettingsDialog({
                 K 棒編號為已載入 K 線的順序（0＝最舊一根）；修改後端點會
                 移到該 K 棒的開盤時間與輸入的價格。
               </p>
-              {draft.points.map((p, i) => {
+              {coordRows.map((p, i) => {
                 // Rectangle midpoints are derived from the two
                 // diagonal corners: the displayed point follows the
                 // draft corners (not the stored midpoint, which goes
@@ -1758,6 +1738,31 @@ export default function OverlaySettingsDialog({
                     priceReadOnly={(isPosition && i === 3) || isRectMid}
                     barReadOnly={isRectMid}
                     onPointChange={(patchPt) => {
+                      // Position entry-right row (i === 3): the bar
+                      // number edits tEnd — p1/p2 timestamps sync
+                      // (p1 wins on confirm). The price is read-only
+                      // here, so patchPt.value is ignored.
+                      if (isPosition && i === 3) {
+                        setDraft((d) => {
+                          const points = d.points.map((q) => ({ ...q }));
+                          if (patchPt.timestamp !== undefined) {
+                            if (points[1]) {
+                              points[1] = {
+                                ...points[1],
+                                timestamp: patchPt.timestamp,
+                              };
+                            }
+                            if (points[2]) {
+                              points[2] = {
+                                ...points[2],
+                                timestamp: patchPt.timestamp,
+                              };
+                            }
+                          }
+                          return { ...d, points };
+                        });
+                        return;
+                      }
                       setDraft((d) => ({
                         ...d,
                         points: d.points.map((q, j) =>

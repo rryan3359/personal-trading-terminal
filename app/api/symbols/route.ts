@@ -29,6 +29,11 @@ interface ExchangeInfoSymbol {
   baseAsset: string;
   quoteAsset: string;
   isSpotTradingAllowed: boolean;
+  /** PRICE_FILTER tickSize（倉位 v2 價格磁吸用；缺失時客戶端以價格精度推導）。 */
+  filters?: Array<{
+    filterType: string;
+    tickSize?: string;
+  }>;
 }
 
 export async function GET(request: NextRequest) {
@@ -58,10 +63,20 @@ export async function GET(request: NextRequest) {
       ) {
         continue;
       }
+      const priceFilter = Array.isArray(s.filters)
+        ? s.filters.find((f) => f.filterType === 'PRICE_FILTER')
+        : undefined;
+      const tickSize =
+        priceFilter && typeof priceFilter.tickSize === 'string'
+          ? Number(priceFilter.tickSize)
+          : NaN;
       symbols.push({
         symbol: s.symbol,
         baseAsset: s.baseAsset,
         quoteAsset: s.quoteAsset,
+        ...(Number.isFinite(tickSize) && tickSize > 0
+          ? { tickSize }
+          : {}),
       });
     }
     cached = { at: now, symbols };

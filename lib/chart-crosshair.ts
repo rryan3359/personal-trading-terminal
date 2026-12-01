@@ -47,10 +47,22 @@ export interface CrosshairController {
   /** Current hover target (source of truth). */
   getHover: () => HoverTarget;
   /**
+   * Last crosshair pixel point (position rewrite v2: paste-to-cursor
+   * anchor), or null when the mouse is off the chart.
+   */
+  getLastPoint: () => CrosshairPoint | null;
+  /**
    * Cancel any pending rAF publish without publishing (unmount
    * cleanup). Never publishes, unlike `clear`.
    */
   dispose: () => void;
+}
+
+/** Last crosshair pixel position (pane coordinates). */
+export interface CrosshairPoint {
+  x: number;
+  y: number;
+  paneId?: string;
 }
 
 /**
@@ -68,6 +80,8 @@ export function createCrosshairController(
   let hover: HoverTarget = { kline: null, index: null };
   /** Pending hover target awaiting the next rAF publish. */
   let pendingHover: HoverTarget | null = null;
+  /** Last crosshair pixel point (paste-to-cursor anchor); null off-chart. */
+  let lastPoint: CrosshairPoint | null = null;
   /** In-flight rAF id for hover publishing (0 = none scheduled). */
   let hoverRaf = 0;
   /** Legend hover listeners (ChartLegend subscribes). */
@@ -108,6 +122,7 @@ export function createCrosshairController(
       hoverRaf = 0;
     }
     pendingHover = null;
+    lastPoint = null;
     publish({ kline: null, index: null });
   };
 
@@ -120,6 +135,7 @@ export function createCrosshairController(
       clear();
       return;
     }
+    lastPoint = { x: cross.x, y: cross.y ?? 0, paneId: cross.paneId };
     const point = chart.convertFromPixel(
       [{ x: cross.x, y: cross.y ?? 0 }],
       cross.paneId ? { paneId: cross.paneId } : undefined,
@@ -146,12 +162,14 @@ export function createCrosshairController(
     clear,
     handleCrosshairChange,
     getHover: () => hover,
+    getLastPoint: () => lastPoint,
     dispose: () => {
       if (hoverRaf !== 0) {
         cancelAnimationFrame(hoverRaf);
         hoverRaf = 0;
       }
       pendingHover = null;
+      lastPoint = null;
     },
   };
 }
