@@ -98,3 +98,27 @@ body {
       8 8,
     default !important;
 }
+
+/* Rectangle control-point resize cursors (TV feedback). Chart sets
+   data-resize-cursor on the wrapper while the pointer hovers or
+   drags a rectangle control point (see rectangleResizeCursorAt in
+   Chart.tsx). These rules sit after the cursor-mode rules above so
+   they win ties, and !important beats the library's inline cursor
+   — including during a drag, when the library force-sets
+   'pointer'. */
+[data-resize-cursor='ns-resize'] [data-testid='chart-container'],
+[data-resize-cursor='ns-resize'] [data-testid='chart-container'] * {
+  cursor: ns-resize !important;
+}
+[data-resize-cursor='ew-resize'] [data-testid='chart-container'],
+[data-resize-cursor='ew-resize'] [data-testid='chart-container'] * {
+  cursor: ew-resize !important;
+}
+[data-resize-cursor='nwse-resize'] [data-testid='chart-container'],
+[data-resize-cursor='nwse-resize'] [data-testid='chart-container'] * {
+  cursor: nwse-resize !important;
+}
+[data-resize-cursor='nesw-resize'] [data-testid='chart-container'],
+[data-resize-cursor='nesw-resize'] [data-testid='chart-container'] * {
+  cursor: nesw-resize !important;
+}

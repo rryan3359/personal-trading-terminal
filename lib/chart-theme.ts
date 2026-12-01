@@ -384,7 +384,51 @@ export function registerRectangleOverlay(): void {
     needDefaultPointFigure: false,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ chart, coordinates, overlay }) => {
+    createPointFigures: ({ chart, coordinates, bounding, overlay }) => {
+      // ---- Same-frame draft coordinates. `coordinates` is computed
+      // by the library BEFORE this callback runs, so the write-backs
+      // below (Step 0 / cancel pin) only show on the NEXT render:
+      // during a point drag the library re-translates the whole box
+      // on every mousemove, so the preview drew a whole-box move
+      // and the correct resize only appeared on release (the
+      // ghost). When a write-back ran this invocation, recompute
+      // the coordinates from the updated points so THIS render
+      // already draws the draft.
+      let effectiveCoords = coordinates;
+      // Eight control-point pixels from a coordinate array (stored
+      // 0..5 + derived corners 6/7) — shared by the point figures
+      // and the drag guide lines, so both always agree on the draft
+      // geometry.
+      const controlPixelPositions = (
+        coords: Array<{ x: number; y: number }>,
+      ): Array<{ x: number; y: number } | null> => {
+        const positions: Array<{ x: number; y: number } | null> = [];
+        for (let i = 0; i < 8; i++) positions.push(null);
+        coords.forEach((c, i) => {
+          if (i < 6) positions[i] = { x: c.x, y: c.y };
+        });
+        if (coords.length >= 2) {
+          const a = coords[0];
+          const b = coords[1];
+          const leftX = Math.min(a.x, b.x);
+          const rightX = Math.max(a.x, b.x);
+          const topY = Math.min(a.y, b.y);
+          const botY = Math.max(a.y, b.y);
+          const storedTopIsLeft =
+            a.y === topY ? a.x === leftX : b.x === leftX;
+          const storedBotIsLeft =
+            a.y === botY ? a.x === leftX : b.x === leftX;
+          positions[6] = {
+            x: storedTopIsLeft ? rightX : leftX,
+            y: topY,
+          };
+          positions[7] = {
+            x: storedBotIsLeft ? rightX : leftX,
+            y: botY,
+          };
+        }
+        return positions;
+      };
       // ---- Step 2 control points (custom figures; same pattern as
       // the position Step 2). One visible dot + one transparent hit
       // circle per point, appended LAST to every return below so
@@ -416,31 +460,7 @@ export function registerRectangleOverlay(): void {
         // bottom. Control ids are stable (a derived corner is always
         // 6/7, even while the draw has only two coordinates), so the
         // keys never shift under the controller's point-index parse.
-        const positions: Array<{ x: number; y: number } | null> = [];
-        for (let i = 0; i < 8; i++) positions.push(null);
-        coordinates.forEach((c, i) => {
-          if (i < 6) positions[i] = { x: c.x, y: c.y };
-        });
-        if (coordinates.length >= 2) {
-          const a = coordinates[0];
-          const b = coordinates[1];
-          const leftX = Math.min(a.x, b.x);
-          const rightX = Math.max(a.x, b.x);
-          const topY = Math.min(a.y, b.y);
-          const botY = Math.max(a.y, b.y);
-          const storedTopIsLeft =
-            a.y === topY ? a.x === leftX : b.x === leftX;
-          const storedBotIsLeft =
-            a.y === botY ? a.x === leftX : b.x === leftX;
-          positions[6] = {
-            x: storedTopIsLeft ? rightX : leftX,
-            y: topY,
-          };
-          positions[7] = {
-            x: storedBotIsLeft ? rightX : leftX,
-            y: botY,
-          };
-        }
+        const positions = controlPixelPositions(effectiveCoords);
         const out: Array<Record<string, unknown>> = [];
         positions.forEach((c, i) => {
           if (c === null) return;
@@ -474,6 +494,11 @@ export function registerRectangleOverlay(): void {
       const pts = overlay.points;
       const p0 = pts[0];
       const p1 = pts[1];
+      // True when a write-back below changed the points this
+      // invocation (Step 0 / cancel pin) — the coordinates must
+      // then be recomputed from the updated points (see the
+      // same-frame note at the top of this callback).
+      let draftWritten = false;
       // ---- Cancelled drag (Esc/blur): pin the live points to the
       // mousedown snapshot on every render until the mouseup
       // consumes it (see cancelRectangleDrag). The library keeps
@@ -490,6 +515,7 @@ export function registerRectangleOverlay(): void {
               cur.value = p.value;
             }
           });
+          draftWritten = true;
         }
       }
       // ---- Step 0: live point-drag translation (position-v2
@@ -506,9 +532,11 @@ export function registerRectangleOverlay(): void {
       // rectangle point drag is marked; a body drag (pointIndex
       // null) skips it — the library's whole-box move is already
       // the rigid translate, corrected at move end by the
-      // whole-points compensation. The write-back takes effect on
-      // the next render (the same one-frame pattern as the position
-      // mirror write-backs).
+      // whole-points compensation. The write-back is picked up
+      // same-frame by the coordinate recompute below (see the
+      // same-frame note at the top of this callback); without it,
+      // the write-back would only take effect on the next render
+      // and the preview would draw the library-translated box.
       if (
         rectangleDraggingId === overlay.id &&
         rectangleDraggingPoint !== null &&
@@ -536,13 +564,16 @@ export function registerRectangleOverlay(): void {
               cur.value = p.value;
             }
           });
+          draftWritten = true;
         }
       }
       // ---- Step 2: re-derive the midpoints from the corners.
       // Midpoints are derived values: a corner drag, a dialog edit
       // of a corner, a restore or a paste all flow through here, so
-      // the stored midpoints can never go stale. The write-back
-      // takes effect on the next render.
+      // the stored midpoints can never go stale. When this actually
+      // rewrites a midpoint (normalizeRectanglePoints returns a new
+      // array), the recompute below picks it up same-frame, so a
+      // dialog edit never leaves a midpoint drawn one frame stale.
       if (
         p0?.value !== undefined &&
         p1?.value !== undefined &&
@@ -552,16 +583,38 @@ export function registerRectangleOverlay(): void {
         const next = normalizeRectanglePoints(
           pts as Array<{ timestamp: number; value: number }>,
         );
+        if (next !== pts) draftWritten = true;
         for (let i = 2; i < 6 && i < next.length; i++) {
           pts[i] = next[i];
         }
       }
-      // ---- Box figures. Built from the coordinates passed in; the
-      // corner write-backs above take effect on the next render (the
-      // same one-frame pattern as the position mirror). A degenerate
-      // box (zero width or height) draws no rect / midline / text,
-      // but its points still render below, so it stays grabbable.
-      const [a, b] = coordinates;
+      // ---- Same-frame draft (see the note at the top of this
+      // callback): if Step 0 / the cancel pin rewrote the points
+      // above, recompute the coordinates from them now, so the box,
+      // the guide lines and the control points below all draw the
+      // draft on THIS render instead of the library-translated
+      // geometry. No write-back ran on an ordinary render, so the
+      // library's coordinates are already exact there and this is
+      // skipped.
+      if (draftWritten) {
+        const raw = chart.convertToPixel(
+          pts as Array<{ timestamp: number; value: number }>,
+        );
+        const arr = (Array.isArray(raw) ? raw : [raw]).filter(
+          (c): c is { x: number; y: number } =>
+            typeof c?.x === 'number' &&
+            typeof c?.y === 'number' &&
+            Number.isFinite(c.x) &&
+            Number.isFinite(c.y),
+        );
+        if (arr.length >= 2) effectiveCoords = arr;
+      }
+      // ---- Box figures. Built from the effective coordinates
+      // (the draft when a point drag rewrote the points this
+      // render). A degenerate box (zero width or height) draws no
+      // rect / midline / text, but its points still render below,
+      // so it stays grabbable.
+      const [a, b] = effectiveCoords;
       const x = Math.min(a.x, b.x);
       const y = Math.min(a.y, b.y);
       const width = Math.abs(b.x - a.x);
@@ -629,6 +682,67 @@ export function registerRectangleOverlay(): void {
               ? y + height - 6
               : y + height / 2;
         figures.push(...textFigures(text.content, tx, ty, text));
+      }
+      // ---- Drag guide lines (TV feedback). While a control point
+      // is being dragged, dashed guides run from the dragged edge /
+      // point to the axes at the draft geometry: a horizontal line
+      // at the dragged top/bottom edge's price to the price axis, a
+      // vertical line at the dragged left/right edge's time to the
+      // time axis; corner drags get both. ignoreEvent so the guides
+      // never steal a press meant for empty space.
+      if (
+        hasBox &&
+        rectangleDraggingId === overlay.id &&
+        rectangleDraggingPoint !== null &&
+        rectangleDraggingPoint >= 0 &&
+        rectangleDraggingPoint <= 7
+      ) {
+        const dp = rectangleDraggingPoint;
+        const dragPos = controlPixelPositions(effectiveCoords)[dp];
+        if (dragPos !== null) {
+          if (
+            (dp === 2 ||
+              dp === 4 ||
+              dp === 0 ||
+              dp === 1 ||
+              dp === 6 ||
+              dp === 7) &&
+            x + width < bounding.width
+          ) {
+            figures.push({
+              type: 'line',
+              attrs: {
+                coordinates: [
+                  { x: x + width, y: dragPos.y },
+                  { x: bounding.width, y: dragPos.y },
+                ],
+              },
+              styles: { color: border, size: 1, style: 'dashed' },
+              ignoreEvent: true,
+            });
+          }
+          if (
+            (dp === 3 ||
+              dp === 5 ||
+              dp === 0 ||
+              dp === 1 ||
+              dp === 6 ||
+              dp === 7) &&
+            dragPos.y < bounding.height
+          ) {
+            figures.push({
+              type: 'line',
+              attrs: {
+                coordinates: [
+                  { x: dragPos.x, y: dragPos.y },
+                  { x: dragPos.x, y: bounding.height },
+                ],
+              },
+              styles: { color: border, size: 1, style: 'dashed' },
+              ignoreEvent: true,
+            });
+          }
+        }
       }
       return [...figures, ...buildPointFigures()] as never;
     },

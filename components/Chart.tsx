@@ -126,6 +126,7 @@ import {
 } from '@/lib/drawing-global-state';
 import { DrawingMultiSelect } from '@/lib/drawing-multiselect';
 import type { CursorMode } from '@/lib/cursor-mode';
+import { rectangleControlPoint } from '@/lib/chart-theme';
 import {
   applyShiftConstrain,
   applyShiftShapeConstrain,
@@ -1557,6 +1558,171 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     return best;
   };
 
+  /**
+   * Directional resize cursor over a rectangle control point (TV
+   * feedback). On every pointer move over the chart, classify the
+   * pointer against the 8 control points of each visible rectangle
+   * (same r=13 hit radius as the point figures and the press-time
+   * classification in the controller): edges give ns/ew-resize,
+   * corners give the diagonal matching their geometric corner.
+   * The result is applied as a data-resize-cursor attribute on the
+   * wrapper (see handleContainerPointerMove); the !important rules
+   * in globals.css beat the library's inline cursor, including
+   * during a drag when the library force-sets 'pointer'. The same
+   * classification covers hover and drag — during a point drag the
+   * dragged control sits under the cursor, so the cursor stays
+   * directional for the whole drag. Only rectangles: the
+   * priceRange / dateRange / datePriceRange family uses the
+   * library's default control points (no custom hit circles, no
+   * preview bug), so their cursors are a separate follow-up.
+   * Gated like the P3 click fallback: no armed tool, no draw in
+   * progress, and never in eraser mode.
+   */
+  type ResizeCursorDir =
+    | 'ns-resize'
+    | 'ew-resize'
+    | 'nwse-resize'
+    | 'nesw-resize';
+  const rectangleResizeCursorAt = (
+    clientX: number,
+    clientY: number,
+  ): ResizeCursorDir | null => {
+    if (activeToolRef.current || drawingController.getDrawingId()) {
+      return null;
+    }
+    if (effectiveCursorMode === 'eraser') return null;
+    const chart = engineRef.current?.getChart() ?? null;
+    const container = containerRef.current;
+    if (!chart || !container) return null;
+    const rect = container.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    // r=13: must match the transparent hit circles in
+    // buildPointFigures (lib/chart-theme.ts) and the press-time
+    // classification in the controller, or the cursor would
+    // disagree with what a press grabs.
+    const HIT = 13;
+    let best: { dist: number; dir: ResizeCursorDir } | null = null;
+    for (const o of chart.getOverlays()) {
+      if (o.name !== 'rectangle' || o.visible === false) continue;
+      const pts = o.points.filter(
+        (p): p is { timestamp: number; value: number } =>
+          p.timestamp !== undefined && p.value !== undefined,
+      );
+      if (pts.length < 2) continue;
+      const raw = chart.convertToPixel(
+        pts.map((p) => ({ timestamp: p.timestamp, value: p.value })),
+        { absolute: true },
+      );
+      const coords = (Array.isArray(raw) ? raw : [raw]).filter(
+        (c): c is { x: number; y: number } =>
+          typeof c?.x === 'number' &&
+          typeof c?.y === 'number' &&
+          Number.isFinite(c.x) &&
+          Number.isFinite(c.y),
+      );
+      if (coords.length < 2) continue;
+      const a = coords[0];
+      const b = coords[1];
+      const leftX = Math.min(a.x, b.x);
+      const rightX = Math.max(a.x, b.x);
+      const topY = Math.min(a.y, b.y);
+      const botY = Math.max(a.y, b.y);
+      // Stage 1: the pointer must be near the box at all — keeps
+      // the per-mousemove cost to one batched conversion per
+      // rectangle in the common case.
+      if (
+        x < leftX - HIT ||
+        x > rightX + HIT ||
+        y < topY - HIT ||
+        y > botY + HIT
+      ) {
+        continue;
+      }
+      // Stage 2: nearest of the 8 control points, one batched
+      // conversion.
+      const controls: Array<{
+        i: number;
+        timestamp: number;
+        value: number;
+      }> = [];
+      for (let i = 0; i < 8; i++) {
+        const p = rectangleControlPoint(pts, i);
+        if (
+          p !== null &&
+          p.timestamp !== undefined &&
+          p.value !== undefined
+        ) {
+          controls.push({ i, timestamp: p.timestamp, value: p.value });
+        }
+      }
+      if (controls.length === 0) continue;
+      const rawC = chart.convertToPixel(
+        controls.map((c) => ({ timestamp: c.timestamp, value: c.value })),
+        { absolute: true },
+      );
+      const pxArr = Array.isArray(rawC) ? rawC : [rawC];
+      const cx = (leftX + rightX) / 2;
+      const cy = (topY + botY) / 2;
+      // Plain for loop (not forEach): the `best` narrowing below
+      // only stays sound in straight-line control flow.
+      for (let j = 0; j < controls.length; j++) {
+        const c = controls[j];
+        const pc = pxArr[j];
+        if (
+          c === undefined ||
+          !pc ||
+          typeof pc.x !== 'number' ||
+          typeof pc.y !== 'number' ||
+          !Number.isFinite(pc.x) ||
+          !Number.isFinite(pc.y)
+        ) {
+          continue;
+        }
+        const dist = Math.hypot(pc.x - x, pc.y - y);
+        if (dist > HIT) continue;
+        if (best !== null && dist > best.dist) continue;
+        let dir: ResizeCursorDir;
+        if (c.i === 2 || c.i === 4) dir = 'ns-resize';
+        else if (c.i === 3 || c.i === 5) dir = 'ew-resize';
+        else {
+          dir =
+            (pc.x < cx) === (pc.y < cy) ? 'nwse-resize' : 'nesw-resize';
+        }
+        best = { dist, dir };
+      }
+    }
+    return best?.dir ?? null;
+  };
+
+  const handleContainerPointerMove = (
+    e: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    // Mid-drag freeze: during a Resizing drag the stored points lag
+    // the pointer by one mousemove (pointermove fires before the
+    // library's mousemove updates the dragged point), so a fresh
+    // classification against the stale points returns null and
+    // would clear the cursor the press/hover just set — a 50px jump
+    // clears it outright, a 10px step keeps it only while the lag
+    // stays inside the r=13 hit radius. The pointer is on the
+    // dragged control by definition during a Resizing drag, so keep
+    // whatever direction was set at press/hover time for the whole
+    // drag. If no direction was set (first press without a prior
+    // hover), fall through to the normal classification: the next
+    // small move classifies against points that have caught up.
+    if (
+      modeRef.current === 'Resizing' &&
+      wrapper.hasAttribute('data-resize-cursor')
+    ) {
+      return;
+    }
+    const dir = rectangleResizeCursorAt(e.clientX, e.clientY);
+    if (dir) wrapper.setAttribute('data-resize-cursor', dir);
+    else wrapper.removeAttribute('data-resize-cursor');
+  };
+
   // Stage A (parity pass): Shift+click-drag from cursor mode starts
   // the measure tool (TV). The gesture arms the measure synchronously
   // on the press (capture phase, before the library's own press
@@ -1776,8 +1942,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         onContextMenu={contextMenuController.handleContainerContextMenu}
         onPointerDown={onContainerPointerDown}
         onPointerUp={onContainerPointerUp}
+        onPointerMove={handleContainerPointerMove}
         onMouseLeave={() => {
           crosshair.clear();
+          wrapperRef.current?.removeAttribute('data-resize-cursor');
         }}
         className="h-full w-full"
         // Chart background: klinecharts Styles has no background
