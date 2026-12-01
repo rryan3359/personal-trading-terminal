@@ -404,6 +404,15 @@ const AXIS_LOCK_MIN_PX = 4;
 /** Stage E (item 3): quiet window (ms) that ends an arrow-key nudge burst. */
 const NUDGE_BURST_MS = 400;
 
+/**
+ * Rectangle control-point hit radius (px, pane coordinates). Must
+ * match the transparent hit circles in buildPointFigures
+ * (lib/chart-theme.ts, r=13): the press-time classification in
+ * onPressedMoveStart and the circles must agree, or a press the
+ * user sees land on a point classifies as a body drag.
+ */
+const RECT_CONTROL_POINT_HIT_RADIUS = 13;
+
 /** Dependencies injected by Chart (all read at call time, never captured). */
 export interface DrawingControllerDeps {
   getChart: () => Chart | null;
@@ -2177,9 +2186,53 @@ export function createDrawingController(
         // stays with whoever owns it). The Idle -> Selected step
         // itself cannot be refused (no guard rejects it); the
         // refusal that matters is the second one.
+        // Rectangle first-press classification: recompute the 8
+        // control-point positions from the live points and treat
+        // a press within the hit-circle radius as a point press,
+        // so the first press already resizes. The hit circles
+        // (chart-theme buildPointFigures, r=13) only exist in
+        // the hit-test children after a draw with showPoints=true
+        // (hover / selection on desktop), so a first press on a
+        // control point with no prior hover/selection lands on
+        // the body figure and the key alone would read it as a
+        // body drag. Nearest point wins (a narrow box's circles
+        // overlap; on an exact tie the later index wins, matching
+        // the circles' reverse-order hit test). Only 'rectangle':
+        // position has the same latent issue but is delivered by
+        // paste, not by this repo batch — do not touch it here.
+        let rectPointIndexFromPixels: number | null = null;
+        if (
+          saved.name === 'rectangle' &&
+          typeof e.x === 'number' &&
+          typeof e.y === 'number'
+        ) {
+          let bestDist = RECT_CONTROL_POINT_HIT_RADIUS;
+          for (let i = 0; i < 8; i += 1) {
+            const p = rectangleControlPoint(
+              e.overlay.points as Array<{ timestamp: number; value: number }>,
+              i,
+            );
+            if (p?.timestamp === undefined || p?.value === undefined) {
+              continue;
+            }
+            const raw = e.chart.convertToPixel([
+              { timestamp: p.timestamp, value: p.value },
+            ]);
+            const c = Array.isArray(raw) ? raw[0] : raw;
+            if (typeof c?.x !== 'number' || typeof c?.y !== 'number') {
+              continue;
+            }
+            const dist = Math.hypot(c.x - e.x, c.y - e.y);
+            if (dist <= bestDist) {
+              bestDist = dist;
+              rectPointIndexFromPixels = i;
+            }
+          }
+        }
         const isControlPoint =
-          typeof e.figure?.key === 'string' &&
-          e.figure.key.startsWith('overlay_figure_point_');
+          (typeof e.figure?.key === 'string' &&
+            e.figure.key.startsWith('overlay_figure_point_')) ||
+          rectPointIndexFromPixels !== null;
         if (deps.mode.modeRef.current === 'Idle') {
           deps.mode.transitionMode('Selected', 'press:implicit-select');
         }
@@ -2265,6 +2318,14 @@ export function createDrawingController(
           ) {
             const n = Number(key.slice('overlay_figure_point_'.length));
             pointIndex = Number.isInteger(n) ? n : null;
+          }
+          // First press on a point (no hover/selection yet): the
+          // key is the body figure's, so fall back to the
+          // press-time pixel classification above. The key stays
+          // authoritative when present — it comes from the
+          // library's hit test of the current draw.
+          if (pointIndex === null) {
+            pointIndex = rectPointIndexFromPixels;
           }
           markRectangleDragStart(e.overlay.id, pointIndex, e.overlay.points);
         }

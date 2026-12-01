@@ -1528,6 +1528,20 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
           distToSegment(x, y, br, bl),
           distToSegment(x, y, bl, tl),
         );
+        // Interior: the fill is part of the shape — a point inside
+        // the box is on the overlay (distance 0). Without this, a
+        // click on the fill selects via the library's own hit test
+        // but the P3 fallback (border-only distance) reads it as a
+        // blank click and deselects at once, so the rectangle can
+        // never be selected by clicking its fill — and the next
+        // point press then has no hit circles and becomes a
+        // whole-box drag. Side effects, by design: an eraser click
+        // on the fill now deletes the shape, and a Shift+press on
+        // the fill now grabs the shape instead of arming measure
+        // (same as a Shift+press on its border since the g1 fix).
+        if (x >= leftX && x <= rightX && y >= topY && y <= botY) {
+          d = 0;
+        }
       } else if (coords.length === 1) {
         d = Math.hypot(x - coords[0].x, y - coords[0].y);
       } else {
