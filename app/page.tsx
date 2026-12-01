@@ -452,6 +452,8 @@ export default function Home() {
           onSheetOpenChange={setDrawingSheetOpen}
           onUndo={() => chartRef.current?.undo()}
           canUndo={canUndo}
+          onRedo={() => chartRef.current?.redo()}
+          canRedo={canRedo}
         />
         <main className="flex min-w-0 flex-1 flex-col">
           <div className="relative min-h-0 flex-1">

@@ -13,9 +13,11 @@
  * must not be shared). The cursor button exits drawing mode; ⋯
  * opens the full tool list (mobile: bottom sheet; desktop:
  * frosted panel anchored to the bar's right). A round undo button
- * sits below the bar (TV f_001), wired by page.tsx via
- * onUndo/canUndo. Desktop keeps magnet + clear on the bar (they
- * lived on the old fixed rail).
+ * sits below the desktop bar (TV f_001), wired by page.tsx via
+ * onUndo/canUndo; the mobile bar has in-bar undo/redo instead
+ * (Ryan 2026-12-01: the mobile round button was removed). The mobile bar also carries magnet + in-bar
+ * undo/redo; desktop keeps magnet + clear + Keep drawing on the
+ * bar (they lived on the old fixed rail).
  *
  * Favorites (`ptt:favorite-tools`) persist in localStorage; the
  * key is defined here in DrawingBar.tsx only, never in
@@ -45,8 +47,9 @@
  * last-used entries naming them are filtered out on load (the
  * stored values are left untouched until the next save).
  *
- * Undo / redo live in the top Toolbar now (TradingView puts them
- * there).
+ * Undo / redo live in the top Toolbar (TradingView puts them
+ * there) and in the mobile floating bar (in-bar buttons + the
+ * round button below it).
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -179,13 +182,22 @@ export interface DrawingBarProps {
   /** Notified whenever the sheet opens/closes (internal button, X,
    *  backdrop, Esc, or a tool pick). Always called, controlled or not. */
   onSheetOpenChange?: (open: boolean) => void;
-  /** Mobile floating bar's round undo button (TV f_001, below the
-   *  bar). Wired by page.tsx to chart undo; when omitted the button
-   *  renders disabled and does nothing. */
+  /** Undo for the floating bars' undo buttons (mobile in-bar,
+   *  desktop round button below the bar). Wired by page.tsx to
+   *  chart undo; when omitted the buttons render disabled and do
+   *  nothing. */
   onUndo?: () => void;
-  /** Whether undo has anything to undo; drives the round undo
-   *  button's disabled state. */
+  /** Whether undo has anything to undo; drives the undo buttons'
+   *  disabled state. */
   canUndo?: boolean;
+  /** Redo for the mobile floating bar's in-bar undo/redo buttons
+   *  (same source as the top Toolbar's redo: page.tsx wires chart
+   *  redo; when omitted the button renders disabled and does
+   *  nothing). */
+  onRedo?: () => void;
+  /** Whether redo has anything to redo; drives the mobile bar
+   *  redo button's disabled state. */
+  canRedo?: boolean;
   /** TV Stay-in-drawing-mode (Keep drawing, Phase A P1): when on,
    *  finishing any drawing re-arms the tool instead of disarming.
    *  Owned by page.tsx (persisted `ptt:keep-drawing`). */
@@ -722,12 +734,22 @@ function ZoomIcon() {
   );
 }
 
-/** Curved undo arrow (mobile floating bar's round button, TV f_001). */
+/** Curved undo arrow (undo buttons, TV f_001). */
 function UndoIcon() {
   return (
     <svg {...ICON_PROPS} width={18} height={18}>
       <path d="M7.5 4.5 L3.5 8.5 L7.5 12.5" />
       <path d="M3.5 8.5 H12 a4.5 4.5 0 0 1 0 9 H9" />
+    </svg>
+  );
+}
+
+/** Curved redo arrow (mirror of UndoIcon), mobile bar in-bar redo. */
+function RedoIcon() {
+  return (
+    <svg {...ICON_PROPS} width={18} height={18}>
+      <path d="M12.5 4.5 L16.5 8.5 L12.5 12.5" />
+      <path d="M16.5 8.5 H8 a4.5 4.5 0 0 0 0 9 H11" />
     </svg>
   );
 }
@@ -1493,6 +1515,8 @@ export default function DrawingBar({
   onSheetOpenChange,
   onUndo,
   canUndo,
+  onRedo,
+  canRedo,
   keepDrawing = false,
   onToggleKeepDrawing,
 }: DrawingBarProps) {
@@ -1947,8 +1971,9 @@ export default function DrawingBar({
           <DotsIcon />
         </button>
       </div>
-      {/* Round undo button below the bar (TV f_001, same as mobile).
-          Disabled until page.tsx wires onUndo + canUndo. */}
+      {/* Round undo button below the bar (TV f_001, desktop only —
+          mobile uses in-bar undo/redo). Disabled until page.tsx
+          wires onUndo + canUndo. */}
       <button
         onClick={() => onUndo?.()}
         disabled={!canUndo}
@@ -2013,10 +2038,12 @@ export default function DrawingBar({
         dark, icon-only, grip on top; only the starred tools show
         (defaults when nothing is starred yet); drag by the grip
         handle, position persists in localStorage. The cursor button
-        exits drawing mode; ⋯ opens the full tool sheet. A round
-        undo button sits below the bar (TV f_001); it is wired by
-        page.tsx via onUndo/canUndo and disabled until then. The
-        ⋯ sheet's existing undo is untouched. */}
+        exits drawing mode; ⋯ opens the full tool sheet. Magnet +
+        in-bar undo/redo sit in the bar (Keep drawing and zoom live
+        on the desktop bar only). Undo/redo live in the bar; no round
+        button below the bar (removed 2026-12-01 — the in-bar undo
+        made it redundant). The ⋯ sheet's existing undo is
+        untouched. */}
     {/* Rendered only after mount (floatPos null on the server). */}
     {floatPos !== null && (
     <div
@@ -2079,17 +2106,21 @@ export default function DrawingBar({
           );
         })}
         <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
+        {/* Magnet (mobile): same cycle as desktop (off → weak →
+            strong, persisted `ptt:magnet`). Takes the pencil's
+            former slot; the Keep drawing toggle lives on the
+            desktop bar only now. */}
         <button
-          onClick={() => onToggleKeepDrawing?.()}
-          title="連續繪製：開啟後畫完不解除工具（雙擊或 Shift+點選也有相同效果）"
-          aria-label="連續繪製"
-          aria-pressed={keepDrawing}
-          data-testid="floating-keep-drawing"
+          onClick={cycleMagnet}
+          title={`磁吸：${MAGNET_LABELS[magnet]}（點擊切換，關 → 弱 → 強）`}
+          aria-label={`磁吸：${MAGNET_LABELS[magnet]}`}
+          aria-pressed={magnet !== 'off'}
+          data-testid="mobile-floating-magnet"
           className={`${FLOAT_BUTTON_BASE} ${
-            keepDrawing ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+            magnet !== 'off' ? 'bg-[#2a2e39] text-[#2962ff]' : ''
           }`}
         >
-          <KeepDrawingIcon />
+          <MagnetIcon />
         </button>
         {/* Stage C: Hide all / Lock all + clear flyout (the mobile
             bar previously had none of these). */}
@@ -2106,6 +2137,26 @@ export default function DrawingBar({
           <HideAllIcon />
         </button>
         <button
+          onClick={() => onUndo?.()}
+          disabled={!canUndo}
+          title="復原"
+          aria-label="復原"
+          data-testid="mobile-floating-undo"
+          className={FLOAT_BUTTON_BASE}
+        >
+          <UndoIcon />
+        </button>
+        <button
+          onClick={() => onRedo?.()}
+          disabled={!canRedo}
+          title="重做"
+          aria-label="重做"
+          data-testid="mobile-floating-redo"
+          className={FLOAT_BUTTON_BASE}
+        >
+          <RedoIcon />
+        </button>
+        <button
           onClick={onToggleLockAll}
           title={globalDrawing.lockAll ? '解鎖全部繪圖' : '鎖定全部繪圖'}
           aria-label={globalDrawing.lockAll ? '解鎖全部繪圖' : '鎖定全部繪圖'}
@@ -2116,19 +2167,6 @@ export default function DrawingBar({
           }`}
         >
           <LockAllIcon />
-        </button>
-        {/* Stage D: Zoom-in tool (TV magnifier), same as desktop. */}
-        <button
-          onClick={onToggleZoom}
-          title={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
-          aria-label={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
-          aria-pressed={zoomArmed}
-          data-testid="floating-zoom"
-          className={`${FLOAT_BUTTON_BASE} ${
-            zoomArmed ? 'bg-[#2a2e39] text-[#2962ff]' : ''
-          }`}
-        >
-          <ZoomIcon />
         </button>
         <button
           onClick={() => setClearFlyoutOpen((v) => !v)}
@@ -2150,19 +2188,6 @@ export default function DrawingBar({
           <DotsIcon />
         </button>
       </div>
-      {/* Round undo button below the bar (TV f_001, bottom-left
-          circle). Disabled until page.tsx wires onUndo + canUndo;
-          the ⋯ sheet's existing undo is untouched. */}
-      <button
-        onClick={() => onUndo?.()}
-        disabled={!canUndo}
-        title="復原"
-        aria-label="復原"
-        data-testid="floating-undo"
-        className="mt-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#1e222d]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]"
-      >
-        <UndoIcon />
-      </button>
       {/* Stage B: cursor-group flyout, anchored to the right of the bar. */}
       {cursorFlyoutOpen && (
         <CursorFlyout
