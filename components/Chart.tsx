@@ -1935,6 +1935,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     return attachPressDragDraw({
       getChart: () => engineRef.current?.getChart() ?? null,
       getDrawingId: () => drawingController.getDrawingId(),
+      // P4 (2026-12-02): press-drag previews snap like click-click.
+      snapPreviewPoint: (chart, overlay, x, y, gateEnter) =>
+        drawingController.snapDrawPoint(chart, overlay, x, y, gateEnter),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

@@ -552,6 +552,21 @@ export interface DrawingController {
   resetChartClickOverlay: () => void;
   finishDrawing: (id: string) => boolean;
   currentOverlayMode: () => OverlayMode;
+  /**
+   * P4 (2026-12-02): magnet snap for a raw press-drag preview point
+   * (pane-relative cursor x/y). Replicates the library's
+   * _coordinateToPoint Y rules so a press-drag preview snaps exactly
+   * like a click-click preview. `gateEnter` applies the P2 gate's
+   * enter decision for a press point with no hover behind it
+   * (touch). Returns null when the cursor converts to no point.
+   */
+  snapDrawPoint: (
+    chart: Chart,
+    overlay: Overlay,
+    x: number,
+    y: number,
+    gateEnter: boolean,
+  ) => { timestamp: number; dataIndex?: number; value: number } | null;
   getSelected: () => SelectedOverlayState | null;
   getDrawingId: () => string | null;
   clearDrawingId: () => void;
@@ -931,6 +946,17 @@ export function createDrawingController(
    * not depending on approach direction — stable, by design. */
   const WEAK_MAGNET_SUPPRESS_ENTER_PX = 10;
   const WEAK_MAGNET_SUPPRESS_EXIT_PX = 8;
+  /**
+   * P5 (2026-12-02): the library's weak snap outside the candle's
+   * [low, high] range only reaches modeSensitivity (8px,
+   * _coordinateToPoint). The gate's 10px enter threshold left an
+   * 8–10px band where the mode said weak_magnet but the preview was
+   * raw. Outside the range the gate now uses the library's own 8px
+   * radius; inside the range (where the library snaps at any
+   * distance — the R2 case) the 10-enter / 8-exit hysteresis above
+   * stands.
+   */
+  const WEAK_MAGNET_OUT_OF_RANGE_PX = 8;
 
   /**
    * P2 weak-magnet distance gate, called from onDrawing (after the
@@ -939,9 +965,10 @@ export function createDrawingController(
    * one frame of lag, accepted by the audit proposal S2).
    * Only acts while the effective magnet mode is weak; strong keeps
    * its full-distance snap and off is already normal. The cursor's
-   * candle timestamp comes from the live preview point (the library
-   * snapped it to the candle under the cursor for this very event);
-   * convertFromPixel is the fallback when the preview carries none.
+   * candle timestamp comes from convertFromPixel (P1, 2026-12-02:
+   * the bar under the cursor, exactly the candle the library uses
+   * in _coordinateToPoint); the points scan below is only the
+   * fallback when the cursor converts to no timestamp.
    * Cursor Y (e.y) and convertToPixel Y share the pane-relative
    * coordinate system (both default absolute=false).
    * overrideOverlay is only called when the desired mode differs
@@ -974,40 +1001,52 @@ export function createDrawingController(
       return;
     }
     if (cursorX === undefined || cursorY === undefined) return;
+    // P1 (2026-12-02): the gate's candle is the CURSOR's candle.
+    // The old code took it from the last point of overlay.points,
+    // but a rectangle is normalised mid-draw to 6 points whose last
+    // entry is the left-edge midpoint (leftTs) — the candle left of
+    // the cursor, not the one under it — so a cross-candle rectangle
+    // measured the cursor against the wrong candle's OHLC and the
+    // gate flipped seemingly at random. convertFromPixel snaps X to
+    // the bar under the cursor, exactly the candle the library uses
+    // in _coordinateToPoint. The points scan stays only as a
+    // fallback for a cursor conversion that yields no timestamp.
+    // The fix is tool-agnostic: any tool whose in-draw points list
+    // does not end at the live preview point is covered (rectangle
+    // is the only one today — normalizeRectanglePoints; fib /
+    // pitchfork / channels keep the preview point last).
     let timestamp: number | undefined;
-    const pts = overlay.points;
-    for (let i = pts.length - 1; i >= 0; i--) {
-      const t = pts[i]?.timestamp;
-      if (typeof t === 'number') {
-        timestamp = t;
-        break;
-      }
+    const raw = chart.convertFromPixel([{ x: cursorX, y: cursorY }]);
+    const first = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof first?.timestamp === 'number') {
+      timestamp = first.timestamp;
     }
     if (timestamp === undefined) {
-      const raw = chart.convertFromPixel([{ x: cursorX, y: cursorY }]);
-      const first = Array.isArray(raw) ? raw[0] : raw;
-      if (typeof first?.timestamp === 'number') {
-        timestamp = first.timestamp;
+      const pts = overlay.points;
+      for (let i = pts.length - 1; i >= 0; i--) {
+        const t = pts[i]?.timestamp;
+        if (typeof t === 'number') {
+          timestamp = t;
+          break;
+        }
       }
     }
     if (timestamp === undefined) return;
     const candle = weakMagnetCandlesRef.current.get(timestamp);
     // Cursor outside the visible candles: keep the current mode.
     if (!candle) return;
-    const ohlc = [candle.open, candle.high, candle.low, candle.close];
-    let minDist = Infinity;
-    for (const v of ohlc) {
-      const px = chart.convertToPixel([{ timestamp, value: v }]);
-      const p = Array.isArray(px) ? px[0] : px;
-      if (typeof p?.y === 'number') {
-        minDist = Math.min(minDist, Math.abs(p.y - cursorY));
-      }
-    }
-    if (minDist === Infinity) return;
+    const geo = weakMagnetOhlcGeometry(chart, candle, timestamp, cursorY);
+    if (!geo) return;
+    const { minDist, inRange } = geo;
     const suppressed = weakMagnetSuppressedRef.current.get(id) ?? false;
-    const threshold = suppressed
-      ? WEAK_MAGNET_SUPPRESS_EXIT_PX
-      : WEAK_MAGNET_SUPPRESS_ENTER_PX;
+    // P5 (2026-12-02): outside the range the library only snaps
+    // within 8px, so the gate uses that radius there; inside the
+    // range the 10-enter / 8-exit hysteresis stands.
+    const threshold = inRange
+      ? suppressed
+        ? WEAK_MAGNET_SUPPRESS_EXIT_PX
+        : WEAK_MAGNET_SUPPRESS_ENTER_PX
+      : WEAK_MAGNET_OUT_OF_RANGE_PX;
     const shouldSuppress = minDist > threshold;
     // Item 3: the live mode is the authority, not the record. The
     // record only picks the hysteresis threshold; the overlay's mode
@@ -1038,6 +1077,153 @@ export function createDrawingController(
     weakMagnetSuppressedRef.current.delete(id);
     weakMagnetEverSuppressedRef.current.delete(id);
     weakMagnetCandlesRef.current.clear();
+  };
+
+  /**
+   * Shared OHLC geometry for the P2 gate and the P4 press-drag snap:
+   * the px distance from the cursor to the nearest OHLC of the
+   * cursor's candle, and whether the cursor sits inside the
+   * candle's [low, high] range. convertToPixel / cursor Y share the
+   * pane-relative system (both default absolute=false). Null when
+   * no OHLC converts (off-chart candle). The high/low px comparison
+   * is orientation-proof (min/max), so a reversed y-axis is safe.
+   */
+  const weakMagnetOhlcGeometry = (
+    chart: Chart,
+    candle: { open: number; high: number; low: number; close: number },
+    timestamp: number,
+    cursorY: number,
+  ): { minDist: number; inRange: boolean } | null => {
+    const ohlc = [candle.open, candle.high, candle.low, candle.close];
+    let minDist = Infinity;
+    let highPx: number | undefined;
+    let lowPx: number | undefined;
+    for (const v of ohlc) {
+      const px = chart.convertToPixel([{ timestamp, value: v }]);
+      const p = Array.isArray(px) ? px[0] : px;
+      if (typeof p?.y === 'number') {
+        minDist = Math.min(minDist, Math.abs(p.y - cursorY));
+        if (v === candle.high) highPx = p.y;
+        if (v === candle.low) lowPx = p.y;
+      }
+    }
+    if (minDist === Infinity) return null;
+    const inRange =
+      highPx !== undefined &&
+      lowPx !== undefined &&
+      cursorY >= Math.min(highPx, lowPx) &&
+      cursorY <= Math.max(highPx, lowPx);
+    return { minDist, inRange };
+  };
+
+  /**
+   * P4 (2026-12-02): magnet snap for a raw press-drag preview point.
+   * Replicates the library's `_coordinateToPoint` Y rules
+   * (klinecharts 10.1.1) for a step drawing, so a press-drag preview
+   * goes through the same snap as a click-click preview: mode
+   * 'normal' -> the raw value; weak / strong -> the nearest OHLC
+   * inside the candle's [low, high] range, high / low outside it
+   * (weak only within the 8px modeSensitivity buffer). X
+   * (timestamp / dataIndex) is already bar-snapped by
+   * convertFromPixel and passes through untouched. The LIVE overlay
+   * mode is the authority — the library reads o.mode per frame, and
+   * the gate (onDrawing, right after the preview is set) flips it
+   * for the next frame, exactly as on a library-driven move (one
+   * frame of lag, P6).
+   * `gateEnter` is only for a press point with no hover behind it
+   * (touch, or a mouse press with no prior hover move): no hover
+   * ran, so apply the P2 gate's enter decision — snap only when the
+   * cursor is within the enter threshold of an OHLC — and establish
+   * the gate state (mode + records) exactly as the hover gate would
+   * have, so the first drag move is already consistent. Without
+   * this a far in-range touch press would jump to a distant OHLC
+   * (the R2 case the gate exists to prevent).
+   * Returns null when the cursor converts to no point; the raw
+   * point unchanged when there is no candle to snap against or the
+   * mode is normal.
+   */
+  const snapDrawPoint = (
+    chart: Chart,
+    overlay: Overlay,
+    cursorX: number,
+    cursorY: number,
+    gateEnter: boolean,
+  ): { timestamp: number; dataIndex?: number; value: number } | null => {
+    const raw = chart.convertFromPixel([{ x: cursorX, y: cursorY }]);
+    const first = Array.isArray(raw) ? raw[0] : raw;
+    if (
+      typeof first?.timestamp !== 'number' ||
+      typeof first?.value !== 'number'
+    ) {
+      return null;
+    }
+    const point = {
+      timestamp: first.timestamp,
+      dataIndex: first.dataIndex,
+      value: first.value,
+    };
+    const live = chart.getOverlays({ id: overlay.id })[0];
+    const mode = live?.mode ?? overlay.mode;
+    if (mode === 'normal' || !mode) return point;
+    let candle = weakMagnetCandlesRef.current.get(first.timestamp);
+    if (!candle) {
+      // Defensive: the per-draw map is built in onDrawStart, but a
+      // draw whose start predates it falls back to a direct lookup.
+      const d = chart
+        .getDataList()
+        ?.find((k) => k.timestamp === first.timestamp);
+      if (!d) return point;
+      candle = { open: d.open, high: d.high, low: d.low, close: d.close };
+    }
+    const value = first.value;
+    let geo: { minDist: number; inRange: boolean } | null = null;
+    if (mode === 'weak_magnet') {
+      geo = weakMagnetOhlcGeometry(chart, candle, first.timestamp, cursorY);
+      if (gateEnter && geo) {
+        const enterThreshold = geo.inRange
+          ? WEAK_MAGNET_SUPPRESS_ENTER_PX
+          : WEAK_MAGNET_OUT_OF_RANGE_PX;
+        if (geo.minDist > enterThreshold) {
+          chart.overrideOverlay({ id: overlay.id, mode: 'normal' });
+          weakMagnetSuppressedRef.current.set(overlay.id, true);
+          weakMagnetEverSuppressedRef.current.add(overlay.id);
+          return point;
+        }
+        weakMagnetSuppressedRef.current.set(overlay.id, false);
+      }
+    }
+    // Library Y rules, mirrored from _coordinateToPoint.
+    let snapped = value;
+    if (value > candle.high) {
+      if (mode === 'weak_magnet') {
+        if (geo && geo.minDist <= WEAK_MAGNET_OUT_OF_RANGE_PX) {
+          snapped = candle.high;
+        }
+      } else {
+        snapped = candle.high;
+      }
+    } else if (value < candle.low) {
+      if (mode === 'weak_magnet') {
+        if (geo && geo.minDist <= WEAK_MAGNET_OUT_OF_RANGE_PX) {
+          snapped = candle.low;
+        }
+      } else {
+        snapped = candle.low;
+      }
+    } else {
+      const max = Math.max(candle.open, candle.close);
+      const min = Math.min(candle.open, candle.close);
+      if (value > max) {
+        snapped = value - max < candle.high - value ? max : candle.high;
+      } else if (value < min) {
+        snapped = value - candle.low < min - value ? candle.low : min;
+      } else if (max - value < value - min) {
+        snapped = max;
+      } else {
+        snapped = min;
+      }
+    }
+    return { ...point, value: snapped };
   };
 
   /** Raw price at a pane point (no magnet: convertFromPixel is a
@@ -4993,6 +5179,7 @@ export function createDrawingController(
     resetChartClickOverlay,
     finishDrawing,
     currentOverlayMode,
+    snapDrawPoint,
     getSelected,
     getDrawingId,
     clearDrawingId,

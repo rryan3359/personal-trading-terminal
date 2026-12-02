@@ -98,6 +98,23 @@ type ChartStoreImp = {
 export function attachPressDragDraw(deps: {
   getChart: () => Chart | null;
   getDrawingId: () => string | null;
+  /**
+   * P4 (2026-12-02): magnet snap for a raw preview point
+   * (pane-relative cursor x/y), replicating the library's
+   * _coordinateToPoint rules so a press-drag preview snaps exactly
+   * like a click-click preview. `gateEnter` applies the P2 gate's
+   * enter decision for a press point with no hover behind it
+   * (touch). Returns null when the cursor converts to no point.
+   * Optional — without it the preview falls back to the raw
+   * convertFromPixel point (the old behaviour).
+   */
+  snapPreviewPoint?: (
+    chart: Chart,
+    overlay: Overlay,
+    x: number,
+    y: number,
+    gateEnter: boolean,
+  ) => { timestamp: number; dataIndex?: number; value: number } | null;
 }): () => void {
   let press: {
     id: string;
@@ -166,6 +183,11 @@ export function attachPressDragDraw(deps: {
   // Set the preview point (points[currentStep-1]) from the cursor
   // pixel, then run the controller's onDrawing hooks, exactly as
   // the library's mouseMoveEvent handler does for a step-drawing.
+  // P4 (2026-12-02): the point goes through the magnet snap first
+  // (deps.snapPreviewPoint, the controller's replica of the
+  // library's _coordinateToPoint rules) — the old raw
+  // convertFromPixel meant a weak-magnet press-drag never snapped
+  // (mouse or touch) while strong snapped only at release.
   // Returns false when the pixel converts to no point (cursor off
   // the chart); the last good preview point is kept then.
   const drivePreviewTo = (
@@ -178,18 +200,26 @@ export function attachPressDragDraw(deps: {
     if (!rect) return false;
     const x = clientX - rect.left;
     const y = clientY - rect.top;
-    const raw = chart.convertFromPixel([{ x, y }]);
-    const first = Array.isArray(raw) ? raw[0] : raw;
-    if (
-      typeof first?.timestamp !== 'number' ||
-      typeof first?.value !== 'number'
-    ) {
-      return false;
+    let point = deps.snapPreviewPoint?.(chart, overlay, x, y, false) ?? null;
+    if (!point) {
+      const raw = chart.convertFromPixel([{ x, y }]);
+      const first = Array.isArray(raw) ? raw[0] : raw;
+      if (
+        typeof first?.timestamp !== 'number' ||
+        typeof first?.value !== 'number'
+      ) {
+        return false;
+      }
+      point = {
+        timestamp: first.timestamp,
+        dataIndex: first.dataIndex,
+        value: first.value,
+      };
     }
     overlay.stepDrawingModeEventMoveForDrawing?.({
-      timestamp: first.timestamp,
-      dataIndex: first.dataIndex,
-      value: first.value,
+      timestamp: point.timestamp,
+      dataIndex: point.dataIndex,
+      value: point.value,
     });
     overlay.onDrawing?.({ chart, overlay, x, y });
     return true;
@@ -261,17 +291,31 @@ export function attachPressDragDraw(deps: {
     ) {
       const rect = canvasRect();
       if (!rect) return;
-      const raw = chart.convertFromPixel([
-        { x: e.clientX - rect.left, y: e.clientY - rect.top },
-      ]);
-      const first = Array.isArray(raw) ? raw[0] : raw;
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      // P4 (2026-12-02): no hover ran before this press, so route
+      // the press point through the magnet snap with the gate's
+      // enter decision (gateEnter) — the old raw derivation meant a
+      // touch press-drag never snapped at all. Without a snap
+      // function, fall back to the raw conversion as before.
+      const snapped = deps.snapPreviewPoint?.(chart, overlay, px, py, true);
       if (
-        typeof first?.timestamp !== 'number' ||
-        typeof first?.value !== 'number'
+        snapped &&
+        typeof snapped.timestamp === 'number' &&
+        typeof snapped.value === 'number'
       ) {
-        return;
+        p0 = snapped;
+      } else {
+        const raw = chart.convertFromPixel([{ x: px, y: py }]);
+        const first = Array.isArray(raw) ? raw[0] : raw;
+        if (
+          typeof first?.timestamp !== 'number' ||
+          typeof first?.value !== 'number'
+        ) {
+          return;
+        }
+        p0 = first;
       }
-      p0 = first;
     }
     press = {
       id,
