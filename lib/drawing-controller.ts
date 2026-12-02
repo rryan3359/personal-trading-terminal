@@ -98,6 +98,15 @@ import {
   type PositionSettings,
 } from '@/lib/position-calc';
 import {
+  createDragMagnetGate,
+  dragMagnetRawPressPoint,
+  dragMagnetReleaseTarget,
+  magnetOhlcGeometry,
+  snapDragMagnetCursor,
+  stepDragMagnet,
+  type DragMagnetGate,
+} from '@/lib/drawing-drag-magnet';
+import {
   POSITION_DEFAULTS,
   POSITION_V2,
   clampPositionPoints,
@@ -701,6 +710,21 @@ export function createDrawingController(
     current: new Map(),
   };
   /**
+   * P3 (2026-12-02) drag-time magnet gate state (see
+   * lib/drawing-drag-magnet.ts). Set at press start for a
+   * control-point drag with the magnet on, stepped once per
+   * mousemove in onPressedMoving, read at move end
+   * (gate.snappedLive decides whether the Item 4 compensation
+   * must be skipped — it would rebuild from the raw press ->
+   * release delta and undo the snap). Only one drag runs at a
+   * time, so a single gate is enough. Body drags never set it
+   * (magnet stays off for them, P4 as before); position tools
+   * carry their own gate flags in the drag session instead.
+   */
+  const dragMagnetGateRef: { current: DragMagnetGate | null } = {
+    current: null,
+  };
+  /**
    * Item 4 (leftovers): raw press point (pane coordinates) of a
    * drag, for the drag-end release-error compensation. The library
    * captures the press point with the OLD magnet mode (snapped)
@@ -753,6 +777,15 @@ export function createDrawingController(
     snap: PositionSnapConfig;
     draftPoints: PositionPoint[] | null;
     cancelled: boolean;
+    /**
+     * P3 drag magnet (2026-12-02): the overlay's magnet mode at
+     * press time (P4 is skipped for positions, so it stays live
+     * through the drag) and the snap gate's engaged flag
+     * (hysteresis lives here, per drag). Only control-point drags
+     * snap; body drags keep the raw cursor.
+     */
+    magnetMode: OverlayMode;
+    magnetEngaged: boolean;
   }
   const positionDragRef: { current: PositionDragSession | null } = {
     current: null,
@@ -1035,9 +1068,9 @@ export function createDrawingController(
     const candle = weakMagnetCandlesRef.current.get(timestamp);
     // Cursor outside the visible candles: keep the current mode.
     if (!candle) return;
-    const geo = weakMagnetOhlcGeometry(chart, candle, timestamp, cursorY);
+    const geo = magnetOhlcGeometry(chart, candle, timestamp, cursorY);
     if (!geo) return;
-    const { minDist, inRange } = geo;
+    const { distPx: minDist, inRange } = geo;
     const suppressed = weakMagnetSuppressedRef.current.get(id) ?? false;
     // P5 (2026-12-02): outside the range the library only snaps
     // within 8px, so the gate uses that radius there; inside the
@@ -1077,43 +1110,6 @@ export function createDrawingController(
     weakMagnetSuppressedRef.current.delete(id);
     weakMagnetEverSuppressedRef.current.delete(id);
     weakMagnetCandlesRef.current.clear();
-  };
-
-  /**
-   * Shared OHLC geometry for the P2 gate and the P4 press-drag snap:
-   * the px distance from the cursor to the nearest OHLC of the
-   * cursor's candle, and whether the cursor sits inside the
-   * candle's [low, high] range. convertToPixel / cursor Y share the
-   * pane-relative system (both default absolute=false). Null when
-   * no OHLC converts (off-chart candle). The high/low px comparison
-   * is orientation-proof (min/max), so a reversed y-axis is safe.
-   */
-  const weakMagnetOhlcGeometry = (
-    chart: Chart,
-    candle: { open: number; high: number; low: number; close: number },
-    timestamp: number,
-    cursorY: number,
-  ): { minDist: number; inRange: boolean } | null => {
-    const ohlc = [candle.open, candle.high, candle.low, candle.close];
-    let minDist = Infinity;
-    let highPx: number | undefined;
-    let lowPx: number | undefined;
-    for (const v of ohlc) {
-      const px = chart.convertToPixel([{ timestamp, value: v }]);
-      const p = Array.isArray(px) ? px[0] : px;
-      if (typeof p?.y === 'number') {
-        minDist = Math.min(minDist, Math.abs(p.y - cursorY));
-        if (v === candle.high) highPx = p.y;
-        if (v === candle.low) lowPx = p.y;
-      }
-    }
-    if (minDist === Infinity) return null;
-    const inRange =
-      highPx !== undefined &&
-      lowPx !== undefined &&
-      cursorY >= Math.min(highPx, lowPx) &&
-      cursorY <= Math.max(highPx, lowPx);
-    return { minDist, inRange };
   };
 
   /**
@@ -1176,14 +1172,14 @@ export function createDrawingController(
       candle = { open: d.open, high: d.high, low: d.low, close: d.close };
     }
     const value = first.value;
-    let geo: { minDist: number; inRange: boolean } | null = null;
+    let geo: { distPx: number; inRange: boolean } | null = null;
     if (mode === 'weak_magnet') {
-      geo = weakMagnetOhlcGeometry(chart, candle, first.timestamp, cursorY);
+      geo = magnetOhlcGeometry(chart, candle, first.timestamp, cursorY);
       if (gateEnter && geo) {
         const enterThreshold = geo.inRange
           ? WEAK_MAGNET_SUPPRESS_ENTER_PX
           : WEAK_MAGNET_OUT_OF_RANGE_PX;
-        if (geo.minDist > enterThreshold) {
+        if (geo.distPx > enterThreshold) {
           chart.overrideOverlay({ id: overlay.id, mode: 'normal' });
           weakMagnetSuppressedRef.current.set(overlay.id, true);
           weakMagnetEverSuppressedRef.current.add(overlay.id);
@@ -1196,7 +1192,7 @@ export function createDrawingController(
     let snapped = value;
     if (value > candle.high) {
       if (mode === 'weak_magnet') {
-        if (geo && geo.minDist <= WEAK_MAGNET_OUT_OF_RANGE_PX) {
+        if (geo && geo.distPx <= WEAK_MAGNET_OUT_OF_RANGE_PX) {
           snapped = candle.high;
         }
       } else {
@@ -1204,7 +1200,7 @@ export function createDrawingController(
       }
     } else if (value < candle.low) {
       if (mode === 'weak_magnet') {
-        if (geo && geo.minDist <= WEAK_MAGNET_OUT_OF_RANGE_PX) {
+        if (geo && geo.distPx <= WEAK_MAGNET_OUT_OF_RANGE_PX) {
           snapped = candle.low;
         }
       } else {
@@ -1369,6 +1365,104 @@ export function createDrawingController(
           p.value !== livePts[i]?.value,
       );
     if (!differs) return false;
+    chart.overrideOverlay({
+      id: overlay.id,
+      points: next,
+    });
+    return true;
+  };
+
+  /**
+   * P3 (2026-12-02): rectangle release snap. Same shape as the
+   * compensation above (pre-drag snapshot + computeRectanglePoints,
+   * so preview and commit agree) but the dragged control's value
+   * is the release snap target (an OHLC) instead of the snapshot
+   * value + the raw press -> release delta. The control's
+   * timestamp is the live one (already bar-snapped by the drag);
+   * only the value is snapped. A midpoint's unused axis is ignored
+   * by computeRectanglePoints, same as the compensation.
+   */
+  const applyRectanglePointDragSnap = (
+    chart: Chart,
+    overlay: Overlay,
+    snapshot: SavedOverlay[] | null,
+    pointIndex: number,
+    ohlc: number,
+  ): boolean => {
+    if (snapshot === null) return false;
+    const before = snapshot.find((o) => o.id === overlay.id);
+    if (!before) return false;
+    const live = chart.getOverlays({ id: overlay.id })[0];
+    if (!live) return false;
+    const beforePts = normalizeRectanglePoints(
+      before.points as Array<{ timestamp: number; value: number }>,
+    );
+    if (beforePts.length < 2) return false;
+    const livePt = rectangleControlPoint(
+      live.points as Array<{ timestamp: number; value: number }>,
+      pointIndex,
+    );
+    if (livePt === null || livePt.timestamp === undefined) return false;
+    const next = computeRectanglePoints(beforePts, pointIndex, {
+      timestamp: livePt.timestamp,
+      value: ohlc,
+    });
+    const livePts = live.points;
+    const differs =
+      next.length !== livePts.length ||
+      next.some(
+        (p, i) =>
+          p.timestamp !== livePts[i]?.timestamp ||
+          p.value !== livePts[i]?.value,
+      );
+    if (!differs) return false;
+    chart.overrideOverlay({
+      id: overlay.id,
+      points: next,
+    });
+    return true;
+  };
+
+  /**
+   * P3 (2026-12-02): absolute point-figure release snap (ray
+   * anchor / direction and any other default 'point' figure drag:
+   * the library sets the point straight to the cursor, so the
+   * snap only moves the value to the OHLC — the timestamp is
+   * already the cursor's bar). shiftAll moves every point by the
+   * same value delta: the ray's anchor drag carries the direction
+   * point with it (G2), so snapping the anchor must carry the
+   * direction too or the ray's angle would change. Only the ray
+   * anchor (point 0) shifts all; a direction drag snaps just
+   * itself.
+   */
+  const applyPointDragSnap = (
+    chart: Chart,
+    overlay: Overlay,
+    pointIndex: number,
+    ohlc: number,
+    shiftAll: boolean,
+  ): boolean => {
+    const live = chart.getOverlays({ id: overlay.id })[0];
+    if (!live) return false;
+    const pts = live.points as Array<{
+      timestamp?: number;
+      value?: number;
+    }>;
+    const p = pts[pointIndex];
+    if (!p || typeof p.value !== 'number') return false;
+    const dv = ohlc - p.value;
+    if (dv === 0) return false;
+    const next = shiftAll
+      ? pts.map((q) =>
+          typeof q.value === 'number'
+            ? { ...q, value: q.value + dv }
+            : { ...q },
+        )
+      : pts.map((q, i) =>
+          i === pointIndex && typeof q.value === 'number'
+            ? { ...q, value: ohlc }
+            : { ...q },
+        );
     chart.overrideOverlay({
       id: overlay.id,
       points: next,
@@ -2530,6 +2624,10 @@ export function createDrawingController(
           refreshSelected(e.overlay.id);
           deps.multiSelect?.replace([e.overlay.id]);
         }
+        // P3 (2026-12-02): capture the live magnet mode BEFORE P4
+        // below switches it to 'normal' — the drag gate needs it,
+        // and e.overlay.mode reads 'normal' after the switch.
+        const dragLiveMode = e.overlay.mode;
         // P4: drag with magnet off — save the overlay's live mode
         // and switch to 'normal' for the drag (see ref comment).
         // The library reads the mode per move event, so the switch
@@ -2544,6 +2642,43 @@ export function createDrawingController(
           if (liveMode !== 'normal') {
             dragMagnetSavedRef.current.set(e.overlay.id, liveMode);
             e.chart.overrideOverlay({ id: e.overlay.id, mode: 'normal' });
+          }
+        }
+        // P3 (2026-12-02): drag-time magnet, press side. The
+        // library already snapped the drag anchor (startPressedMove)
+        // with the live mode BEFORE this callback ran; for a
+        // control-point drag that anchor offset would shift the
+        // dragged point (the R4 18px drift) and the move-end
+        // compensation would then undo any snap. Re-anchor to the
+        // raw press point (guarded internal, same pattern as the
+        // forceComplete access in this file) so the anchor is
+        // exact, and start the drag gate — the mode is flipped per
+        // move in onPressedMoving (weak ≤8px, strong any
+        // distance). Body drags keep today's exact path (P4 +
+        // compensation, magnet off); position tools own their snap
+        // via the drag session below.
+        if (
+          isControlPoint &&
+          !isPositionTool(saved.name) &&
+          (dragLiveMode === 'weak_magnet' ||
+            dragLiveMode === 'strong_magnet') &&
+          typeof e.x === 'number' &&
+          typeof e.y === 'number'
+        ) {
+          const rawPoint = dragMagnetRawPressPoint(e.chart, e.x, e.y);
+          if (rawPoint !== null) {
+            const imp = e.overlay as unknown as {
+              startPressedMove?: (p: {
+                timestamp?: number;
+                dataIndex?: number;
+                value?: number;
+              }) => void;
+            };
+            imp.startPressedMove?.(rawPoint);
+            dragMagnetGateRef.current = createDragMagnetGate(
+              e.overlay.id,
+              dragLiveMode,
+            );
           }
         }
         // Item 4: record the raw press point for a whole-overlay
@@ -2631,6 +2766,11 @@ export function createDrawingController(
               snap: getPositionSnapConfig(),
               draftPoints: null,
               cancelled: false,
+              // P3 (2026-12-02): drag-time magnet for position
+              // control-point drags. P4 is skipped for positions,
+              // so the overlay keeps this mode through the drag.
+              magnetMode: e.overlay.mode,
+              magnetEngaged: false,
             };
             markPositionDragStart(e.overlay.id, controlId);
           }
@@ -2774,6 +2914,30 @@ export function createDrawingController(
             deps.multiSelect?.replace([e.overlay.id]);
           }
         }
+        // P3 (2026-12-02): drag-time magnet gate (non-position
+        // control-point drags). The library already moved the
+        // points for this event with the mode the previous step
+        // set, so stepDragMagnet first records whether THOSE
+        // points were snapped, then evaluates the gate from the
+        // current raw cursor and returns the mode for the NEXT
+        // move (one frame of lag, same as the P2 draw gate).
+        // Body drags (Moving) never enter here — P4 keeps them
+        // magnet-free per spec. Position tools are gated
+        // separately below, via the drag session.
+        const dragGate = dragMagnetGateRef.current;
+        if (
+          dragGate !== null &&
+          dragGate.id === e.overlay.id &&
+          deps.mode.modeRef.current === 'Resizing' &&
+          !isPositionTool(saved.name) &&
+          typeof e.x === 'number' &&
+          typeof e.y === 'number'
+        ) {
+          const nextMode = stepDragMagnet(dragGate, e.chart, e.x, e.y);
+          if (nextMode !== null) {
+            e.chart.overrideOverlay({ id: e.overlay.id, mode: nextMode });
+          }
+        }
         // Position v2: control-point drags (mode Resizing) and body
         // drags (mode Moving) share one path — the library's move is
         // discarded and computePoints rebuilds the points from the
@@ -2804,6 +2968,25 @@ export function createDrawingController(
             }
             const cursor = pixelToPositionCursor(e.chart, e.x, e.y);
             if (!cursor) return;
+            // P3 (2026-12-02): drag-time magnet for position
+            // control-point drags (entry / target / stop lines).
+            // The library's move is discarded and computePoints
+            // rebuilds from this cursor, so snap the cursor value
+            // to the nearest OHLC of the cursor's candle (weak
+            // ≤8px with 10px exit hysteresis, strong any
+            // distance). Body drags keep the raw cursor — no snap,
+            // per spec.
+            if (session.controlId !== 'body') {
+              const snapped = snapDragMagnetCursor(
+                e.chart,
+                cursor,
+                e.y,
+                session.magnetMode,
+                session.magnetEngaged,
+              );
+              session.magnetEngaged = snapped.engaged;
+              cursor.value = snapped.value;
+            }
             const draft = computePoints(
               session.startPoints,
               session.controlId,
@@ -2922,6 +3105,14 @@ export function createDrawingController(
         // without this the record would linger until the next
         // press overwrites it.
         dragPriorityPressRef.current = null;
+        // P3 (2026-12-02): take the drag gate out first — the
+        // release snap below needs its live mode + engaged flag
+        // (the release cursor is evaluated against the same rule),
+        // and the gate must not linger into the next drag.
+        // Position sessions carry their own gate flags and are
+        // taken out just below.
+        const dragGateAtRelease = dragMagnetGateRef.current;
+        dragMagnetGateRef.current = null;
         // Position v2: take the drag session out first (the early
         // returns below must not leave it behind). A cancelled
         // session (Esc/blur) restores the snapshot and skips the
@@ -3008,15 +3199,78 @@ export function createDrawingController(
         // to the pre-drag snapshot). A vertical lock keeps it: it
         // only touches the value, which is exactly the locked
         // component.
+        // P3 (2026-12-02): release snap. The library computes
+        // each move's point before onPressedMoving runs, so the
+        // gate's mode flip only lands on the NEXT move — a drag
+        // that releases within one frame of entering the snap zone
+        // would otherwise end raw. Evaluate the gate at the
+        // release cursor and snap the final geometry when it is in
+        // the zone (rectangle: rebuild from the snapshot +
+        // snapped control; absolute point figures: move the value
+        // to the OHLC, a ray anchor drag carries the direction
+        // with it). When the release snap applies, the Item 4
+        // compensation below is skipped — rebuilding from the raw
+        // press -> release delta would undo the snap. When the
+        // release is outside the zone the compensation runs as
+        // before and the final geometry is raw. Skipped for a
+        // horizontal Shift axis lock (value pinned), same as the
+        // compensation.
         const axisLocked = axisLockRef.current;
+        const axisXLocked =
+          axisLocked?.id === e.overlay.id && axisLocked.axis === 'x';
+        let releaseSnapped = false;
+        if (
+          rectCancelledSnapshot === null &&
+          dragGateAtRelease !== null &&
+          dragGateAtRelease.id === e.overlay.id &&
+          !isPositionTool(saved.name) &&
+          typeof e.x === 'number' &&
+          typeof e.y === 'number' &&
+          !axisXLocked
+        ) {
+          const target = dragMagnetReleaseTarget(
+            e.chart,
+            dragGateAtRelease.liveMode,
+            dragGateAtRelease.engaged,
+            e.x,
+            e.y,
+          );
+          if (target !== null) {
+            if (saved.name === 'rectangle' && rectDragPointIndex !== null) {
+              releaseSnapped = applyRectanglePointDragSnap(
+                e.chart,
+                e.overlay,
+                snapshot,
+                rectDragPointIndex,
+                target.ohlc,
+              );
+            } else {
+              const key = e.figure?.key;
+              if (
+                typeof key === 'string' &&
+                key.startsWith('overlay_figure_point_')
+              ) {
+                const n = Number(key.slice('overlay_figure_point_'.length));
+                if (Number.isInteger(n)) {
+                  releaseSnapped = applyPointDragSnap(
+                    e.chart,
+                    e.overlay,
+                    n,
+                    target.ohlc,
+                    saved.name === 'horizontalRayLine' && n === 0,
+                  );
+                }
+              }
+            }
+          }
+        }
         if (
           rectCancelledSnapshot === null &&
           pressRaw !== undefined &&
           typeof e.x === 'number' &&
           typeof e.y === 'number' &&
-          !(
-            axisLocked?.id === e.overlay.id && axisLocked.axis === 'x'
-          )
+          !releaseSnapped &&
+          !axisXLocked
         ) {
           // A rectangle control-point drag is not a rigid translate:
           // the point compensation rebuilds it from the snapshot +
