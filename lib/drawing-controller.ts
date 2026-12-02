@@ -703,6 +703,21 @@ export function createDrawingController(
     current: Map<string, { x: number; y: number }>;
   } = { current: new Map() };
   /**
+   * Drag priority (2026-12-02), stage 2: the press point of the
+   * current drag, for the deferred selection collapse in
+   * onPressedMoving. A modifier press (Ctrl/Cmd clone-drag, Shift
+   * axis-lock) cannot collapse at press time — the same press may
+   * be a multi-select toggle click, which the click handler
+   * resolves on release. Once the pointer has moved past the
+   * library's click-cancel threshold the gesture is a drag, so the
+   * collapse runs there instead. Only one drag runs at a time.
+   * Set at press start (after modeOk), cleared at move end and
+   * when the deferred collapse fires.
+   */
+  const dragPriorityPressRef: {
+    current: { id: string; x: number; y: number } | null;
+  } = { current: null };
+  /**
    * Position v2 drag session (four root-cause rules): created on
    * mousedown, consumed on mouseup. startPoints is the mousedown
    * snapshot every mousemove recomputes from (never accumulated);
@@ -2279,6 +2294,56 @@ export function createDrawingController(
           isControlPoint ? 'press:resize-start' : 'press:move-start',
         );
         if (!modeOk) return;
+        // Drag priority (2026-12-02), stage 1: a press-drag on an
+        // overlay that is NOT in the current selection must not
+        // drag the previously selected overlays along with it. The
+        // selection is only collapsed to the pressed overlay on
+        // CLICK — and a drag never produces that click — so a stale
+        // selection survived the whole drag and both follower sites
+        // (the live block in onPressedMoving and the re-apply in
+        // onPressedMoveEnd, which moves followers by the pressed
+        // overlay's point-0 delta — non-zero for body drags and
+        // for control-point / line drags that move point 0) moved
+        // the old selection by the same delta: two close drawings
+        // dragged together. Collapse here, before any move: the
+        // pressed overlay becomes the single selection for the
+        // drag. When it IS already selected (single or multi) the
+        // selection stands, so the intended multi-drag is
+        // preserved. Only after modeOk: a refused drag changes no
+        // selection. refreshSelected does not move the mode out of
+        // Moving / Resizing (it only transitions from Idle /
+        // Selected), and the Ctrl+drag clone hand-off below still
+        // replaces the selection with the clone.
+        //
+        // Stage 1 runs only for a plain press: a modifier press
+        // (Ctrl/Cmd = clone-drag or toggle-click, Shift =
+        // axis-lock or toggle-click) may still be a multi-select
+        // toggle click, which the click handler resolves on
+        // release — collapsing now would corrupt the toggle (the
+        // pressed overlay would look already-selected and be
+        // removed instead of added). A modifier press collapses
+        // in stage 2 (onPressedMoving, once the pointer has moved
+        // past the click threshold and the gesture is a drag).
+        // The press point is recorded for stage 2 either way.
+        if (
+          typeof e.x === 'number' &&
+          typeof e.y === 'number'
+        ) {
+          dragPriorityPressRef.current = {
+            id: e.overlay.id,
+            x: e.x,
+            y: e.y,
+          };
+        }
+        if (
+          !deps.isModifierHeld() &&
+          !(deps.isShiftHeld?.() ?? false) &&
+          selectedRef.current?.id !== e.overlay.id &&
+          !(deps.multiSelect?.has(e.overlay.id) ?? false)
+        ) {
+          refreshSelected(e.overlay.id);
+          deps.multiSelect?.replace([e.overlay.id]);
+        }
         // P4: drag with magnet off — save the overlay's live mode
         // and switch to 'normal' for the drag (see ref comment).
         // The library reads the mode per move event, so the switch
@@ -2489,6 +2554,40 @@ export function createDrawingController(
         // move-end 45° behaviour and never enter here; a refused
         // press-start (no snapshot) or a restore is a no-op.
         if (deps.restoringRef.current) return;
+        // Drag priority (2026-12-02), stage 2: the deferred
+        // collapse for a modifier press (stage 1 skipped it — the
+        // press may still be a multi-select toggle click). Once the
+        // pointer has moved past the library's click-cancel
+        // threshold (5px Manhattan) the gesture is a drag, not a
+        // click, so collapse the selection to the pressed overlay
+        // now, BEFORE the position block and the follower block
+        // below run — point drags return early from here but their
+        // followers still move at move end via the re-apply, so
+        // the collapse must precede this whole handler. A slow
+        // modifier drag may move the stale followers by up to ~4px
+        // live before this fires; a fast one moves them not at
+        // all. The ref is cleared whether or not the pressed
+        // overlay needed collapsing (a plain press already
+        // collapsed in stage 1).
+        const priorityPress = dragPriorityPressRef.current;
+        if (
+          priorityPress !== null &&
+          priorityPress.id === e.overlay.id &&
+          typeof e.x === 'number' &&
+          typeof e.y === 'number' &&
+          Math.abs(e.x - priorityPress.x) +
+            Math.abs(e.y - priorityPress.y) >=
+            5
+        ) {
+          dragPriorityPressRef.current = null;
+          if (
+            selectedRef.current?.id !== e.overlay.id &&
+            !(deps.multiSelect?.has(e.overlay.id) ?? false)
+          ) {
+            refreshSelected(e.overlay.id);
+            deps.multiSelect?.replace([e.overlay.id]);
+          }
+        }
         // Position v2: control-point drags (mode Resizing) and body
         // drags (mode Moving) share one path — the library's move is
         // discarded and computePoints rebuilds the points from the
@@ -2632,6 +2731,11 @@ export function createDrawingController(
         syncTextAnnotation(e.overlay.id);
       },
       onPressedMoveEnd: (e) => {
+        // Drag priority (2026-12-02): drop the stage-2 press
+        // record — a click never reaches the move threshold, so
+        // without this the record would linger until the next
+        // press overwrites it.
+        dragPriorityPressRef.current = null;
         // Position v2: take the drag session out first (the early
         // returns below must not leave it behind). A cancelled
         // session (Esc/blur) restores the snapshot and skips the
