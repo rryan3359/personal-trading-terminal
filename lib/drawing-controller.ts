@@ -778,11 +778,13 @@ export function createDrawingController(
     draftPoints: PositionPoint[] | null;
     cancelled: boolean;
     /**
-     * P3 drag magnet (2026-12-02): the overlay's magnet mode at
-     * press time (P4 is skipped for positions, so it stays live
-     * through the drag) and the snap gate's engaged flag
-     * (hysteresis lives here, per drag). Only control-point drags
-     * snap; body drags keep the raw cursor.
+     * P3 drag magnet (2026-12-02): the GLOBAL magnet mode at press
+     * time (2026-12-03: follows the current toolbar setting, not
+     * the overlay's creation-time mode; P4 is skipped for
+     * positions, so the overlay keeps its stored mode through the
+     * drag) and the snap gate's engaged flag (hysteresis lives
+     * here, per drag). Only control-point drags snap; body drags
+     * keep the raw cursor.
      */
     magnetMode: OverlayMode;
     magnetEngaged: boolean;
@@ -966,6 +968,24 @@ export function createDrawingController(
     if (magnet === 'off') return invert ? 'weak_magnet' : 'normal';
     if (magnet === 'weak') return invert ? 'normal' : 'weak_magnet';
     return invert ? 'normal' : 'strong_magnet';
+  };
+
+  /**
+   * Global magnet mode for drags (2026-12-03, Ryan's decision):
+   * every drag follows the CURRENT global setting, not the
+   * overlay's creation-time mode. Deliberately NOT
+   * currentOverlayMode(): that helper also folds in Ctrl
+   * inversion, and drag paths do not handle Ctrl today — this
+   * change must not add it ([待查]: Ctrl held at press time, or
+   * pressed mid-drag, is ignored by drags; drawing already
+   * inverts via currentOverlayMode). 'off' maps to 'normal', so
+   * no gate is built and the drag stays raw, same as before.
+   */
+  const globalMagnetOverlayMode = (): OverlayMode => {
+    const magnet = deps.getMagnetMode();
+    if (magnet === 'weak') return 'weak_magnet';
+    if (magnet === 'strong') return 'strong_magnet';
+    return 'normal';
   };
 
   /** P2 thresholds (corrected 2026-11-28 after verification found the
@@ -1415,7 +1435,17 @@ export function createDrawingController(
           p.timestamp !== livePts[i]?.timestamp ||
           p.value !== livePts[i]?.value,
       );
-    if (!differs) return false;
+    // No-diff means the live drag already snapped the control to
+    // the target OHLC (the figure callback re-derives the shape
+    // from the live corners every frame) — the snap IS in effect,
+    // so return true: the caller must skip the Item 4
+    // compensation, which rebuilds from the raw press -> release
+    // delta and would undo the live snap. (2026-12-03: returning
+    // false here made the compensation undo a live snap whenever
+    // the rebuild happened to match the live points bit-for-bit;
+    // whether it matched was float luck in the derived midpoints,
+    // which is why P3 S3 passed and the global-mode G1 failed.)
+    if (!differs) return true;
     chart.overrideOverlay({
       id: overlay.id,
       points: next,
@@ -1451,7 +1481,12 @@ export function createDrawingController(
     const p = pts[pointIndex];
     if (!p || typeof p.value !== 'number') return false;
     const dv = ohlc - p.value;
-    if (dv === 0) return false;
+    // dv === 0 means the live drag already put the point on the
+    // target OHLC — the snap IS in effect, so return true: the
+    // caller must skip the Item 4 compensation, which would move
+    // the point back to the raw release value. (Same 2026-12-03
+    // fix as applyRectanglePointDragSnap above.)
+    if (dv === 0) return true;
     const next = shiftAll
       ? pts.map((q) =>
           typeof q.value === 'number'
@@ -2624,10 +2659,15 @@ export function createDrawingController(
           refreshSelected(e.overlay.id);
           deps.multiSelect?.replace([e.overlay.id]);
         }
-        // P3 (2026-12-02): capture the live magnet mode BEFORE P4
-        // below switches it to 'normal' — the drag gate needs it,
-        // and e.overlay.mode reads 'normal' after the switch.
-        const dragLiveMode = e.overlay.mode;
+        // Magnet global-mode follow (2026-12-03): the drag gate
+        // reads the CURRENT global setting, not the overlay's
+        // creation-time mode (e.overlay.mode) — a rectangle drawn
+        // under weak must drag with the strong rule once the
+        // toolbar is switched to strong. Read before P4 below
+        // switches the overlay to 'normal'; the global setting is
+        // unaffected by that override. A mid-drag setting switch
+        // does not affect the drag in progress (press-time capture).
+        const dragLiveMode = globalMagnetOverlayMode();
         // P4: drag with magnet off — save the overlay's live mode
         // and switch to 'normal' for the drag (see ref comment).
         // The library reads the mode per move event, so the switch
@@ -2678,6 +2718,8 @@ export function createDrawingController(
             dragMagnetGateRef.current = createDragMagnetGate(
               e.overlay.id,
               dragLiveMode,
+              e.x,
+              e.y,
             );
           }
         }
@@ -2768,8 +2810,10 @@ export function createDrawingController(
               cancelled: false,
               // P3 (2026-12-02): drag-time magnet for position
               // control-point drags. P4 is skipped for positions,
-              // so the overlay keeps this mode through the drag.
-              magnetMode: e.overlay.mode,
+              // so the overlay keeps its stored mode through the
+              // drag — but the snap rule follows the CURRENT global
+              // setting (2026-12-03), not the overlay's mode.
+              magnetMode: globalMagnetOverlayMode(),
               magnetEngaged: false,
             };
             markPositionDragStart(e.overlay.id, controlId);
@@ -3218,6 +3262,23 @@ export function createDrawingController(
         const axisLocked = axisLockRef.current;
         const axisXLocked =
           axisLocked?.id === e.overlay.id && axisLocked.axis === 'x';
+        // Click guard (2026-12-03): the release snap only runs
+        // for a real drag. A plain click on a control point
+        // (press + release, no movement) reaches here with a gate,
+        // and under strong the release evaluation engages at any
+        // distance, so it would snap the point to a distant OHLC
+        // and move the drawing without any drag. The 5px Manhattan
+        // threshold is the library's click-cancel threshold (same
+        // as the drag-priority stage-2 check); a sub-5px gesture
+        // is a click, and its live points are raw anyway (the
+        // Item 4 compensation below is a no-op for it).
+        const releaseMovedPx =
+          dragGateAtRelease !== null &&
+          typeof e.x === 'number' &&
+          typeof e.y === 'number'
+            ? Math.abs(e.x - dragGateAtRelease.pressX) +
+              Math.abs(e.y - dragGateAtRelease.pressY)
+            : 0;
         let releaseSnapped = false;
         if (
           rectCancelledSnapshot === null &&
@@ -3226,7 +3287,8 @@ export function createDrawingController(
           !isPositionTool(saved.name) &&
           typeof e.x === 'number' &&
           typeof e.y === 'number' &&
-          !axisXLocked
+          !axisXLocked &&
+          releaseMovedPx >= 5
         ) {
           const target = dragMagnetReleaseTarget(
             e.chart,

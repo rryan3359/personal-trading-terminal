@@ -181,6 +181,18 @@ export interface DragMagnetGate {
   liveMode: 'weak_magnet' | 'strong_magnet';
   engaged: boolean;
   /**
+   * Press-time pane coordinates (the press pixel). The release
+   * snap must only run for a real drag: a plain click (press +
+   * release with no movement) must never move the point — under
+   * strong the release evaluation engages at any distance, so
+   * without this a click on a control point would snap it to a
+   * distant OHLC. The controller compares these against the
+   * release cursor with the library's 5px Manhattan click-cancel
+   * threshold (same as the drag-priority stage-2 check).
+   */
+  pressX: number;
+  pressY: number;
+  /**
    * Whether the live points — as moved by the library for the most
    * recent move event — reflect a snap. Diagnostic only: the
    * release decision is made by dragMagnetReleaseTarget, which
@@ -195,8 +207,10 @@ export interface DragMagnetGate {
 export function createDragMagnetGate(
   id: string,
   liveMode: 'weak_magnet' | 'strong_magnet',
+  pressX: number,
+  pressY: number,
 ): DragMagnetGate {
-  return { id, liveMode, engaged: false, snappedLive: false };
+  return { id, liveMode, engaged: false, snappedLive: false, pressX, pressY };
 }
 
 /**
