@@ -393,48 +393,11 @@ export function migratePositionPoints(
 }
 
 /**
- * 單擊建立完整倉位（totalStep: 2 的 onDrawEnd 用）。
- * 進場價＝點擊價（磁吸到 tick）；寬度 20 根；停損＝可視範圍 3%（無資料時
- * fallback 為進場價的 3%），至少 1 tick；目標依 RR 2:1 產生。
- */
-export function createPositionPoints(
-  isLong: boolean,
-  clickTimestamp: number,
-  clickValue: number,
-  visibleRange: { min: number; max: number } | null,
-  tickSize: number,
-  intervalMs: number,
-): PositionPoint[] {
-  const tick = tickSize > 0 ? tickSize : 1e-8;
-  const entry = snapToTick(clickValue, tick);
-  const range =
-    visibleRange && visibleRange.max > visibleRange.min
-      ? visibleRange.max - visibleRange.min
-      : Math.abs(entry);
-  let risk = snapToTick(
-    POSITION_DEFAULTS.stopPctOfVisibleRange * range,
-    tick,
-  );
-  risk = Math.max(risk, tick);
-  const stop = snapToTick(isLong ? entry - risk : entry + risk, tick);
-  const target = isLong
-    ? entry + POSITION_DEFAULTS.rr * risk
-    : entry - POSITION_DEFAULTS.rr * risk;
-  const tEnd =
-    clickTimestamp +
-    POSITION_DEFAULTS.widthBars * (intervalMs > 0 ? intervalMs : 1);
-  return [
-    { timestamp: clickTimestamp, value: entry },
-    { timestamp: tEnd, value: snapToTick(target, tick) },
-    { timestamp: tEnd, value: stop },
-  ];
-}
-
-/**
  * 繪製共用數學（Phase B §4.2：draw-end 與 draw 預覽同一來源）。
  * 由進場價與止盈候選價推導：side = sign(TP − entry)（等於進場時視
- * 為 Long）、磁吸後的目標價、預設停損（進場 ∓ 可視範圍 3%，至少
- * 1 tick）。預覽與提交用同一函式，兩者永遠一致。
+ * 為 Long）、磁吸後的目標價、預設停損＝進場 ∓ (TP−進場)/2（預設
+ * 1:2R，snap 到 tick、至少 1 tick）；TP 距離為 0 時 fallback 為可視
+ * 範圍 3% 規則。預覽與提交用同一函式，兩者永遠一致。
  */
 export function positionDrawTargets(
   entryValue: number,
@@ -446,15 +409,22 @@ export function positionDrawTargets(
   const entry = snapToTick(entryValue, tick);
   const target = snapToTick(tpValue, tick);
   const isLong = target >= entry;
-  const range =
-    visibleRange && visibleRange.max > visibleRange.min
-      ? visibleRange.max - visibleRange.min
-      : Math.abs(entry);
-  let risk = snapToTick(
-    POSITION_DEFAULTS.stopPctOfVisibleRange * range,
-    tick,
-  );
-  risk = Math.max(risk, tick);
+  const reward = Math.abs(target - entry);
+  let risk: number;
+  if (reward > 0) {
+    // 預設 1:2R（Ryan 2026-12-01：「預設1:2R」；§4.2 止損依預設比例建立）。
+    risk = Math.max(snapToTick(reward / POSITION_DEFAULTS.rr, tick), tick);
+  } else {
+    // TP == entry：無獎勵距離可對半，fallback 為可視範圍 3% 規則。
+    const range =
+      visibleRange && visibleRange.max > visibleRange.min
+        ? visibleRange.max - visibleRange.min
+        : Math.abs(entry);
+    risk = Math.max(
+      snapToTick(POSITION_DEFAULTS.stopPctOfVisibleRange * range, tick),
+      tick,
+    );
+  }
   const stop = isLong ? entry - risk : entry + risk;
   return { entry, target, stop, isLong };
 }

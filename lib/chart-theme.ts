@@ -1482,11 +1482,11 @@ export function registerPositionOverlays(): void {
       if (coordinates.length === 2) {
         // ---- Draw preview (Phase B §4.2 step 2): entry = the
         // committed first click, TP = the live preview point, SL =
-        // the default 3% rule — the same positionDrawTargets the
-        // draw-end commit uses, so the preview and the committed
-        // position can never disagree. The stop pixel is derived
-        // from the price scale (convertToPixel at the entry
-        // timestamp; only the y is used).
+        // entry ∓ (TP−entry)/2 (default 1:2R) — the same
+        // positionDrawTargets the draw-end commit uses, so the
+        // preview and the committed position can never disagree.
+        // The stop pixel is derived from the price scale
+        // (convertToPixel at the entry timestamp; only the y is used).
         const p0 = overlay.points[0];
         const p1 = overlay.points[1];
         if (p0?.value === undefined || p1?.value === undefined) {
