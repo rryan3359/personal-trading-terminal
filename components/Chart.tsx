@@ -58,6 +58,7 @@ import ChartContextMenu, {
   type ContextMenuItem,
 } from '@/components/ChartContextMenu';
 import ChartLegend from '@/components/ChartLegend';
+import ReplayBar, { IDLE_REPLAY } from '@/components/ReplayBar';
 import DrawingSelectionToolbar, {
   BarGearIcon,
   type DrawingSelectionToolbarHandle,
@@ -87,6 +88,7 @@ import {
 import {
   createChartEngine,
   type ChartEngine,
+  type ReplayState,
 } from '@/lib/chart-engine';
 import {
   createInteractionModeController,
@@ -569,6 +571,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const objectListToggleRef = useRef<HTMLButtonElement | null>(null);
   /** Shown when the current symbol's init load delivered no bars. */
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** K-line replay state (IDLE_REPLAY when replay is off). */
+  const [replay, setReplay] = useState<ReplayState>(IDLE_REPLAY);
+  const [replayPicking, setReplayPicking] = useState(false);
   /**
    * G-12: user-visible save failure (corrupt store / failed write).
    * Shown once per failure in the same banner style as loadError,
@@ -1039,6 +1044,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       onConnectionStatus: (status) => onConnectionStatusRef.current?.(status),
       onLoadError: setLoadError,
       onLastKline: setLastKline,
+      onReplayState: setReplay,
       onInitLoad: () => drawingController.restoreDrawings(),
       onSymbolIntervalChange: (prev) => {
         // Save the old chart's drawings before wiping them.
@@ -1064,6 +1070,59 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // ---- replay start picking -------------------------------------------
+  // While picking, the next chart click chooses the replay start bar.
+  // Deviation from the pasted patch (see impl-report.md): the patch
+  // read `crosshair.getHover().kline` on 'click' — that API exists,
+  // but the hover is published through a rAF throttle so it can lag
+  // the cursor by a frame, and a 'click' handler alone cannot stop
+  // the earlier pointerdown from reaching the drawing controller (a
+  // picking click with a draw tool armed would place a point; in
+  // Eraser mode it would delete a line). Instead the press itself is
+  // swallowed in the capture phase, and the bar is resolved
+  // synchronously from the click coordinates via convertFromPixel
+  // (same pattern as the paste-to-cursor anchor below) +
+  // getDataList. No preventDefault: canceling pointerdown would
+  // suppress the compatibility click event this handler relies on.
+  // The ReplayBar is a sibling of the container, never inside it,
+  // so its buttons never reach these listeners.
+  useEffect(() => {
+    if (!replayPicking) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const onPointerDown = (e: PointerEvent) => {
+      e.stopPropagation();
+    };
+    const onClick = (e: MouseEvent) => {
+      const chart = engineRef.current?.getChart();
+      if (!chart) return;
+      e.stopPropagation();
+      const rect = el.getBoundingClientRect();
+      const last = crosshairRef.current?.getLastPoint() ?? null;
+      const raw = chart.convertFromPixel(
+        [{ x: e.clientX - rect.left, y: e.clientY - rect.top }],
+        last?.paneId ? { paneId: last.paneId } : undefined,
+      );
+      const p = Array.isArray(raw) ? raw[0] : raw;
+      const idx = p?.dataIndex;
+      const list = chart.getDataList();
+      if (idx === undefined || idx < 0 || idx >= list.length) return;
+      setReplayPicking(false);
+      engineRef.current?.startReplay(list[idx].timestamp);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setReplayPicking(false);
+    };
+    el.addEventListener('pointerdown', onPointerDown, true);
+    el.addEventListener('click', onClick, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      el.removeEventListener('pointerdown', onPointerDown, true);
+      el.removeEventListener('click', onClick, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [replayPicking]);
 
   // ---- symbol / interval switch ----------------------------------------
 
@@ -2181,6 +2240,19 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         downColor={appearance.candleDownColor}
         labelColor={appearance.axisTextColor}
         indicatorTick={indicatorTick}
+      />
+      {/* K-line replay controls (top centre): pick a start bar, play /
+          step through the bars after it, or exit back to live data. */}
+      <ReplayBar
+        replay={replay}
+        picking={replayPicking}
+        onPick={() => setReplayPicking(true)}
+        onCancelPick={() => setReplayPicking(false)}
+        onPlay={() => engineRef.current?.playReplay()}
+        onPause={() => engineRef.current?.pauseReplay()}
+        onStep={() => engineRef.current?.stepReplay()}
+        onSpeed={(ms) => engineRef.current?.setReplaySpeed(ms)}
+        onExit={() => engineRef.current?.stopReplay()}
       />
       {/* Top-right corner: chart settings gear + object list toggle
           (Phase 2 Step 5, G-07/G-08). The legend owns the top-left

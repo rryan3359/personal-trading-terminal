@@ -94,6 +94,14 @@ import {
 import type { CrosshairController } from '@/lib/chart-crosshair';
 import type { InteractionMode } from './chart-interaction-mode';
 
+export interface ReplayState {
+  active: boolean;
+  playing: boolean;
+  atEnd: boolean;
+  speedMs: number;
+  lastTs: number | null;
+}
+
 export interface ChartEngineOptions {
   getSymbol: () => string;
   getInterval: () => Interval;
@@ -108,6 +116,8 @@ export interface ChartEngineOptions {
   onLoadError: (message: string | null) => void;
   /** Last loaded / live candle for the legend. */
   onLastKline: (kline: KLineData | null) => void;
+  /** Replay state updates (active / playing / atEnd / speed / lastTs). */
+  onReplayState?: (s: ReplayState) => void;
   /** Called after a successful init load: restore the view's drawings. */
   onInitLoad: () => void;
   /**
@@ -154,6 +164,13 @@ export interface ChartEngine {
    * double-click and resetView, like any manual range.
    */
   setPriceRange: (realFrom: number, realTo: number) => void;
+  /** K-line replay: start at a bar, play / pause / step / speed / stop. */
+  startReplay: (ts: number) => void;
+  playReplay: () => void;
+  pauseReplay: () => void;
+  stepReplay: () => void;
+  setReplaySpeed: (ms: number) => void;
+  stopReplay: () => void;
   dispose: () => void;
 }
 
@@ -308,6 +325,12 @@ const NULL_ENGINE: ChartEngine = {
   applyRange: () => {},
   resetView: () => {},
   setPriceRange: () => {},
+  startReplay: () => {},
+  playReplay: () => {},
+  pauseReplay: () => {},
+  stepReplay: () => {},
+  setReplaySpeed: () => {},
+  stopReplay: () => {},
   dispose: () => {},
 };
 
@@ -328,6 +351,23 @@ export function createChartEngine(
    * new one. F3 fix.
    */
   let loadEpoch = 0;
+  /** K-line replay state (null cursor = replay off / live mode). */
+  let replayCursor: number | null = null;
+  let replayLastTs: number | null = null;
+  let replayBuffer: KLineData[] = [];
+  let replayEnded = false;
+  let replayFetching = false;
+  let replayTimer: ReturnType<typeof setInterval> | null = null;
+  let replaySpeedMs = 1000;
+  let replayGen = 0;
+  const emitReplay = () =>
+    opts.onReplayState?.({
+      active: replayCursor !== null,
+      playing: replayTimer !== null,
+      atEnd: replayEnded && replayBuffer.length === 0,
+      speedMs: replaySpeedMs,
+      lastTs: replayLastTs,
+    });
   /** Last time onLastTick was reported (throttle: at most once a second). */
   let lastTickReport = 0;
   /** Last applied symbol/interval (first setSymbolInterval call only records it). */
@@ -1274,6 +1314,14 @@ export function createChartEngine(
       // generation's init load synchronously; verified against the
       // installed klinecharts 10.1.1 bundle, StoreImp.resetData).
       const epoch = loadEpoch;
+      // During replay the chart is frozen at the replay cursor: never
+      // load newer bars past it (a 'backward' load would append live
+      // bars beyond the replay point).
+      const replaying = replayCursor !== null;
+      if (replaying && type === 'backward') {
+        callback([], { backward: false });
+        return;
+      }
       try {
         const params = new URLSearchParams({
           source: 'binance',
@@ -1281,6 +1329,11 @@ export function createChartEngine(
           interval: opts.getInterval(),
           limit: String(HISTORY_LIMIT),
         });
+        // Replay init load ends at the picked start bar (endTime is
+        // inclusive, so the last loaded bar IS the replay start bar).
+        if (replaying && type === 'init') {
+          params.set('endTime', String(replayCursor));
+        }
         if (type === 'backward' && timestamp) {
           // Newer than the newest loaded bar. Binance startTime is
           // inclusive, so +1ms excludes the boundary bar itself.
@@ -1314,6 +1367,17 @@ export function createChartEngine(
             return;
           }
           initOk = true;
+          // Replay init: the last loaded bar is the replay start bar
+          // (klines is non-empty here — the empty case returned above).
+          // Prime the forward buffer with the bars after it.
+          if (replayCursor !== null) {
+            replayLastTs = klines[klines.length - 1].timestamp;
+            replayBuffer = [];
+            replayEnded = false;
+            replayFetching = false;
+            void fetchReplayPage();
+            emitReplay();
+          }
           opts.onLoadError(null);
           opts.onLastKline(klines[klines.length - 1]);
           callback(klines, { backward: false, forward: hasMore });
@@ -1339,6 +1403,14 @@ export function createChartEngine(
     },
     subscribeBar: ({ callback }) => {
       liveCallback = callback;
+      // Replay mode: no live socket — bars are fed one by one from
+      // the replay buffer (stepOnce) through liveCallback.
+      if (replayCursor !== null) {
+        socket?.disconnect();
+        socket = null;
+        opts.onConnectionStatus?.('closed');
+        return;
+      }
       socket?.disconnect();
       // The last init load delivered no data (unknown/delisted symbol):
       // do not open a socket that can never receive candles.
@@ -1372,6 +1444,136 @@ export function createChartEngine(
     },
   };
   chart.setDataLoader(dataLoader);
+
+  // ---- K-line replay -------------------------------------------------
+  // State lives in replayCursor (null = live) + replayBuffer (bars
+  // after the cursor, fetched ahead in pages). Playback feeds bars to
+  // the chart through liveCallback — the same callback the live socket
+  // uses — so the chart treats each replayed bar as a live update.
+  const clearReplayTimer = () => {
+    if (replayTimer !== null) {
+      clearInterval(replayTimer);
+      replayTimer = null;
+    }
+  };
+  const resetReplayState = () => {
+    clearReplayTimer();
+    replayGen += 1;
+    replayCursor = null;
+    replayLastTs = null;
+    replayBuffer = [];
+    replayEnded = false;
+    replayFetching = false;
+  };
+  const reloadData = () => {
+    if (!chart) return;
+    loadEpoch += 1;
+    chart.setDataLoader({ ...dataLoader });
+  };
+  const fetchReplayPage = async (): Promise<void> => {
+    if (replayFetching || replayEnded || replayLastTs === null) return;
+    replayFetching = true;
+    const gen = replayGen;
+    const from =
+      (replayBuffer.length > 0
+        ? replayBuffer[replayBuffer.length - 1].timestamp
+        : replayLastTs) + 1;
+    try {
+      const params = new URLSearchParams({
+        source: 'binance',
+        symbol: opts.getSymbol(),
+        interval: opts.getInterval(),
+        limit: String(HISTORY_LIMIT),
+        startTime: String(from),
+      });
+      const res = await fetch(`/api/klines?${params.toString()}`);
+      let ks: KLineData[];
+      if (res.ok) {
+        const json = (await res.json()) as { klines: KLineData[] };
+        ks = json.klines ?? [];
+      } else {
+        // The route answers 502 kind:'empty' when the provider returns
+        // zero bars — for a forward page that is the normal end-of-data
+        // signal (the picked bar is the latest), not a failure. Treat
+        // it as an empty page so replay ends cleanly; without this the
+        // catch below kills the timer with atEnd stuck false (the
+        // picked-latest-bar case never reaches the end). Any other
+        // failure still throws and pauses (see catch).
+        const errJson = (await res
+          .json()
+          .catch(() => null)) as { kind?: string } | null;
+        if (errJson?.kind === 'empty') {
+          ks = [];
+        } else {
+          throw new Error(`klines API ${res.status}`);
+        }
+      }
+      if (gen !== replayGen) return;
+      replayBuffer.push(...ks);
+      if (ks.length < HISTORY_LIMIT) replayEnded = true;
+    } catch {
+      if (gen === replayGen) pauseReplay();
+    } finally {
+      if (gen === replayGen) {
+        replayFetching = false;
+        emitReplay();
+      }
+    }
+  };
+  const stepOnce = (): boolean => {
+    const bar = replayBuffer.shift();
+    if (!bar) {
+      void fetchReplayPage();
+      return false;
+    }
+    replayLastTs = bar.timestamp;
+    liveCallback?.(bar);
+    opts.onLastKline(bar);
+    if (replayBuffer.length < 50) void fetchReplayPage();
+    return true;
+  };
+  const pauseReplay = () => {
+    clearReplayTimer();
+    emitReplay();
+  };
+  const startTimer = () => {
+    clearReplayTimer();
+    replayTimer = setInterval(() => {
+      stepOnce();
+      if (replayEnded && replayBuffer.length === 0) pauseReplay();
+      else emitReplay();
+    }, replaySpeedMs);
+  };
+  const playReplay = () => {
+    if (replayCursor === null || replayTimer !== null) return;
+    if (replayEnded && replayBuffer.length === 0) return;
+    startTimer();
+    emitReplay();
+  };
+  const stepReplay = () => {
+    if (replayCursor === null) return;
+    clearReplayTimer();
+    stepOnce();
+    emitReplay();
+  };
+  const setReplaySpeed = (ms: number) => {
+    replaySpeedMs = ms;
+    if (replayTimer !== null) startTimer();
+    emitReplay();
+  };
+  const startReplay = (ts: number) => {
+    if (!chart) return;
+    resetReplayState();
+    replayCursor = ts;
+    emitReplay();
+    reloadData();
+  };
+  const stopReplay = () => {
+    if (replayCursor === null) return;
+    resetReplayState();
+    emitReplay();
+    reloadData();
+  };
 
   resizeObserver = new ResizeObserver(() => chart?.resize());
   resizeObserver.observe(container);
@@ -1407,6 +1609,11 @@ export function createChartEngine(
       // sit inside the change branch — setSymbolInterval also re-runs without a
       // change (dev double-invoke), and incrementing there would orphan
       // the in-flight load with no replacement load issued.
+      // A symbol/interval switch exits replay: the new view loads live.
+      if (replayCursor !== null) {
+        resetReplayState();
+        emitReplay();
+      }
       loadEpoch += 1;
     }
     prevSymbolInterval = { symbol, interval };
@@ -1575,6 +1782,10 @@ export function createChartEngine(
       'onCrosshairChange',
       opts.crosshair.handleCrosshairChange,
     );
+    // Stop any replay playback; bump the generation so in-flight
+    // replay fetches drop their results instead of touching state.
+    clearReplayTimer();
+    replayGen += 1;
     socket?.disconnect();
     socket = null;
     liveCallback = null;
@@ -1590,6 +1801,12 @@ export function createChartEngine(
     applyRange,
     resetView,
     setPriceRange,
+    startReplay,
+    playReplay,
+    pauseReplay,
+    stepReplay,
+    setReplaySpeed,
+    stopReplay,
     dispose: disposeEngine,
   };
 }
