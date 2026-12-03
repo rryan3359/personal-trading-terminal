@@ -14,7 +14,16 @@ export interface Kline {
   low: number;
   close: number;
   volume: number;
+  /**
+   * True when the candle's period has fully elapsed (the bar is closed and
+   * will not change). False / undefined means forming or unknown. Extra
+   * fields are ignored by klinecharts and by getBars, so this is additive.
+   */
+  closed?: boolean;
 }
+
+/** Market a symbol belongs to. US/TW are equities (Phase 3+); CRYPTO is Binance. */
+export type Market = 'US' | 'TW' | 'CRYPTO';
 
 /** Data source ids. Only `binance` is implemented in Phase 1. */
 export type DataSourceId = 'binance' | 'bybit' | 'hyperliquid' | 'yahoo';
@@ -99,4 +108,10 @@ export interface KlinesResponse {
   symbol: string;
   interval: Interval;
   klines: Kline[];
+  /**
+   * True when the payload was served from cache after an upstream failure
+   * (the data is the last good snapshot, not live). Absent/false = live.
+   * The frontend does not display this yet (Phase 3+); getBars ignores it.
+   */
+  stale?: boolean;
 }

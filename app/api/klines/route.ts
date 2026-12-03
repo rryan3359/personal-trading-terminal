@@ -9,12 +9,19 @@
  *   startTime — optional, ms timestamp (inclusive lower bound, for newer bars)
  *   endTime   — optional, ms timestamp (inclusive upper bound, for history)
  *
- * Returns: { source, symbol, interval, klines: Kline[] }
- * Errors: 400 on bad params, 502 when the upstream source fails.
+ * Returns: { source, symbol, interval, klines: Kline[], stale: boolean }
+ *   stale is true only when the payload was served from cache after an
+ *   upstream failure (last good snapshot, not live). The frontend does not
+ *   display it yet (Phase 3+); getBars ignores it.
+ * Errors: 400 on bad params, 502 when the upstream source fails
+ *   ({ error: 'upstream_error', kind, message }) or returns no usable bars
+ *   ({ error: 'no_data', kind: 'empty' }) — upstream failure and no-data
+ *   are distinct so the caller can tell them apart.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { fetchKlines } from '@/lib/datasources';
+import { fetchKlinesWithMeta } from '@/lib/datasources';
+import { isProviderError } from '@/lib/datasources/provider';
 import { isInterval, type DataSourceId, type Interval } from '@/lib/types';
 
 // No `dynamic` export: with `cacheComponents` enabled (next.config.ts),
@@ -92,7 +99,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const klines = await fetchKlines({
+    const { klines, stale } = await fetchKlinesWithMeta({
       source: source as DataSourceId,
       symbol,
       interval: interval as Interval,
@@ -100,11 +107,25 @@ export async function GET(request: NextRequest) {
       startTime,
       endTime,
     });
-    return NextResponse.json({ source, symbol, interval, klines });
+    if (klines.length === 0) {
+      // The provider contract forbids empty results, so this is a
+      // defence-in-depth path; it must never be read as "no data".
+      return NextResponse.json(
+        { error: 'no_data', kind: 'empty', message: `no usable bars for ${symbol} ${interval}` },
+        { status: 502 },
+      );
+    }
+    return NextResponse.json({ source, symbol, interval, klines, stale });
   } catch (err) {
+    if (isProviderError(err)) {
+      return NextResponse.json(
+        { error: 'upstream_error', kind: err.kind, message: err.message.slice(0, 300) },
+        { status: 502 },
+      );
+    }
     const message = err instanceof Error ? err.message : 'upstream request failed';
     return NextResponse.json(
-      { error: 'upstream error', message: message.slice(0, 300) },
+      { error: 'upstream_error', kind: 'unknown', message: message.slice(0, 300) },
       { status: 502 },
     );
   }
