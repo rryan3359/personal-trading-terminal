@@ -91,6 +91,12 @@ export default function Home() {
   const [interval, setInterval] = useState<Interval>(DEFAULT_INTERVAL);
   /** Data source for the chart ('binance' crypto / 'yahoo' TW-US stocks). */
   const [source, setSource] = useState<DataSourceId>('binance');
+  /** Mirror of `source` for stale closures: the hydrate
+   *  fetchSymbolList callback resolves ~1s after mount and must read
+   *  the CURRENT source, not the mount-time snapshot (see the guard
+   *  below — a fast switch to a stock before it resolves used to
+   *  reset the symbol to BTCUSDT while source stayed 'yahoo'). */
+  const sourceRef = useRef<DataSourceId>('binance');
   const [watchlist, setWatchlist] = useState<string[]>(DEFAULT_WATCHLIST);
   /** TW/US tickers on the stock watchlist (Yahoo Finance source). */
   const [stockWatchlist, setStockWatchlist] = useState<string[]>([]);
@@ -222,9 +228,14 @@ export default function Home() {
         return kept.length > 0 ? kept : DEFAULT_WATCHLIST;
       });
       // Only validate the current symbol against Binance when the
-      // restored view is a Binance one — a Yahoo stock (2330, NVDA)
-      // is not on Binance and must not be reset to BTCUSDT.
-      if (restoredSource === 'binance') {
+      // CURRENT source is Binance — a Yahoo stock (2330, NVDA) is
+      // not on Binance and must not be reset to BTCUSDT. Guard on
+      // sourceRef, not the mount-time `restoredSource` snapshot: if
+      // the user switches to a stock before this fetch resolves
+      // (~1.2–1.6s), the snapshot still says 'binance' while the
+      // symbol is already 2330, and resetting it to BTCUSDT with
+      // source still 'yahoo' loads (yahoo, BTCUSDT) → 502 + banner.
+      if (sourceRef.current === 'binance') {
         setSymbol((prev) =>
           isKnownSymbol(list, prev) ? prev : DEFAULT_SYMBOL,
         );
@@ -237,6 +248,12 @@ export default function Home() {
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // Persist state changes (skip until the first load has run).
+  // Keep sourceRef in step with `source` so stale closures (the
+  // hydrate fetchSymbolList callback above) always see the current
+  // source, including switches made before that fetch resolves.
+  useEffect(() => {
+    sourceRef.current = source;
+  }, [source]);
   useEffect(() => {
     if (!hydrated) return;
     saveString(STORAGE_KEYS.lastSymbol, symbol);
@@ -572,6 +589,7 @@ export default function Home() {
           <div className="hidden md:block">
           <StatusBar
             symbol={symbol}
+            source={source}
             interval={interval}
             connectionStatus={connectionStatus}
             lastTickAt={lastTickAt}

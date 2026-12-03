@@ -4,9 +4,12 @@
  * StatusBar.tsx — bottom status bar (TradingView-style), below the
  * range bar. Three sections:
  *
- *   Left:   symbol · exchange · interval (e.g. BTCUSDT · Binance · 15分)
+ *   Left:   symbol · exchange · interval (e.g. BTCUSDT · Binance · 15分;
+ *           Yahoo views read "Yahoo Finance" instead of "Binance")
  *   Middle: browser timezone + local clock, and a UTC clock
- *   Right:  data source + Binance WS status + last tick time
+ *   Right:  data source + connection status + last tick time
+ *           ("Binance WS" for Binance, "Yahoo 輪詢" for Yahoo — the
+ *           status text itself is source-agnostic)
  *
  * The clock here is the single clock of the bottom area: the old
  * RangeBar clock was removed and merged into this bar (one interval,
@@ -17,12 +20,14 @@
  */
 
 import { useEffect, useState } from 'react';
-import { INTERVAL_LABELS, type Interval } from '@/lib/types';
+import { INTERVAL_LABELS, type DataSourceId, type Interval } from '@/lib/types';
 import { STATUS_META } from '@/components/Toolbar';
 import type { BinanceSocketStatus } from '@/lib/ws/binance';
 
 export interface StatusBarProps {
   symbol: string;
+  /** Data source for the labels ('binance' / 'yahoo'). */
+  source: DataSourceId;
   interval: Interval;
   connectionStatus: BinanceSocketStatus;
   /** Wall-clock ms of the last live tick, or null before the first tick. */
@@ -41,6 +46,7 @@ function formatHMS(d: Date, utc: boolean): string {
 
 export default function StatusBar({
   symbol,
+  source,
   interval,
   connectionStatus,
   lastTickAt,
@@ -67,7 +73,7 @@ export default function StatusBar({
   return (
     <div className="flex h-7 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-t border-tv-border bg-tv-workspace px-2 text-[11px] text-tv-muted">
       <span className="min-w-0 shrink truncate" data-testid="status-symbol">
-        {symbol} · Binance · {INTERVAL_LABELS[interval]}
+        {symbol} · {source === 'yahoo' ? 'Yahoo Finance' : 'Binance'} · {INTERVAL_LABELS[interval]}
       </span>
       <span className="hidden h-3 w-px shrink-0 bg-tv-border md:block" aria-hidden="true" />
       <span className="hidden shrink-0 font-mono tabular-nums md:block" data-testid="status-clock">
@@ -84,7 +90,7 @@ export default function StatusBar({
         className="ml-auto flex shrink-0 items-center gap-1.5"
         data-testid="status-connection"
       >
-        <span>Binance WS</span>
+        <span>{source === 'yahoo' ? 'Yahoo 輪詢' : 'Binance WS'}</span>
         <span className={`h-2 w-2 rounded-full ${status.dot}`} />
         <span>{status.text}</span>
         <span className="hidden font-mono tabular-nums sm:inline">最後 tick {lastTickText}</span>
