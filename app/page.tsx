@@ -183,6 +183,11 @@ export default function Home() {
   /** Mobile tab: chart (home) or the full-page watchlist. NOT
    *  persisted — the app always lands on the chart after reload. */
   const [mobileTab, setMobileTab] = useState<MobileTab>('chart');
+  /** Mobile bottom bar open (2026-12-04, Ryan): entering the chart
+   *  must NOT show the bottom toolbar — it only appears when the
+   *  top-right chevron is tapped (TV). NOT persisted: every entry
+   *  to the chart tab starts hidden (switchMobileTab resets it). */
+  const [mobileBottomBarOpen, setMobileBottomBarOpen] = useState(false);
   /** Desktop watchlist panel collapsed to a narrow rail (md+) —
    *  persisted in localStorage (`ptt:watchlist-collapsed`).
    *  Mobile is unaffected: the drawer always opens expanded. */
@@ -465,9 +470,13 @@ export default function Home() {
     setActiveRange(null);
   }, []);
 
-  /** Switch the mobile tab; transient overlays close with it. */
+  /** Switch the mobile tab; transient overlays close with it.
+   *  Entering the chart tab always hides the bottom bar (Ryan
+   *  2026-12-04: it only appears when the top-right chevron is
+   *  tapped). */
   const switchMobileTab = useCallback((tab: MobileTab) => {
     setMobileTab(tab);
+    if (tab === 'chart') setMobileBottomBarOpen(false);
     setMobileSheet(null);
     setDrawingSheetOpen(false);
     setMobileWatchlistOpen(false);
@@ -777,7 +786,9 @@ export default function Home() {
             />
             {/* Mobile (<md): TV-style top bar over the chart —
                 left [icon symbol | green dot interval badge],
-                right circular chevron to collapse / expand it.
+                right circular chevron to show / hide the bottom
+                bar (2026-12-04: the bar is hidden on chart entry
+                and only appears when this chevron is tapped).
                 The bottom bar lives in MobileBottomBar below the
                 chart row — it no longer overlays the chart. */}
             <MobileTopBar
@@ -786,6 +797,16 @@ export default function Home() {
               onOpenSymbolList={() => setMobileSheet('symbol')}
               onOpenIntervalSheet={() => setMobileSheet('interval')}
               onLogout={handleLogout}
+              bottomBarOpen={mobileBottomBarOpen}
+              onToggleBottomBar={() => {
+                if (mobileBottomBarOpen) {
+                  // Hiding the bar closes the overlays its buttons
+                  // opened (same rule as switching tabs).
+                  setMobileSheet(null);
+                  setDrawingSheetOpen(false);
+                }
+                setMobileBottomBarOpen(!mobileBottomBarOpen);
+              }}
             />
           </div>
           {/* Desktop only: hidden on mobile, the chart fills to the
@@ -869,10 +890,12 @@ export default function Home() {
           symbol/interval capsule (left, flexible) + actions capsule
           (right, compact). A real flex row, not an overlay, so the
           chart's volume pane and time axis stay fully visible.
-          Hidden on desktop, and hidden on mobile on the watchlist
-          tab (the bottom nav + mini bar stay). */}
+          Hidden on desktop, hidden on mobile on the watchlist tab
+          (the bottom nav + mini bar stay), and hidden on the chart
+          tab until the top-right chevron shows it (2026-12-04,
+          Ryan / TV behaviour). */}
       <div
-        className={`shrink-0 ${mobileTab === 'watchlist' ? 'max-md:hidden' : ''}`}
+        className={`shrink-0 ${mobileTab === 'watchlist' || !mobileBottomBarOpen ? 'max-md:hidden' : ''}`}
       >
       <MobileBottomBar
         symbol={symbol}

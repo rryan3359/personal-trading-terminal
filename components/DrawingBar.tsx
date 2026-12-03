@@ -802,9 +802,17 @@ const DEFAULT_COMPACT_TOOLS: DrawingTool[] = [
 /** Floating tools bar position (mobile), persisted in localStorage. */
 const FLOATING_TOOLS_POS_KEY = 'ptt:mobile-tools-pos';
 /** Bar width (px) and the bottom clearance (px) the drag clamp keeps
- *  free so the bar can never cover the bottom capsules. */
+ *  free so the bar can never cover the bottom stack (bottom bar +
+ *  mini quote bar + bottom nav ≈ 190px on a phone; 200 leaves a
+ *  small margin). The clearance applies to the bar's BOTTOM edge —
+ *  see clampFloatPos, which subtracts the measured bar height. */
 const FLOAT_W = 40;
-const FLOAT_BOTTOM_CLEAR = 140;
+const FLOAT_BOTTOM_CLEAR = 200;
+/** Pre-measure bar-height estimate (px) for the clamp before the
+ *  first render measures the real height: grip + cursor + 3 default
+ *  tools + magnet + hide/lock/clear + undo/redo + ⋯ ≈ 500px. The
+ *  post-mount re-clamp effect corrects it with the real height. */
+const FLOAT_BAR_HEIGHT_ESTIMATE = 500;
 /** Whole-bar drag (2026-12-03): the floating bars drag from anywhere
  *  on the body, not just the grip. A press only becomes a drag after
  *  the pointer moves past this threshold, so plain taps still reach
@@ -832,18 +840,29 @@ function saveFloatingToolsPos(p: { x: number; y: number }): void {
 }
 
 /** Clamp a floating-bar position into the viewport (keeps the bar
- *  fully visible and clear of the bottom capsules). */
-function clampFloatPos(p: { x: number; y: number }): {
+ *  fully visible and clear of the bottom stack). Height-aware
+ *  (2026-12-04 fix: the old clamp only limited the bar's TOP to
+ *  innerHeight − 140, so a ~500px bar hung over the bottom bar and
+ *  covered the symbol pill's first characters — Ryan's screenshot
+ *  showed "8027" as "027"). barH is the measured bar height
+ *  (0 = not measured yet → the 500px estimate). Returns the same
+ *  object when nothing changed, so re-clamp effects never loop. */
+function clampFloatPos(
+  p: { x: number; y: number },
+  barH = 0,
+): {
   x: number;
   y: number;
 } {
-  return {
+  const h = barH > 0 ? barH : FLOAT_BAR_HEIGHT_ESTIMATE;
+  const next = {
     x: Math.min(Math.max(0, p.x), Math.max(0, window.innerWidth - FLOAT_W)),
     y: Math.min(
       Math.max(0, p.y),
-      Math.max(0, window.innerHeight - FLOAT_BOTTOM_CLEAR),
+      Math.max(0, window.innerHeight - FLOAT_BOTTOM_CLEAR - h),
     ),
   };
+  return next.x === p.x && next.y === p.y ? p : next;
 }
 
 /** Floating tools bar position (desktop), persisted in localStorage
@@ -1634,10 +1653,29 @@ export default function DrawingBar({
   // Keep the floating bar inside the viewport on resize / rotation.
   useEffect(() => {
     const onResize = () =>
-      setFloatPos((prev) => (prev ? clampFloatPos(prev) : prev));
+      setFloatPos((prev) =>
+        prev
+          ? clampFloatPos(prev, floatBarRef.current?.offsetHeight ?? 0)
+          : prev,
+      );
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // Re-clamp the mobile bar once its height is known (after the
+  // first render) and whenever the favorites change (the bar grows
+  // / shrinks with the tool count). This also pulls up a stored
+  // position that was saved too low before the height-aware clamp
+  // (a too-low stored position is exactly what covered the symbol
+  // pill on Ryan's phone). clampFloatPos returns the same object
+  // when nothing changed, so this never loops.
+  useEffect(() => {
+    setFloatPos((prev) =>
+      prev
+        ? clampFloatPos(prev, floatBarRef.current?.offsetHeight ?? 0)
+        : prev,
+    );
+  }, [floatPos, favorites.length]);
 
   // Desktop floating bar: position on mount (saved position, else
   // the LEFT-edge default at ~35% down, same as mobile), clamped
@@ -1725,10 +1763,13 @@ export default function DrawingBar({
       }
       d.started = true;
     }
-    const next = clampFloatPos({
-      x: d.origX + e.clientX - d.startX,
-      y: d.origY + e.clientY - d.startY,
-    });
+    const next = clampFloatPos(
+      {
+        x: d.origX + e.clientX - d.startX,
+        y: d.origY + e.clientY - d.startY,
+      },
+      floatBarRef.current?.offsetHeight ?? 0,
+    );
     floatPosRef.current = next;
     setFloatPos(next);
   };

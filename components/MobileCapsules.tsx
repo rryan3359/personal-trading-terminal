@@ -10,7 +10,11 @@
  *
  *   MobileTopBar — TV-style top bar, an absolute overlay across
  *   the chart's top: left [icon symbol | green dot interval
- *   badge], right circular chevron to collapse / expand it.
+ *   badge], right circular chevron to show / hide the bottom bar
+ *   (TV: the bottom toolbar is hidden on chart entry and only
+ *   appears when the chevron is tapped; the top pill itself always
+ *   stays). The chevron points down while the bottom bar is hidden
+ *   and up while it is shown.
  *   MobileBottomBar (default export) — a real flex row BELOW the
  *   chart row (page.tsx renders it under the chart, above the
  *   home-indicator safe area): a TV-proportioned [symbol |
@@ -1357,17 +1361,17 @@ function animateCapsuleText(
  * tap the interval to open the interval sheet. Rendered inside the
  * chart container by page.tsx; unchanged position.
  */
-/** Top-bar collapse persistence (mount-sync: read in an effect so
- *  SSR never touches window). */
-const TOPBAR_COLLAPSED_KEY = 'ptt:topbar-collapsed';
-
 /**
  * Mobile top bar (TV-style, f_001): a full-width bar over the
  * chart's top — left [icon symbol | green dot interval badge],
- * right circular chevron that collapses / expands the bar. No TV
- * logo. Tapping the symbol opens the centre symbol list; tapping
- * the interval opens the centre interval list. Collapsed state
- * persists in localStorage.
+ * right circular chevron that shows / hides the bottom bar
+ * (2026-12-04: Ryan — entering the chart must NOT show the bottom
+ * toolbar; it only appears when the top-right chevron is tapped,
+ * TV behaviour. The chevron used to collapse the top bar itself;
+ * that is gone — the top pill always stays, matching TV, where the
+ * symbol header and the bottom toolbar are visible together).
+ * No TV logo. Tapping the symbol opens the centre symbol list;
+ * tapping the interval opens the centre interval list.
  */
 export function MobileTopBar({
   symbol,
@@ -1375,6 +1379,8 @@ export function MobileTopBar({
   onOpenSymbolList,
   onOpenIntervalSheet,
   onLogout,
+  bottomBarOpen,
+  onToggleBottomBar,
 }: {
   symbol: string;
   interval: Interval;
@@ -1382,80 +1388,52 @@ export function MobileTopBar({
   onOpenIntervalSheet: () => void;
   /** Log out: clear the session cookie and return to /login. */
   onLogout: () => void;
+  /** Whether the mobile bottom bar is currently shown. */
+  bottomBarOpen: boolean;
+  /** Toggle the mobile bottom bar (the chevron's job). */
+  onToggleBottomBar: () => void;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
-  /* eslint-disable react-hooks/set-state-in-effect -- one-time mount
-     sync from localStorage (an external system); a lazy initializer
-     would read window during SSR and mismatch hydration. */
-  useEffect(() => {
-    try {
-      setCollapsed(
-        window.localStorage.getItem(TOPBAR_COLLAPSED_KEY) === '1',
-      );
-    } catch {
-      // Non-fatal.
-    }
-  }, []);
-  /* eslint-enable react-hooks/set-state-in-effect */
-  const toggleCollapsed = () => {
-    setCollapsed((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(
-          TOPBAR_COLLAPSED_KEY,
-          next ? '1' : '0',
-        );
-      } catch {
-        // Non-fatal.
-      }
-      return next;
-    });
-  };
   return (
     <div
       className="absolute left-0 right-0 top-0 z-20 flex items-start justify-between px-2 pt-2 md:hidden"
       data-testid="mobile-top-bar"
     >
-      {!collapsed && (
-        <div
-          className={`flex items-center gap-2 rounded-full px-2.5 py-1.5 ${CAPSULE_BG}`}
-          data-testid="mobile-top-pill"
-        >
-          <button
-            onClick={onOpenSymbolList}
-            aria-label={`切換標的，目前 ${symbol}`}
-            data-testid="mobile-top-symbol"
-            className="flex items-center gap-1.5"
-          >
-            <CryptoIcon
-              baseAsset={baseAssetOf(symbol)}
-              letter={symbol.charAt(0)}
-              sizeClass="h-5 w-5"
-              textClass="text-[11px]"
-              bgColor="#2a2e39"
-            />
-            <span className="text-sm font-semibold text-white">
-              {symbol}
-            </span>
-          </button>
-          <span className="h-4 w-px bg-[#2a2e39]" aria-hidden="true" />
-          <button
-            onClick={onOpenIntervalSheet}
-            aria-label={`切換週期，目前 ${INTERVAL_LABELS[interval]}`}
-            data-testid="mobile-top-interval"
-            className="flex items-center gap-1.5 text-sm font-medium text-white"
-          >
-            <span
-              className="h-2 w-2 shrink-0 rounded-full bg-[#26a69a]"
-              aria-hidden="true"
-            />
-            {INTERVAL_LABELS[interval]}
-          </button>
-        </div>
-      )}
       <div
-        className={`flex shrink-0 items-center gap-2 ${collapsed ? 'ml-auto' : ''}`}
+        className={`flex items-center gap-2 rounded-full px-2.5 py-1.5 ${CAPSULE_BG}`}
+        data-testid="mobile-top-pill"
       >
+        <button
+          onClick={onOpenSymbolList}
+          aria-label={`切換標的，目前 ${symbol}`}
+          data-testid="mobile-top-symbol"
+          className="flex items-center gap-1.5"
+        >
+          <CryptoIcon
+            baseAsset={baseAssetOf(symbol)}
+            letter={symbol.charAt(0)}
+            sizeClass="h-5 w-5"
+            textClass="text-[11px]"
+            bgColor="#2a2e39"
+          />
+          <span className="text-sm font-semibold text-white">
+            {symbol}
+          </span>
+        </button>
+        <span className="h-4 w-px bg-[#2a2e39]" aria-hidden="true" />
+        <button
+          onClick={onOpenIntervalSheet}
+          aria-label={`切換週期，目前 ${INTERVAL_LABELS[interval]}`}
+          data-testid="mobile-top-interval"
+          className="flex items-center gap-1.5 text-sm font-medium text-white"
+        >
+          <span
+            className="h-2 w-2 shrink-0 rounded-full bg-[#26a69a]"
+            aria-hidden="true"
+          />
+          {INTERVAL_LABELS[interval]}
+        </button>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
         <button
           onClick={onLogout}
           aria-label="登出"
@@ -1465,9 +1443,9 @@ export function MobileTopBar({
           登出
         </button>
         <button
-          onClick={toggleCollapsed}
-          aria-label={collapsed ? '展開頂欄' : '收起頂欄'}
-          data-testid="mobile-top-collapse"
+          onClick={onToggleBottomBar}
+          aria-label={bottomBarOpen ? '隱藏底部工具列' : '顯示底部工具列'}
+          data-testid="mobile-top-bottom-bar-toggle"
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#131722]/90 text-[#b2b5be] shadow-lg backdrop-blur hover:text-white"
         >
         <svg
@@ -1480,7 +1458,7 @@ export function MobileTopBar({
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"
-          className={collapsed ? 'rotate-180' : ''}
+          className={bottomBarOpen ? 'rotate-180' : ''}
         >
           <path d="M3 6l5 5 5-5" />
         </svg>
