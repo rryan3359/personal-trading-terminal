@@ -7,10 +7,11 @@
  * floating favorites bar (Ryan 2026-11-26 mobile, 2026-11-28
  * desktop): narrow 40px, dark, icon-only, grip on top; only the
  * starred tools show (defaults when nothing is starred yet); drag
- * by the grip handle, position persists in localStorage — mobile
- * under `ptt:mobile-tools-pos`, desktop under its own key
- * `ptt:floating-tools-pos-desktop` (viewports differ, so the keys
- * must not be shared). The cursor button exits drawing mode; ⋯
+ * from anywhere on the bar (2026-12-03: delayed capture + 6px
+ * threshold so taps still click the buttons), position persists in
+ * localStorage — mobile under `ptt:mobile-tools-pos`, desktop under
+ * its own key `ptt:floating-tools-pos-desktop` (viewports differ, so
+ * the keys must not be shared). The cursor button exits drawing mode; ⋯
  * opens the full tool list (mobile: bottom sheet; desktop:
  * frosted panel anchored to the bar's right). A round undo button
  * sits below the desktop bar (TV f_001), wired by page.tsx via
@@ -804,6 +805,11 @@ const FLOATING_TOOLS_POS_KEY = 'ptt:mobile-tools-pos';
  *  free so the bar can never cover the bottom capsules. */
 const FLOAT_W = 40;
 const FLOAT_BOTTOM_CLEAR = 140;
+/** Whole-bar drag (2026-12-03): the floating bars drag from anywhere
+ *  on the body, not just the grip. A press only becomes a drag after
+ *  the pointer moves past this threshold, so plain taps still reach
+ *  the buttons as clicks (pointer capture is delayed until then). */
+const FLOAT_DRAG_THRESHOLD_PX = 6;
 
 function loadFloatingToolsPos(): { x: number; y: number } | null {
   try {
@@ -1569,6 +1575,10 @@ export default function DrawingBar({
     startY: number;
     origX: number;
     origY: number;
+    /** True once the pointer moved past the drag threshold (the drag
+     *  started and the bar captured the pointer). False = still a
+     *  possible tap; the press must not disturb button clicks. */
+    started: boolean;
   } | null>(null);
   const floatBarRef = useRef<HTMLDivElement | null>(null);
 
@@ -1590,6 +1600,10 @@ export default function DrawingBar({
     startY: number;
     origX: number;
     origY: number;
+    /** True once the pointer moved past the drag threshold (the drag
+     *  started and the bar captured the pointer). False = still a
+     *  possible tap; the press must not disturb button clicks. */
+    started: boolean;
   } | null>(null);
   const deskFloatBarRef = useRef<HTMLDivElement | null>(null);
   /** Desktop full tool list panel (DesktopToolsPanel) open. */
@@ -1674,28 +1688,43 @@ export default function DrawingBar({
     );
   }, [deskFloatPos, favorites.length]);
 
-  /** Grip drag: Pointer Events + setPointerCapture, touch-action none
-   *  on the handle, so the drag never becomes a page scroll. Position
-   *  persists on release. */
-  const onFloatHandlePointerDown = (e: React.PointerEvent) => {
-    const el = floatBarRef.current;
-    if (!el) return;
-    try {
-      el.setPointerCapture(e.pointerId);
-    } catch {
-      // Pointer already gone; the drag still tracks by pointerId.
-    }
+  /** Whole-bar drag (2026-12-03): the bar drags from anywhere on its
+   *  body, not just the grip. Delayed capture + 6px threshold: the
+   *  pointerdown only records the press (no capture, so a tap still
+   *  reaches the buttons as a click); the drag starts — capture +
+   *  position updates — once the pointer moves past the threshold.
+   *  touch-action none on the bar keeps the drag from becoming a
+   *  page scroll. Position persists on release, only if a drag
+   *  started. */
+  const onFloatBarPointerDown = (e: React.PointerEvent) => {
     floatDragRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       origX: floatPosRef.current.x,
       origY: floatPosRef.current.y,
+      started: false,
     };
   };
-  const onFloatHandlePointerMove = (e: React.PointerEvent) => {
+  const onFloatBarPointerMove = (e: React.PointerEvent) => {
     const d = floatDragRef.current;
     if (!d || e.pointerId !== d.pointerId) return;
+    if (!d.started) {
+      if (
+        Math.hypot(e.clientX - d.startX, e.clientY - d.startY) <=
+        FLOAT_DRAG_THRESHOLD_PX
+      )
+        return;
+      const el = floatBarRef.current;
+      if (el) {
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {
+          // Pointer already gone; the drag still tracks by pointerId.
+        }
+      }
+      d.started = true;
+    }
     const next = clampFloatPos({
       x: d.origX + e.clientX - d.startX,
       y: d.origY + e.clientY - d.startY,
@@ -1703,37 +1732,48 @@ export default function DrawingBar({
     floatPosRef.current = next;
     setFloatPos(next);
   };
-  const onFloatHandlePointerUp = (e: React.PointerEvent) => {
+  const onFloatBarPointerUp = (e: React.PointerEvent) => {
     const d = floatDragRef.current;
     if (!d || e.pointerId !== d.pointerId) return;
     floatDragRef.current = null;
+    if (!d.started) return; // Plain tap: the click goes to the button.
     saveFloatingToolsPos(floatPosRef.current);
   };
 
-  /** Desktop grip drag: same Pointer Events + setPointerCapture
-   *  pattern as the mobile bar, own refs / storage key. Starting a
-   *  drag closes the full-list panel (its anchor moves with the bar).
-   *  Position persists on release. */
-  const onDeskFloatHandlePointerDown = (e: React.PointerEvent) => {
-    const el = deskFloatBarRef.current;
-    if (!el) return;
-    try {
-      el.setPointerCapture(e.pointerId);
-    } catch {
-      // Pointer already gone; the drag still tracks by pointerId.
-    }
-    setDeskPanelOpen(false);
+  /** Desktop whole-bar drag: same delayed-capture + 6px threshold as
+   *  the mobile bar, own refs / storage key. Starting a drag closes
+   *  the full-list panel (its anchor moves with the bar). Position
+   *  persists on release, only if a drag started. */
+  const onDeskFloatBarPointerDown = (e: React.PointerEvent) => {
     deskFloatDragRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       origX: deskFloatPosRef.current.x,
       origY: deskFloatPosRef.current.y,
+      started: false,
     };
   };
-  const onDeskFloatHandlePointerMove = (e: React.PointerEvent) => {
+  const onDeskFloatBarPointerMove = (e: React.PointerEvent) => {
     const d = deskFloatDragRef.current;
     if (!d || e.pointerId !== d.pointerId) return;
+    if (!d.started) {
+      if (
+        Math.hypot(e.clientX - d.startX, e.clientY - d.startY) <=
+        FLOAT_DRAG_THRESHOLD_PX
+      )
+        return;
+      const el = deskFloatBarRef.current;
+      if (el) {
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {
+          // Pointer already gone; the drag still tracks by pointerId.
+        }
+      }
+      d.started = true;
+      setDeskPanelOpen(false);
+    }
     const next = clampDeskFloatPos(
       {
         x: d.origX + e.clientX - d.startX,
@@ -1744,10 +1784,11 @@ export default function DrawingBar({
     deskFloatPosRef.current = next;
     setDeskFloatPos(next);
   };
-  const onDeskFloatHandlePointerUp = (e: React.PointerEvent) => {
+  const onDeskFloatBarPointerUp = (e: React.PointerEvent) => {
     const d = deskFloatDragRef.current;
     if (!d || e.pointerId !== d.pointerId) return;
     deskFloatDragRef.current = null;
+    if (!d.started) return; // Plain tap: the click goes to the button.
     saveDeskFloatingToolsPos(deskFloatPosRef.current);
   };
   /** Mobile compact bar: starred tools in group order, or the 3
@@ -1814,9 +1855,9 @@ export default function DrawingBar({
         2026-11-28 — the fixed left rail is replaced by the same
         draggable favorites bar as mobile). Narrow 40px, dark,
         icon-only, grip on top; only the starred tools show
-        (defaults when nothing is starred yet); drag by the grip
-        handle, position persists in localStorage under its own key
-        (ptt:floating-tools-pos-desktop). The cursor button exits
+        (defaults when nothing is starred yet); drag from anywhere
+        on the bar (2026-12-03), position persists in localStorage
+        under its own key (ptt:floating-tools-pos-desktop). The cursor button exits
         drawing mode; magnet / clear stay on the bar (they lived on
         the old rail); ⋯ opens the desktop full tool list panel.
         A round undo button sits below the bar (TV f_001); it is
@@ -1832,9 +1873,10 @@ export default function DrawingBar({
       <div
         ref={deskFloatBarRef}
         className="flex w-10 flex-col items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#1e222d]/75 py-1 shadow-2xl backdrop-blur-xl"
-        onPointerMove={onDeskFloatHandlePointerMove}
-        onPointerUp={onDeskFloatHandlePointerUp}
-        onPointerCancel={onDeskFloatHandlePointerUp}
+        onPointerDown={onDeskFloatBarPointerDown}
+        onPointerMove={onDeskFloatBarPointerMove}
+        onPointerUp={onDeskFloatBarPointerUp}
+        onPointerCancel={onDeskFloatBarPointerUp}
       >
         <div
           data-testid="desktop-floating-handle"
@@ -1842,7 +1884,6 @@ export default function DrawingBar({
           aria-label="拖動工具列"
           title="拖動工具列"
           className="flex h-5 w-full cursor-grab touch-none items-center justify-center text-[#787b86] active:cursor-grabbing"
-          onPointerDown={onDeskFloatHandlePointerDown}
         >
           <GripIcon />
         </div>
@@ -2036,9 +2077,9 @@ export default function DrawingBar({
         2026-11-26 — replaces the fixed left rail, like the
         TradingView mobile toolbar in his screenshot). Narrow 40px,
         dark, icon-only, grip on top; only the starred tools show
-        (defaults when nothing is starred yet); drag by the grip
-        handle, position persists in localStorage. The cursor button
-        exits drawing mode; ⋯ opens the full tool sheet. Magnet +
+        (defaults when nothing is starred yet); drag from anywhere
+        on the bar (2026-12-03), position persists in localStorage.
+        The cursor button exits drawing mode; ⋯ opens the full tool sheet. Magnet +
         in-bar undo/redo sit in the bar (Keep drawing and zoom live
         on the desktop bar only). Undo/redo live in the bar; no round
         button below the bar (removed 2026-12-01 — the in-bar undo
@@ -2055,9 +2096,10 @@ export default function DrawingBar({
       <div
         ref={floatBarRef}
         className="flex w-10 flex-col items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#1e222d]/75 py-1 shadow-2xl backdrop-blur-xl"
-        onPointerMove={onFloatHandlePointerMove}
-        onPointerUp={onFloatHandlePointerUp}
-        onPointerCancel={onFloatHandlePointerUp}
+        onPointerDown={onFloatBarPointerDown}
+        onPointerMove={onFloatBarPointerMove}
+        onPointerUp={onFloatBarPointerUp}
+        onPointerCancel={onFloatBarPointerUp}
       >
         <div
           data-testid="mobile-floating-handle"
@@ -2065,7 +2107,6 @@ export default function DrawingBar({
           aria-label="拖動工具列"
           title="拖動工具列"
           className="flex h-5 w-full cursor-grab touch-none items-center justify-center text-[#787b86] active:cursor-grabbing"
-          onPointerDown={onFloatHandlePointerDown}
         >
           <GripIcon />
         </div>

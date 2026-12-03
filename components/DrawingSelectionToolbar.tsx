@@ -314,6 +314,22 @@ const PREDICTION_TOOL_NAMES: ReadonlySet<string> = new Set([
 // the chart wrapper). Persisted in localStorage; default top-centre.
 const SELECTION_BAR_POS_KEY = 'ptt:selection-bar-pos';
 const SELECTION_BAR_DEFAULT_TOP = 8;
+/** Mobile default top (2026-12-03): on mobile the chart wrapper starts
+ *  at viewport y=0 and the mobile top bar (mobile-top-bar) overlays
+ *  y=0..42, so at the desktop default y=8 the bar's grip sits
+ *  underneath the top bar and cannot be grabbed. Mobile =
+ *  window.innerWidth < 768 (Tailwind md breakpoint; mobile-top-bar
+ *  is md:hidden). */
+const SELECTION_BAR_DEFAULT_TOP_MOBILE = 50;
+function isMobileViewport(): boolean {
+  return window.innerWidth < 768;
+}
+/** Lowest top the bar may sit at: below the mobile top bar on
+ *  mobile, 0 (unchanged) on desktop. Read live at each clamp so a
+ *  desktop→mobile resize pushes an old y=8 position down. */
+function selectionBarMinY(): number {
+  return isMobileViewport() ? SELECTION_BAR_DEFAULT_TOP_MOBILE : 0;
+}
 
 function loadSelectionBarPos(): { x: number; y: number } | null {
   try {
@@ -335,17 +351,19 @@ function saveSelectionBarPos(p: { x: number; y: number }): void {
   }
 }
 
-/** Clamp the bar (left = centre x) inside the wrapper. */
+/** Clamp the bar (left = centre x) inside the wrapper. minY keeps the
+ *  bar below the mobile top bar (default 0 = desktop behaviour). */
 function clampSelectionBarPos(
   p: { x: number; y: number },
   parentW: number,
   parentH: number,
   barW: number,
   barH: number,
+  minY = 0,
 ): { x: number; y: number } {
   return {
     x: Math.min(Math.max(p.x, barW / 2), Math.max(barW / 2, parentW - barW / 2)),
-    y: Math.min(Math.max(p.y, 0), Math.max(0, parentH - barH)),
+    y: Math.min(Math.max(p.y, minY), Math.max(minY, parentH - barH)),
   };
 }
 
@@ -422,10 +440,12 @@ const DrawingSelectionToolbar = forwardRef<
   } | null>(null);
 
   /** Stage B: position the bar on first selection (saved position,
-   *  else top-centre), clamped to the wrapper. Runs once per mount
-   *  (pos stays non-null afterwards, so a later selection keeps the
-   *  dragged spot); the state is dropped when the bar unmounts on
-   *  deselect, and the next mount re-reads storage. */
+   *  else top-centre — y=50 on mobile so it clears the mobile top
+   *  bar, y=8 on desktop), clamped to the wrapper. A saved y=8 from
+   *  before the mobile fix is re-clamped to >= 50 on load. Runs once
+   *  per mount (pos stays non-null afterwards, so a later selection
+   *  keeps the dragged spot); the state is dropped when the bar
+   *  unmounts on deselect, and the next mount re-reads storage. */
   useEffect(() => {
     if (selected === null || pos !== null) return;
     const parent = barRef.current?.parentElement;
@@ -434,18 +454,23 @@ const DrawingSelectionToolbar = forwardRef<
     const next = clampSelectionBarPos(
       loadSelectionBarPos() ?? {
         x: parent.clientWidth / 2,
-        y: SELECTION_BAR_DEFAULT_TOP,
+        y: isMobileViewport()
+          ? SELECTION_BAR_DEFAULT_TOP_MOBILE
+          : SELECTION_BAR_DEFAULT_TOP,
       },
       parent.clientWidth,
       parent.clientHeight,
       bar.offsetWidth,
       bar.offsetHeight,
+      selectionBarMinY(),
     );
     posRef.current = next;
     setPos(next);
   }, [selected, pos, barRef]);
 
-  /** Stage B: keep the bar inside the wrapper on resize / rotation. */
+  /** Stage B: keep the bar inside the wrapper on resize / rotation.
+   *  The live minY also pushes the bar below the mobile top bar when
+   *  the viewport crosses to mobile (e.g. desktop y=8 -> >= 50). */
   useEffect(() => {
     if (selected === null) return;
     const onResize = () => {
@@ -459,6 +484,7 @@ const DrawingSelectionToolbar = forwardRef<
         parent.clientHeight,
         bar.offsetWidth,
         bar.offsetHeight,
+        selectionBarMinY(),
       );
       posRef.current = next;
       setPos(next);
@@ -509,6 +535,7 @@ const DrawingSelectionToolbar = forwardRef<
       parent.clientHeight,
       bar.offsetWidth,
       bar.offsetHeight,
+      selectionBarMinY(),
     );
     posRef.current = next;
     setPos(next);
