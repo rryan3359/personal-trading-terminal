@@ -55,6 +55,12 @@ interface ProviderCounters {
  */
 export const DEFAULT_BUDGETS: Record<string, BudgetLimits> = {
   binance: { perMinute: 1200 },
+  // Yahoo: the unauthenticated chart endpoint publishes no limit
+  // ([待查] — no official number found); 60/min + 2000/day is a
+  // self-imposed conservative guard. One user polling the last bar
+  // every 5s uses 12/min, so this leaves ample headroom while a
+  // frontend refresh storm can never hammer the upstream.
+  yahoo: { perMinute: 60, perDay: 2000 },
 };
 
 export class BudgetTracker {

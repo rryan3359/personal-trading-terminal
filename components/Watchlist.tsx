@@ -3,10 +3,10 @@
 /**
  * Watchlist.tsx — right watchlist panel.
  *
- * Two tabs: 加密貨幣 (Binance spot, live prices) and 股票 (a local-only
- * list of TW/US tickers — no quotes yet, no data source, so rows are not
- * clickable and show「尚未支援報價」; adding a stock ticker only stores
- * it in localStorage).
+ * Two tabs: 加密貨幣 (Binance spot, live prices) and 股票 (TW/US
+ * tickers via Yahoo Finance — click a row to switch the chart to
+ * that stock; rows show「Yahoo Finance」 and no live price yet, the
+ * watchlist price column is out of this change's scope).
  *
  * Crypto tab: the search box searches the Binance spot symbol list
  * (GET /api/symbols, passed in as `symbolList`): typing filters matches
@@ -32,6 +32,21 @@ import {
 import { formatPrice } from '@/lib/format';
 import CryptoIcon from '@/components/CryptoIcon';
 import { baseAssetOf } from '@/lib/crypto-icons';
+import type { DataSourceId } from '@/lib/types';
+
+/**
+ * Canonical stock ticker: uppercased, whitespace stripped, and any
+ * `.TW` / `.TWO` suffix removed — the chart symbol is the bare
+ * ticker (the Yahoo adapter re-derives .TW/.TWO itself). Shared with
+ * page.tsx (selectStock) so both sides agree on the form.
+ */
+export function normalizeStockTicker(ticker: string): string {
+  return ticker
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .replace(/\.TW$|\.TWO$/, '');
+}
 
 export interface WatchlistProps {
   symbols: string[];
@@ -39,10 +54,14 @@ export interface WatchlistProps {
   onSelect: (symbol: string) => void;
   onAdd: (symbol: string) => void;
   onRemove: (symbol: string) => void;
-  /** TW/US tickers on the stock watchlist (local-only, no quotes yet). */
+  /** TW/US tickers on the stock watchlist (Yahoo Finance source). */
   stockSymbols: string[];
   onAddStock: (ticker: string) => void;
   onRemoveStock: (ticker: string) => void;
+  /** Click a stock row: switch the chart to that ticker (Yahoo). */
+  onSelectStock: (ticker: string) => void;
+  /** Current data source, for the stock rows' active highlight. */
+  activeSource?: DataSourceId;
   /** Binance spot symbols, or null while still loading. */
   symbolList?: SymbolInfo[] | null;
   /** Mobile only: whether the slide-over drawer is open. */
@@ -121,6 +140,8 @@ export default function Watchlist({
   stockSymbols,
   onAddStock,
   onRemoveStock,
+  onSelectStock,
+  activeSource,
   symbolList = null,
   mobileOpen = false,
   onCloseMobile,
@@ -217,21 +238,24 @@ export default function Watchlist({
     pick(symbol);
   };
 
-  /** Stock tab: format check only — no data source to validate against. */
+  /** Stock tab: format check only — no data source to validate against.
+   *  The ticker is stored canonical (bare, uppercased) and selected
+   *  immediately, like the crypto pick flow. */
   const submitStock = () => {
-    const ticker = stockInput.trim().toUpperCase().replace(/\s+/g, '');
+    const ticker = normalizeStockTicker(stockInput);
     if (!ticker) return;
-    if (!/^[A-Z0-9]+(\.[A-Z]+)?$/.test(ticker) || ticker.length > 12) {
+    if (!/^[A-Z0-9]+$/.test(ticker) || ticker.length > 12) {
       setStockError('代號格式不正確（例：NVDA、2330、2330.TW）');
       return;
     }
-    if (stockSymbols.includes(ticker)) {
+    if (stockSymbols.some((t) => normalizeStockTicker(t) === ticker)) {
       setStockError(`${ticker} 已經在清單裡`);
       return;
     }
     setStockError('');
     setStockInput('');
     onAddStock(ticker);
+    onSelectStock(ticker);
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -570,12 +594,24 @@ export default function Watchlist({
         )}
         {stockSymbols.map((ticker) => {
           const market = stockMarket(ticker);
+          const active =
+            activeSource === 'yahoo' &&
+            normalizeStockTicker(ticker) === activeSymbol;
           return (
             <div
               key={ticker}
               data-testid={`watchlist-row-${ticker}`}
-              className="group flex items-center gap-3 px-3 py-2.5 hover:bg-[#1a1e29] md:py-2 md:hover:bg-tv-hover"
+              onClick={() => onSelectStock(ticker)}
+              className={`group relative flex cursor-pointer items-center gap-3 px-3 py-2.5 hover:bg-[#1a1e29] md:py-2 md:hover:bg-tv-hover ${
+                active ? 'bg-[#1e222d] md:bg-tv-active' : ''
+              }`}
             >
+              {active && (
+                <span
+                  className="absolute left-0 top-1.5 bottom-1.5 hidden w-[2px] rounded-full bg-tv-accent md:block"
+                  aria-hidden="true"
+                />
+              )}
               <span
                 aria-hidden
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold text-tv-text-strong md:h-7 md:w-7 md:text-xs"
@@ -595,7 +631,7 @@ export default function Watchlist({
                   )}
                 </span>
                 <span className="block truncate text-xs text-tv-muted">
-                  尚未支援報價
+                  Yahoo Finance
                 </span>
               </span>
               <span className="shrink-0 text-right text-[15px] font-medium tabular-nums text-tv-muted md:font-mono md:text-sm">
@@ -603,7 +639,10 @@ export default function Watchlist({
               </span>
               <button
                 aria-label={`移除 ${ticker}`}
-                onClick={() => onRemoveStock(ticker)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRemoveStock(ticker);
+                }}
                 className="ml-2 w-4 shrink-0 rounded px-1 text-tv-dim opacity-0 hover:bg-tv-elevated hover:text-tv-text-strong group-hover:opacity-100 max-md:opacity-70"
               >
                 ×
@@ -613,9 +652,9 @@ export default function Watchlist({
         })}
       </div>
       <p className="border-t border-tv-border px-3 py-2 text-[11px] leading-relaxed text-tv-dim">
-        台股美股報價尚未接入
+        資料來源：Yahoo Finance
         <br />
-        點選不會切換圖表
+        點選切換圖表（日線／小時線）
       </p>
       </>
       )}

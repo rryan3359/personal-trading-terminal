@@ -32,6 +32,8 @@ export const STORAGE_KEYS = {
   indicators: 'ptt:indicators',
   lastSymbol: 'ptt:last-symbol',
   lastInterval: 'ptt:last-interval',
+  /** Last-selected data source ('binance' | 'yahoo'), restored on load. */
+  lastSource: 'ptt:last-source',
   magnet: 'ptt:magnet',
   lastOverlayStyle: 'ptt:last-overlay-style',
   /** Last-used position settings (account / risk / leverage / lot /
@@ -125,6 +127,9 @@ export interface SavedLayout {
   createdAt: number;
   symbol: string;
   interval: Interval;
+  /** Data source; absent in layouts saved before sources existed
+   *  (they were Binance-only, so loadLayouts defaults to 'binance'). */
+  source?: DataSourceId;
   indicators: string[];
   chartType: ChartType;
   appearance: AppearanceSettings;
@@ -157,6 +162,11 @@ export function loadLayouts(): SavedLayout[] {
       createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
       symbol: o.symbol,
       interval: o.interval,
+      // Old layouts have no source field; they were Binance-only.
+      source:
+        o.source === 'yahoo' || o.source === 'binance'
+          ? o.source
+          : 'binance',
       indicators: o.indicators as string[],
       chartType: o.chartType === 'area' ? 'area' : 'candle_solid',
       appearance: normalizeAppearance(

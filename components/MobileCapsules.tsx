@@ -82,11 +82,13 @@ import {
 import {
   INTERVAL_LABELS,
   SWIPE_INTERVALS,
+  type DataSourceId,
   type Interval,
 } from '@/lib/types';
 import type { SavedLayout } from '@/lib/store';
 import CryptoIcon from '@/components/CryptoIcon';
 import { baseAssetOf } from '@/lib/crypto-icons';
+import { normalizeStockTicker } from '@/components/Watchlist';
 
 /** Vertical swipe threshold (px) and tap threshold (px). 30px:
  *  Ryan 2026-11-27 asked for lower sensitivity — the swipe was
@@ -164,10 +166,14 @@ export interface MobileCapsulesProps {
   symbol: string;
   interval: Interval;
   watchlist: string[];
-  /** TW/US tickers on the stock watchlist (shown in the symbol list
-   *  with 尚未支援報價 — they never touch the chart). */
+  /** TW/US tickers on the stock watchlist (shown in the symbol list;
+   *  tap one to switch the chart to that stock via Yahoo). */
   stockWatchlist: string[];
   onSelectSymbol: (symbol: string) => void;
+  /** Tap a stock row in the symbol list: switch the chart to it. */
+  onSelectStock: (ticker: string) => void;
+  /** Current data source, for the stock rows' selected highlight. */
+  activeSource?: DataSourceId;
   onIntervalChange: (interval: Interval) => void;
   /** Open the watchlist drawer (full list with search / add). */
   onOpenWatchlist: () => void;
@@ -1499,6 +1505,8 @@ export default function MobileBottomBar({
   watchlist,
   stockWatchlist,
   onSelectSymbol,
+  onSelectStock,
+  activeSource,
   onIntervalChange,
   onOpenWatchlist,
   onOpenDrawingSheet,
@@ -2461,8 +2469,14 @@ export default function MobileBottomBar({
           {stockWatchlist.map((t) => (
             <CenterListRow
               key={`stock-${t}`}
-              selected={false}
-              onClick={() => showToast('尚未支援報價')}
+              selected={
+                activeSource === 'yahoo' &&
+                normalizeStockTicker(t) === symbol
+              }
+              onClick={() => {
+                onSelectStock(t);
+                closeSheet();
+              }}
               testId={`symbol-option-stock-${t}`}
             >
               <span
@@ -2473,7 +2487,7 @@ export default function MobileBottomBar({
               </span>
               <span className="truncate">{t}</span>
               <span className="ml-auto shrink-0 text-xs text-[#787b86]">
-                尚未支援報價
+                Yahoo Finance
               </span>
             </CenterListRow>
           ))}

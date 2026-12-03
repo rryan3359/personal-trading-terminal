@@ -36,8 +36,8 @@
  * before validation existed) are dropped, so a stale chart can never
  * show another symbol's prices under the wrong ticker.
  * The stock watchlist is a separate local-only list of TW/US tickers
- * with no quotes yet (no Yahoo source — Phase 2 is halted); it never
- * touches the chart.
+ * (Yahoo Finance source — click a stock row to switch the chart to
+ * it); it never touches Binance.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -45,7 +45,7 @@ import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import Toolbar from '@/components/Toolbar';
 import DrawingBar from '@/components/DrawingBar';
-import Watchlist from '@/components/Watchlist';
+import Watchlist, { normalizeStockTicker } from '@/components/Watchlist';
 import RangeBar from '@/components/RangeBar';
 import StatusBar from '@/components/StatusBar';
 import ChartAppearanceDialog from '@/components/ChartAppearanceDialog';
@@ -78,8 +78,8 @@ import {
   type GlobalDrawingFlags,
 } from '@/lib/drawing-global-state';
 import { fetchSymbolList, isKnownSymbol, type SymbolInfo } from '@/lib/symbols';
-import type { Interval } from '@/lib/types';
-import { AVAILABLE_SOURCES, isInterval } from '@/lib/types';
+import type { DataSourceId, Interval } from '@/lib/types';
+import { isInterval } from '@/lib/types';
 import type { BinanceSocketStatus } from '@/lib/ws/binance';
 
 const DEFAULT_WATCHLIST = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'];
@@ -89,8 +89,10 @@ const DEFAULT_INTERVAL: Interval = '15m';
 export default function Home() {
   const [symbol, setSymbol] = useState(DEFAULT_SYMBOL);
   const [interval, setInterval] = useState<Interval>(DEFAULT_INTERVAL);
+  /** Data source for the chart ('binance' crypto / 'yahoo' TW-US stocks). */
+  const [source, setSource] = useState<DataSourceId>('binance');
   const [watchlist, setWatchlist] = useState<string[]>(DEFAULT_WATCHLIST);
-  /** TW/US tickers on the stock watchlist (local-only, no quotes yet). */
+  /** TW/US tickers on the stock watchlist (Yahoo Finance source). */
   const [stockWatchlist, setStockWatchlist] = useState<string[]>([]);
   const [activeTool, setActiveTool] = useState<DrawingTool | null>(null);
   const [drawContinuous, setDrawContinuous] = useState(false);
@@ -173,6 +175,12 @@ export default function Home() {
     setSymbol(loadString(STORAGE_KEYS.lastSymbol, DEFAULT_SYMBOL));
     const savedInterval = loadString(STORAGE_KEYS.lastInterval, DEFAULT_INTERVAL);
     setInterval(isInterval(savedInterval) ? savedInterval : DEFAULT_INTERVAL);
+    // Last source: only 'yahoo' is accepted, anything else (including
+    // a stale value) falls back to 'binance'.
+    const savedSource = loadString(STORAGE_KEYS.lastSource, 'binance');
+    const restoredSource: DataSourceId =
+      savedSource === 'yahoo' ? 'yahoo' : 'binance';
+    setSource(restoredSource);
     const savedWatchlist = loadJSON<string[]>(STORAGE_KEYS.watchlist, []);
     setWatchlist(
       savedWatchlist.length > 0 ? savedWatchlist : DEFAULT_WATCHLIST,
@@ -213,9 +221,14 @@ export default function Home() {
         const kept = prev.filter((s) => isKnownSymbol(list, s));
         return kept.length > 0 ? kept : DEFAULT_WATCHLIST;
       });
-      setSymbol((prev) =>
-        isKnownSymbol(list, prev) ? prev : DEFAULT_SYMBOL,
-      );
+      // Only validate the current symbol against Binance when the
+      // restored view is a Binance one — a Yahoo stock (2330, NVDA)
+      // is not on Binance and must not be reset to BTCUSDT.
+      if (restoredSource === 'binance') {
+        setSymbol((prev) =>
+          isKnownSymbol(list, prev) ? prev : DEFAULT_SYMBOL,
+        );
+      }
     });
     return () => {
       cancelled = true;
@@ -232,6 +245,10 @@ export default function Home() {
     if (!hydrated) return;
     saveString(STORAGE_KEYS.lastInterval, interval);
   }, [interval, hydrated]);
+  useEffect(() => {
+    if (!hydrated) return;
+    saveString(STORAGE_KEYS.lastSource, source);
+  }, [source, hydrated]);
   useEffect(() => {
     if (!hydrated) return;
     saveJSON(STORAGE_KEYS.watchlist, watchlist);
@@ -277,6 +294,7 @@ export default function Home() {
   // (not an effect) to avoid a cascading render.
 
   const selectSymbol = useCallback((next: string) => {
+    setSource('binance');
     setSymbol(next);
     setActiveTool(null);
     setZoomArmed(false);
@@ -298,6 +316,7 @@ export default function Home() {
       setWatchlist((prev) =>
         prev.includes(next) ? prev : [...prev, next],
       );
+      setSource('binance');
       setSymbol(next);
       setActiveTool(null);
       setZoomArmed(false);
@@ -311,7 +330,12 @@ export default function Home() {
       const remaining = watchlist.filter((s) => s !== target);
       if (remaining.length === 0) return; // Never remove the last symbol.
       setWatchlist(remaining);
-      if (target === symbol) setSymbol(remaining[0]);
+      if (target === symbol) {
+        // The fallback is a crypto symbol, so the source goes back
+        // to Binance with it.
+        setSource('binance');
+        setSymbol(remaining[0]);
+      }
       setActiveRange(null);
     },
     [symbol, watchlist],
@@ -326,6 +350,20 @@ export default function Home() {
 
   const removeStock = useCallback((ticker: string) => {
     setStockWatchlist((prev) => prev.filter((t) => t !== ticker));
+  }, []);
+
+  /** Select a stock ticker (TW/US via Yahoo): switch the source and
+   *  reset tool / zoom / range like selectSymbol does. The ticker is
+   *  normalised to its bare form (2330.TW -> 2330) so the chart
+   *  symbol and the drawings key agree. */
+  const selectStock = useCallback((ticker: string) => {
+    const clean = normalizeStockTicker(ticker);
+    if (clean === '') return;
+    setSource('yahoo');
+    setSymbol(clean);
+    setActiveTool(null);
+    setZoomArmed(false);
+    setActiveRange(null);
   }, []);
 
   const toggleIndicator = useCallback((name: string) => {
@@ -349,6 +387,7 @@ export default function Home() {
       createdAt: Date.now(),
       symbol,
       interval,
+      source,
       indicators,
       chartType,
       appearance,
@@ -357,15 +396,17 @@ export default function Home() {
     saveLayouts(next);
     setLayouts(next);
     return name;
-  }, [symbol, interval, indicators, chartType, appearance]);
+  }, [symbol, interval, source, indicators, chartType, appearance]);
 
-  /** Open a saved layout: applies symbol / interval / indicators /
-   *  chart type / appearance. Drawings follow the symbol (they
-   *  persist per symbol in `ptt:drawings`). */
+  /** Open a saved layout: applies symbol / interval / source /
+   *  indicators / chart type / appearance. Drawings follow the
+   *  symbol + source (they persist per source:symbol in
+   *  `ptt:drawings`). */
   const openLayout = useCallback(
     (id: string) => {
       const layout = layouts.find((l) => l.id === id);
       if (!layout) return;
+      setSource(layout.source ?? 'binance');
       setSymbol(layout.symbol);
       setInterval(layout.interval);
       setIndicators(layout.indicators);
@@ -478,7 +519,7 @@ export default function Home() {
               ref={chartRef}
               symbol={symbol}
               interval={interval}
-              source={AVAILABLE_SOURCES[0]}
+              source={source}
               activeTool={activeTool}
               onToolDone={() => setActiveTool(null)}
               onSelectTool={(tool) => handleToolChange(tool, false)}
@@ -544,6 +585,8 @@ export default function Home() {
           stockSymbols={stockWatchlist}
           onAddStock={addStock}
           onRemoveStock={removeStock}
+          onSelectStock={selectStock}
+          activeSource={source}
           onSelect={(next) => {
             selectSymbol(next);
             setMobileWatchlistOpen(false);
@@ -570,6 +613,8 @@ export default function Home() {
         watchlist={watchlist}
         stockWatchlist={stockWatchlist}
         onSelectSymbol={selectSymbol}
+        onSelectStock={selectStock}
+        activeSource={source}
         onIntervalChange={(tf) => {
           setInterval(tf);
           setActiveTool(null);

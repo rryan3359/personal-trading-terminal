@@ -60,7 +60,7 @@ import {
   type Period,
   type YAxis,
 } from 'klinecharts';
-import type { Interval, Kline } from '@/lib/types';
+import type { DataSourceId, Interval, Kline } from '@/lib/types';
 import { BinanceKlineSocket, type BinanceSocketStatus } from '@/lib/ws/binance';
 import {
   DARK_STYLES,
@@ -105,6 +105,8 @@ export interface ReplayState {
 export interface ChartEngineOptions {
   getSymbol: () => string;
   getInterval: () => Interval;
+  /** Data source for this view ('binance' or 'yahoo'). */
+  getSource: () => DataSourceId;
   getChartType: () => ChartType;
   getIndicators: () => string[];
   /** Appearance for the one-time init styles; later changes go through Chart's appearance effect. */
@@ -121,13 +123,16 @@ export interface ChartEngineOptions {
   /** Called after a successful init load: restore the view's drawings. */
   onInitLoad: () => void;
   /**
-   * Called when symbol/interval actually changes, before the new load:
-   * persist the old view, clear per-view history, deselect, cancel any
-   * in-progress draw, leave Drawing mode and disarm the tool.
+   * Called when symbol/interval/source actually changes, before the new
+   * load: persist the old view, clear per-view history, deselect,
+   * cancel any in-progress draw, leave Drawing mode and disarm the tool.
+   * `prev.source` is the OLD source — the old view's drawings must be
+   * persisted under it (the new source is already in the refs by the
+   * time this fires).
    */
   onSymbolIntervalChange: (
-    prev: { symbol: string; interval: Interval },
-    next: { symbol: string; interval: Interval },
+    prev: { symbol: string; interval: Interval; source: DataSourceId },
+    next: { symbol: string; interval: Interval; source: DataSourceId },
   ) => void;
   /** Bumps after setIndicators (re)creates indicators (legend memo). */
   onIndicatorTick: () => void;
@@ -340,6 +345,8 @@ export function createChartEngine(
 ): ChartEngine {
   /** Live socket for the current view (null while unsubscribed). */
   let socket: BinanceKlineSocket | null = null;
+  /** Yahoo live-poll timer (null while unsubscribed / non-Yahoo). */
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
   let liveCallback: ((data: KLineData) => void) | null = null;
   /** Whether the last init load delivered data (gates the live socket). */
   let initOk = true;
@@ -370,8 +377,12 @@ export function createChartEngine(
     });
   /** Last time onLastTick was reported (throttle: at most once a second). */
   let lastTickReport = 0;
-  /** Last applied symbol/interval (first setSymbolInterval call only records it). */
-  let prevSymbolInterval: { symbol: string; interval: Interval } | null = null;
+  /** Last applied symbol/interval/source (first setSymbolInterval call only records it). */
+  let prevSymbolInterval: {
+    symbol: string;
+    interval: Interval;
+    source: DataSourceId;
+  } | null = null;
   let disposed = false;
   let resizeObserver: ResizeObserver | null = null;
   /**
@@ -1294,6 +1305,50 @@ export function createChartEngine(
   chart.setSymbol({ ticker: opts.getSymbol(), pricePrecision: 2, volumePrecision: 0 });
   chart.setPeriod(periodFor(opts.getInterval()));
 
+  // ---- Yahoo live polling --------------------------------------------
+  // Yahoo has no WebSocket: the last bar is polled every 5s through
+  // /api/klines (limit=2). Both returned bars are fed through
+  // liveCallback so the forming bar updates and a new bar appends —
+  // the same callback the Binance socket uses, so the chart treats
+  // them identically. The route's 15s intraday cache means most polls
+  // are cache hits; a failed poll is ignored and retried next tick.
+  const clearYahooPoll = () => {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
+  const pollYahooLastBar = async (): Promise<void> => {
+    if (disposed || replayCursor !== null) return;
+    const epoch = loadEpoch;
+    try {
+      const params = new URLSearchParams({
+        source: opts.getSource(),
+        symbol: opts.getSymbol(),
+        interval: opts.getInterval(),
+        limit: '2',
+      });
+      const res = await fetch(`/api/klines?${params.toString()}`);
+      if (!res.ok) return;
+      const json = (await res.json()) as { klines: KLineData[] };
+      const bars = json.klines ?? [];
+      if (bars.length === 0 || epoch !== loadEpoch || disposed) return;
+      for (const bar of bars) {
+        liveCallback?.(bar);
+      }
+      const last = bars[bars.length - 1];
+      opts.onLastKline(last);
+      const now = Date.now();
+      if (now - lastTickReport >= 1000) {
+        lastTickReport = now;
+        opts.onLastTick?.(now);
+      }
+      opts.onConnectionStatus?.('live');
+    } catch {
+      // A failed poll leaves the last bar in place; the next tick retries.
+    }
+  };
+
   const dataLoader: DataLoader = {
     getBars: async ({ type, timestamp, callback }) => {
       // klinecharts v10 DataLoader semantics (verified against the
@@ -1324,7 +1379,7 @@ export function createChartEngine(
       }
       try {
         const params = new URLSearchParams({
-          source: 'binance',
+          source: opts.getSource(),
           symbol: opts.getSymbol(),
           interval: opts.getInterval(),
           limit: String(HISTORY_LIMIT),
@@ -1418,6 +1473,15 @@ export function createChartEngine(
         opts.onConnectionStatus?.('closed');
         return;
       }
+      // Yahoo has no WebSocket: poll the last bar every 5s instead.
+      if (opts.getSource() === 'yahoo') {
+        clearYahooPoll();
+        void pollYahooLastBar();
+        pollTimer = setInterval(() => {
+          void pollYahooLastBar();
+        }, 5000);
+        return;
+      }
       const newSocket = new BinanceKlineSocket();
       socket = newSocket;
       newSocket.connect(
@@ -1439,6 +1503,7 @@ export function createChartEngine(
     },
     unsubscribeBar: () => {
       liveCallback = null;
+      clearYahooPoll();
       socket?.disconnect();
       socket = null;
     },
@@ -1480,7 +1545,7 @@ export function createChartEngine(
         : replayLastTs) + 1;
     try {
       const params = new URLSearchParams({
-        source: 'binance',
+        source: opts.getSource(),
         symbol: opts.getSymbol(),
         interval: opts.getInterval(),
         limit: String(HISTORY_LIMIT),
@@ -1584,6 +1649,7 @@ export function createChartEngine(
     cancelChartFling();
     const symbol = opts.getSymbol();
     const interval = opts.getInterval();
+    const source = opts.getSource();
     if (!chart) return;
     // A new symbol/interval is about to load: drop any stale error
     // and legend (including a hovered candle from the old symbol).
@@ -1592,10 +1658,10 @@ export function createChartEngine(
     opts.crosshair.clear();
     const prev = prevSymbolInterval;
     if (prev === null) {
-      prevSymbolInterval = { symbol, interval };
+      prevSymbolInterval = { symbol, interval, source };
       return;
     }
-    if (prev.symbol !== symbol || prev.interval !== interval) {
+    if (prev.symbol !== symbol || prev.interval !== interval || prev.source !== source) {
       // New symbol/interval = new price scale: drop any manual
       // axis-zoom range so the next load auto-fits (item 7).
       manualPriceRange = null;
@@ -1603,7 +1669,9 @@ export function createChartEngine(
       // belong to Chart (DrawingController / HistoryManager / mode
       // machine): Chart persists the old view and resets them before
       // the new load starts (see onSymbolIntervalChange in Chart.tsx).
-      opts.onSymbolIntervalChange(prev, { symbol, interval });
+      // A source switch counts as a symbol change: the view, its
+      // drawings key and its live feed all change with it.
+      opts.onSymbolIntervalChange(prev, { symbol, interval, source });
       // New load generation: the setSymbol/setPeriod below (each firing
       // its own getBars("init")) belong to this one generation. This must
       // sit inside the change branch — setSymbolInterval also re-runs without a
@@ -1616,7 +1684,7 @@ export function createChartEngine(
       }
       loadEpoch += 1;
     }
-    prevSymbolInterval = { symbol, interval };
+    prevSymbolInterval = { symbol, interval, source };
     opts.suppressSaveRef.current = true;
     try {
       chart.removeOverlay();
@@ -1785,6 +1853,7 @@ export function createChartEngine(
     // Stop any replay playback; bump the generation so in-flight
     // replay fetches drop their results instead of touching state.
     clearReplayTimer();
+    clearYahooPoll();
     replayGen += 1;
     socket?.disconnect();
     socket = null;

@@ -654,11 +654,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     interval: string,
   ): SavedOverlay[] => persistence.readMergedList(symbol, interval);
 
-  const persistDrawings = (symbol: string, interval: string) => {
-    const result = persistence.persist(symbol, interval, {
-      suppressSave: suppressSaveRef.current,
-      lastRestoredKey: lastRestoredKeyRef.current,
-    });
+  const persistDrawings = (symbol: string, interval: string, source?: DataSourceId) => {
+    const result = persistence.persist(
+      symbol,
+      interval,
+      {
+        suppressSave: suppressSaveRef.current,
+        lastRestoredKey: lastRestoredKeyRef.current,
+      },
+      source,
+    );
     if (result.warning !== undefined) setSaveWarning(result.warning);
   };
 
@@ -1035,6 +1040,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     const engine = createChartEngine(container, {
       getSymbol: () => symbolRef.current,
       getInterval: () => intervalRef.current,
+      getSource: () => sourceRef.current,
       getChartType: () => chartTypeRef.current,
       getIndicators: () => indicatorsRef.current,
       getInteractionMode: () => modeRef.current,
@@ -1047,8 +1053,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       onReplayState: setReplay,
       onInitLoad: () => drawingController.restoreDrawings(),
       onSymbolIntervalChange: (prev) => {
-        // Save the old chart's drawings before wiping them.
-        persistDrawings(prev.symbol, prev.interval);
+        // Save the old chart's drawings before wiping them — under
+        // the OLD source (prev.source): sourceRef already holds the
+        // new source by the time this fires.
+        persistDrawings(prev.symbol, prev.interval, prev.source);
         // History is per view — a snapshot from another symbol/interval
         // must not be applied here.
         historyManager.clear();
@@ -1134,7 +1142,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
 
   useEffect(() => {
     engineRef.current?.setSymbolInterval();
-  }, [symbol, interval]);
+  }, [symbol, interval, source]);
 
   // ---- drawing tool arming ---------------------------------------------
 

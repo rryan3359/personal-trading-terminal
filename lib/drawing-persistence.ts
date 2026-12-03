@@ -73,6 +73,9 @@ export interface DrawingPersistence {
     symbol: string,
     interval: string,
     guards: PersistGuards,
+    /** Persist under this source instead of getSource() (previous
+     *  source during a source switch — see the impl note). */
+    source?: DataSourceId,
   ): PersistResult;
   loadTemplates(): OverlayTemplates;
   saveTemplates(next: OverlayTemplates): void;
@@ -141,10 +144,13 @@ export function createDrawingPersistence(
   const readMergedList = (
     symbol: string,
     interval: string,
+    // Same override as persist(): the old view's stored list lives
+    // under the previous source, not the current one.
+    source?: DataSourceId,
   ): SavedOverlay[] => {
     const store = loadDrawingsStore();
     // Stage D: v4 keys are `${source}:${symbol}`.
-    const stored = store[drawingsKey(getSource(), symbol)] ?? [];
+    const stored = store[drawingsKey(source ?? getSource(), symbol)] ?? [];
     const others = stored.filter((o) => !isInView(o, interval));
     const chart = getChart();
     if (!chart) return stored;
@@ -172,6 +178,13 @@ export function createDrawingPersistence(
     symbol: string,
     interval: string,
     guards: PersistGuards,
+    // Override for the old view during a source switch: the caller
+    // passes the PREVIOUS source, because getSource() already returns
+    // the new one by the time onSymbolIntervalChange fires. Without
+    // this the old view's drawings would be saved under the new
+    // source's key (e.g. binance:BTCUSDT drawings landing in
+    // yahoo:BTCUSDT) and look lost on the way back.
+    source?: DataSourceId,
   ): PersistResult => {
     if (guards.suppressSave) return { status: 'skipped-suppressed' };
     // G-19: never persist for a view whose first restore has not
@@ -209,9 +222,10 @@ export function createDrawingPersistence(
     }
     const store = loadDrawingsStore();
     // Stage D: v4 keys are `${source}:${symbol}`.
-    store[drawingsKey(getSource(), symbol)] = readMergedList(
+    store[drawingsKey(source ?? getSource(), symbol)] = readMergedList(
       symbol,
       interval,
+      source,
     );
     const intended = JSON.stringify(store);
     saveDrawingsStore(store);

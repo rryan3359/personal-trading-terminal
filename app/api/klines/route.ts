@@ -2,7 +2,8 @@
  * GET /api/klines
  *
  * Query params:
- *   source    — data source id, e.g. "binance" (Phase 1: only binance)
+ *   source    — data source id, "binance" or "yahoo" (Yahoo: US/TW
+ *     equities via the query1 chart endpoint, server-side only)
  *   symbol    — e.g. "BTCUSDT"
  *   interval  — one of 1m | 3m | 5m | 15m | 30m | 1h | 2h | 4h | 6h | 12h | 1d | 3d | 1w | 1M
  *   limit     — 1..1000, default 500
@@ -28,7 +29,7 @@ import { isInterval, type DataSourceId, type Interval } from '@/lib/types';
 // a handler that reads request search params runs at request time by
 // default. The klines endpoint must never be statically cached.
 
-const SUPPORTED_SOURCES: DataSourceId[] = ['binance'];
+const SUPPORTED_SOURCES: DataSourceId[] = ['binance', 'yahoo'];
 
 export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;

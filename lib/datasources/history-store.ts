@@ -34,6 +34,11 @@ export const PERSISTENCE_POLICY: Record<string, PersistenceVerdict> = {
   massive: 'unverified',
   fugle: 'unverified',
   finmind: 'unverified',
+  // Yahoo: no terms check confirms storage, and its terms prohibit
+  // automated collection/redistribution — the store must refuse.
+  // Private single-user use + Ryan's explicit risk acceptance covers
+  // display, not persistence.
+  yahoo: 'unverified',
 };
 
 export function persistenceVerdict(providerId: string): PersistenceVerdict {

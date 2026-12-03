@@ -9,14 +9,21 @@
  *     -> validate -> cache store
  *   on upstream failure: serve a warm entry as stale, else throw.
  *
- * Phase 2 implements only Binance. Bybit / Hyperliquid / Yahoo / Alpaca /
+ * Phase 2 implements only Binance. Bybit / Hyperliquid / Alpaca /
  * Fugle / Tiingo / Massive / FinMind plug in later by adding an adapter
  * and a registry entry — the route handler and the frontend never change.
  * No new provider code exists in this phase; no API keys are handled.
+ *
+ * Yahoo (2026-12-03, ban lifted by Ryan): the registry entry below is
+ * the only place that knows about it; the dispatcher, cache, breaker
+ * and budget treat it like any other provider. Its in-memory cache,
+ * in-flight dedup and stale-on-failure come from this layer, not from
+ * a second cache inside the adapter.
  */
 
 import type { DataSourceId, Interval, Kline, Market } from '../types';
 import { binanceProvider } from './binance';
+import { yahooProvider } from './yahoo';
 import { BudgetTracker } from './budget';
 import { KlinesCache, klinesCacheKey, ttlForInterval } from './cache';
 import { validateKlines } from './normalize';
@@ -42,6 +49,7 @@ export interface FetchKlinesResult {
 /** Provider registry. Add adapters here; nothing else needs to change. */
 const PROVIDERS: Record<string, MarketDataProvider> = {
   binance: binanceProvider,
+  yahoo: yahooProvider,
 };
 
 export function getProvider(source: DataSourceId): MarketDataProvider | null {
@@ -62,12 +70,17 @@ function getBreaker(providerId: string): CircuitBreaker {
   return breaker;
 }
 
-function marketForSource(source: DataSourceId): Market {
-  // Phase 2: only Binance (crypto) exists. Stock markets arrive with
-  // their providers in Phase 3; this mapping grows with the registry.
+function marketForSource(source: DataSourceId, symbol: string): Market {
+  // Binance is crypto. Yahoo is equities: an all-digits (bare or
+  // suffixed) ticker is TW, anything else is US — the same heuristic
+  // the adapter uses to pick .TW/.TWO (see yahoo.ts).
   switch (source) {
     case 'binance':
       return 'CRYPTO';
+    case 'yahoo': {
+      const base = symbol.trim().toUpperCase().split('.')[0];
+      return /^\d+$/.test(base) ? 'TW' : 'US';
+    }
     default:
       return 'CRYPTO';
   }
@@ -86,7 +99,6 @@ export async function fetchKlinesWithMeta({
     switch (source) {
       case 'bybit':
       case 'hyperliquid':
-      case 'yahoo':
         // Not implemented yet (Phase 3+). Keep the 400 at the route layer.
         throw new Error(`source not implemented yet: ${source}`);
       default:
@@ -125,7 +137,7 @@ export async function fetchKlinesWithMeta({
     }
     try {
       const bars = await provider.fetchKlines({
-        market: marketForSource(source),
+        market: marketForSource(source, symbol),
         symbol,
         interval,
         adjusted: false,
