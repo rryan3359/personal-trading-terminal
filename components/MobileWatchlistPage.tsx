@@ -1,0 +1,612 @@
+/**
+ * components/MobileWatchlistPage.tsx — mobile-only full-page watchlist.
+ *
+ * Top bar (⋯ menu + active-list chip + search opening AddSymbolDialog),
+ * grouped 4-column list reusing the Watchlist rows/quotes, footer
+ * source line. ⋯ menu: 編輯 / 所有觀察清單 / ＋ 建立新清單.
+ * List switcher: inline rename + two-tap delete (default list
+ * undeletable). Edit mode: pointer-event drag handles
+ * (Pointer Events + setPointerCapture + touch-action:none — NEVER
+ * HTML5 drag-and-drop, it fails on touch). Reorder within the
+ * display group only.
+ *
+ * Row tap → select symbol/stock AND switch back to the chart tab.
+ * Dialog add/remove acts on the ACTIVE list and stays on this page
+ * (no tab switch, so several symbols can be added in one go).
+ * No × close button — the bottom nav is the way out.
+ */
+
+'use client';
+
+import { useMemo, useRef, useState } from 'react';
+import type { SymbolInfo } from '@/lib/symbols';
+import type { DataSourceId } from '@/lib/types';
+import { useWatchlistQuotes } from '@/lib/watchlist-quotes';
+import {
+  GROUP_ORDER,
+  isStockRowActive,
+  WatchlistColumnHeader,
+  WatchlistCryptoRow,
+  WatchlistGroupHeader,
+  WatchlistStockRow,
+  type GroupId,
+} from '@/components/WatchlistRows';
+import AddSymbolDialog from '@/components/AddSymbolDialog';
+import {
+  groupOfEntry,
+  nextListName,
+  splitEntries,
+  type WatchlistGroup,
+  type WatchlistList,
+} from '@/lib/watchlists';
+
+export interface MobileWatchlistPageProps {
+  lists: WatchlistList[];
+  activeList: WatchlistList;
+  activeSymbol: string;
+  activeSource: DataSourceId;
+  symbolList: SymbolInfo[] | null;
+  /** Row tap: select + switch back to the chart tab. */
+  onSelectSymbol: (symbol: string) => void;
+  onSelectStock: (ticker: string) => void;
+  /** Dialog add: select, stay on this page. */
+  onPickSymbol: (symbol: string) => void;
+  onPickStock: (ticker: string) => void;
+  onAddCrypto: (listId: string, symbol: string) => void;
+  onRemoveCrypto: (listId: string, symbol: string) => void;
+  onAddStock: (listId: string, ticker: string) => void;
+  onRemoveStock: (listId: string, ticker: string) => void;
+  onActivateList: (id: string) => void;
+  onCreateList: (name: string) => void;
+  onRenameList: (id: string, name: string) => void;
+  onDeleteList: (id: string) => void;
+  onReorder: (
+    listId: string,
+    group: WatchlistGroup,
+    from: number,
+    to: number,
+  ) => void;
+}
+
+type SheetKind = 'menu' | 'lists' | null;
+
+interface DragState {
+  group: WatchlistGroup;
+  from: number;
+  target: number;
+  dy: number;
+  rowH: number;
+}
+
+export default function MobileWatchlistPage({
+  lists,
+  activeList,
+  activeSymbol,
+  activeSource,
+  symbolList,
+  onSelectSymbol,
+  onSelectStock,
+  onPickSymbol,
+  onPickStock,
+  onAddCrypto,
+  onRemoveCrypto,
+  onAddStock,
+  onRemoveStock,
+  onActivateList,
+  onCreateList,
+  onRenameList,
+  onDeleteList,
+  onReorder,
+}: MobileWatchlistPageProps) {
+  const split = useMemo(
+    () => splitEntries(activeList.entries),
+    [activeList.entries],
+  );
+  const { prices, stockQuotes } = useWatchlistQuotes(
+    split.crypto,
+    split.stocks,
+  );
+  const [collapsedGroups, setCollapsedGroups] = useState<
+    Partial<Record<GroupId, boolean>>
+  >({});
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [sheet, setSheet] = useState<SheetKind>(null);
+  const [editMode, setEditMode] = useState(false);
+  const [renameId, setRenameId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(
+    null,
+  );
+  const [creating, setCreating] = useState(false);
+  const [createName, setCreateName] = useState('');
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const dragStartRef = useRef<{ startY: number; groupLen: number } | null>(
+    null,
+  );
+
+  const isEmpty = split.crypto.length === 0 && split.stocks.length === 0;
+
+  /** Display buckets: entries in list order, grouped for display. */
+  const buckets = useMemo(() => {
+    const out: Record<GroupId, WatchlistList['entries']> = {
+      crypto: [],
+      tw: [],
+      us: [],
+      index: [],
+    };
+    for (const e of activeList.entries) {
+      out[groupOfEntry(e)].push(e);
+    }
+    return out;
+  }, [activeList.entries]);
+
+  const toggleGroup = (group: GroupId) => {
+    setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }));
+  };
+
+  const closeSheet = () => {
+    setSheet(null);
+    setRenameId(null);
+    setDeleteConfirmId(null);
+    setCreating(false);
+  };
+
+  const commitRename = () => {
+    if (renameId === null) return;
+    const name = renameValue.trim();
+    if (name !== '') onRenameList(renameId, name);
+    setRenameId(null);
+  };
+
+  const commitCreate = () => {
+    const name = createName.trim();
+    if (name === '') {
+      setCreating(false);
+      return;
+    }
+    onCreateList(name);
+    setCreating(false);
+    closeSheet();
+  };
+
+  // ---- Edit-mode drag (Pointer Events, same technique as the
+  // capsule swipe). The dragged row follows the finger (translateY);
+  // rows between the start and target slots shift by one row height.
+  // Reorder commits on release; a tap without movement is a no-op.
+  const startDrag = (
+    e: React.PointerEvent<HTMLDivElement>,
+    group: WatchlistGroup,
+    from: number,
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const rowEl = e.currentTarget.closest<HTMLElement>(
+      '[data-testid^="watchlist-row-"]',
+    );
+    const rowH = rowEl?.getBoundingClientRect().height ?? 52;
+    dragStartRef.current = {
+      startY: e.clientY,
+      groupLen: buckets[group].length,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // setPointerCapture can throw for a released pointer; the
+      // move/up handlers still run on the handle while pressed.
+    }
+    setDrag({ group, from, target: from, dy: 0, rowH });
+  };
+
+  const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = dragStartRef.current;
+    if (start === null) return;
+    const dy = e.clientY - start.startY;
+    setDrag((prev) => {
+      if (prev === null) return prev;
+      const target = Math.max(
+        0,
+        Math.min(
+          start.groupLen - 1,
+          prev.from + Math.round(dy / prev.rowH),
+        ),
+      );
+      return { ...prev, dy, target };
+    });
+  };
+
+  const endDrag = () => {
+    dragStartRef.current = null;
+    setDrag((prev) => {
+      if (prev !== null && prev.target !== prev.from) {
+        onReorder(activeList.id, prev.group, prev.from, prev.target);
+      }
+      return null;
+    });
+  };
+
+  const dragHandle = (group: WatchlistGroup, from: number, key: string) => (
+    <div
+      role="button"
+      aria-label={`拖曳排序 ${key}`}
+      data-testid={`watchlist-drag-${key}`}
+      style={{ touchAction: 'none' }}
+      onPointerDown={(e) => startDrag(e, group, from)}
+      onPointerMove={moveDrag}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      className="flex w-5 shrink-0 cursor-grab touch-none select-none items-center justify-center text-base leading-none text-tv-accent active:cursor-grabbing"
+    >
+      ⋮⋮
+    </div>
+  );
+
+  const rowStyleFor = (
+    group: WatchlistGroup,
+    index: number,
+  ): React.CSSProperties | undefined => {
+    if (drag === null || drag.group !== group) return undefined;
+    if (index === drag.from) {
+      return {
+        transform: `translateY(${drag.dy}px)`,
+        position: 'relative',
+        zIndex: 20,
+        backgroundColor: '#1e222d',
+        boxShadow: '0 4px 16px rgba(0,0,0,0.5)',
+      };
+    }
+    let shift = 0;
+    if (drag.from < drag.target && index > drag.from && index <= drag.target) {
+      shift = -drag.rowH;
+    } else if (
+      drag.from > drag.target &&
+      index >= drag.target &&
+      index < drag.from
+    ) {
+      shift = drag.rowH;
+    }
+    if (shift === 0) return undefined;
+    return {
+      transform: `translateY(${shift}px)`,
+      transition: 'transform 120ms ease',
+    };
+  };
+
+  const renderGroup = (group: GroupId) => {
+    const items = buckets[group];
+    if (items.length === 0) return null;
+    const collapsedGroup = collapsedGroups[group] === true;
+    return (
+      <div key={group}>
+        <WatchlistGroupHeader
+          group={group}
+          count={items.length}
+          collapsed={collapsedGroup}
+          onToggle={() => toggleGroup(group)}
+        />
+        {!collapsedGroup &&
+          items.map((entry, i) => {
+            const key =
+              entry.source === 'binance'
+                ? entry.symbol
+                : entry.symbol;
+            const rowStyle = editMode
+              ? rowStyleFor(group, i)
+              : undefined;
+            const leading = editMode
+              ? dragHandle(group, i, key)
+              : undefined;
+            const noop = () => {};
+            if (entry.source === 'binance') {
+              return (
+                <WatchlistCryptoRow
+                  key={key}
+                  symbol={entry.symbol}
+                  active={entry.symbol === activeSymbol}
+                  tick={prices[entry.symbol]}
+                  symbolList={symbolList}
+                  onSelect={editMode ? noop : onSelectSymbol}
+                  onRemove={(s) => onRemoveCrypto(activeList.id, s)}
+                  leading={leading}
+                  removeAlwaysVisible={editMode}
+                  rowStyle={rowStyle}
+                />
+              );
+            }
+            return (
+              <WatchlistStockRow
+                key={key}
+                ticker={entry.symbol}
+                active={isStockRowActive(
+                  entry.symbol,
+                  activeSource,
+                  activeSymbol,
+                )}
+                quote={stockQuotes[entry.symbol]}
+                onSelect={editMode ? noop : onSelectStock}
+                onRemove={(t) => onRemoveStock(activeList.id, t)}
+                leading={leading}
+                removeAlwaysVisible={editMode}
+                rowStyle={rowStyle}
+              />
+            );
+          })}
+      </div>
+    );
+  };
+
+  return (
+    <div
+      data-testid="mobile-watchlist-page"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#0b0e11] text-[#d1d4dc] md:hidden"
+    >
+      {/* Top bar: ⋯ menu + active-list chip + search (opens the
+          add dialog). No × close — the bottom nav is the way out. */}
+      <div className="flex shrink-0 items-center gap-2 border-b border-tv-border px-2 py-2">
+        <button
+          type="button"
+          aria-label="觀察清單選單"
+          data-testid="mobile-watchlist-menu-btn"
+          onClick={() => setSheet('menu')}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded text-lg leading-none text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
+        >
+          ⋯
+        </button>
+        <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold text-tv-text-strong">
+          {activeList.name}
+          <span className="ml-1.5 font-normal text-tv-dim">
+            ({activeList.entries.length})
+          </span>
+        </span>
+        {editMode ? (
+          <button
+            type="button"
+            data-testid="mobile-watchlist-edit-done"
+            onClick={() => setEditMode(false)}
+            className="shrink-0 rounded bg-tv-accent px-3 py-1.5 text-xs font-medium text-tv-text-strong hover:bg-tv-accent-hover"
+          >
+            完成
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label="搜尋新增商品"
+            data-testid="mobile-watchlist-search"
+            onClick={() => setDialogOpen(true)}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
+          >
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+              <circle cx="9" cy="9" r="6" />
+              <path d="M13.5 13.5 18 18" />
+            </svg>
+          </button>
+        )}
+      </div>
+      <WatchlistColumnHeader />
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {isEmpty && (
+          <p className="p-3 text-xs leading-relaxed text-tv-muted">
+            自選清單是空的。點右上角 ＋ 新增商品，或在下方快速加入股票代號。
+          </p>
+        )}
+        {GROUP_ORDER.map(renderGroup)}
+      </div>
+      <p className="shrink-0 border-t border-tv-border px-3 py-2 text-[11px] leading-relaxed text-tv-dim">
+        資料來源：Binance（現貨）· Yahoo Finance（台股／美股／指數）
+      </p>
+
+      {/* ⋯ menu sheet */}
+      {sheet === 'menu' && (
+        <div
+          data-testid="mobile-watchlist-menu"
+          className="fixed inset-0 z-50 md:hidden"
+        >
+          <div
+            className="absolute inset-0 bg-black/60"
+            onClick={closeSheet}
+          />
+          <div className="absolute inset-x-0 bottom-0 rounded-t-2xl border-t border-tv-border bg-tv-workspace p-2 shadow-2xl">
+            <button
+              type="button"
+              data-testid="mobile-watchlist-edit"
+              onClick={() => {
+                setEditMode(true);
+                closeSheet();
+              }}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm text-tv-text-strong hover:bg-tv-hover"
+            >
+              <span aria-hidden>✎</span>編輯
+            </button>
+            <button
+              type="button"
+              data-testid="mobile-watchlist-lists-btn"
+              onClick={() => {
+                setSheet('lists');
+                setRenameId(null);
+                setDeleteConfirmId(null);
+                setCreating(false);
+              }}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm text-tv-text-strong hover:bg-tv-hover"
+            >
+              <span aria-hidden>☰</span>所有觀察清單
+            </button>
+            <button
+              type="button"
+              data-testid="mobile-watchlist-create"
+              onClick={() => {
+                setSheet('lists');
+                setCreateName(nextListName({ version: 1, lists, activeId: activeList.id }));
+                setCreating(true);
+              }}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm text-tv-text-strong hover:bg-tv-hover"
+            >
+              <span aria-hidden>＋</span>建立新清單
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* List switcher sheet */}
+      {sheet === 'lists' && (
+        <div
+          data-testid="mobile-watchlist-lists"
+          className="fixed inset-0 z-50 md:hidden"
+        >
+          <div
+            className="absolute inset-0 bg-black/60"
+            onClick={closeSheet}
+          />
+          <div className="absolute inset-x-0 bottom-0 max-h-[70dvh] overflow-y-auto rounded-t-2xl border-t border-tv-border bg-tv-workspace p-2 shadow-2xl">
+            <p className="px-3 pb-1 pt-2 text-xs font-semibold text-tv-text-2">
+              所有觀察清單
+            </p>
+            {lists.map((list, idx) => {
+              const isDefault = idx === 0;
+              const isActive = list.id === activeList.id;
+              const confirmingDelete = deleteConfirmId === list.id;
+              return (
+                <div
+                  key={list.id}
+                  data-testid={`mobile-watchlist-list-${list.id}`}
+                  className={`flex items-center gap-2 rounded-xl px-3 py-2.5 ${
+                    isActive ? 'bg-tv-active' : 'hover:bg-tv-hover'
+                  }`}
+                >
+                  {renameId === list.id ? (
+                    <input
+                      autoFocus
+                      value={renameValue}
+                      onChange={(e) => setRenameValue(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') commitRename();
+                        if (e.key === 'Escape') setRenameId(null);
+                      }}
+                      onBlur={commitRename}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label="重新命名清單"
+                      className="min-w-0 flex-1 rounded bg-tv-panel px-2 py-1.5 text-sm text-tv-text outline-none focus:ring-1 focus:ring-tv-accent"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onActivateList(list.id);
+                        closeSheet();
+                      }}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <span className="block truncate text-sm font-medium text-tv-text-strong">
+                        {list.name}
+                        {isActive ? ' ✓' : ''}
+                      </span>
+                      <span className="block text-[11px] text-tv-muted">
+                        {list.entries.length} 個商品
+                      </span>
+                    </button>
+                  )}
+                  {confirmingDelete ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteList(list.id);
+                          setDeleteConfirmId(null);
+                        }}
+                        className="shrink-0 rounded bg-tv-down px-2 py-1.5 text-xs font-medium text-white"
+                      >
+                        確認刪除？
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteConfirmId(null)}
+                        className="shrink-0 rounded bg-tv-panel px-2 py-1.5 text-xs text-tv-text-2"
+                      >
+                        取消
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={`重新命名 ${list.name}`}
+                        onClick={() => {
+                          setRenameId(list.id);
+                          setRenameValue(list.name);
+                          setDeleteConfirmId(null);
+                        }}
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
+                      >
+                        ✎
+                      </button>
+                      {!isDefault && (
+                        <button
+                          type="button"
+                          aria-label={`刪除 ${list.name}`}
+                          onClick={() => setDeleteConfirmId(list.id)}
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-tv-text-2 hover:bg-tv-hover hover:text-tv-down"
+                        >
+                          🗑
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+            {creating ? (
+              <div className="flex items-center gap-2 rounded-xl px-3 py-2.5">
+                <input
+                  autoFocus
+                  value={createName}
+                  onChange={(e) => setCreateName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') commitCreate();
+                    if (e.key === 'Escape') setCreating(false);
+                  }}
+                  onBlur={commitCreate}
+                  aria-label="新清單名稱"
+                  placeholder="清單名稱"
+                  className="min-w-0 flex-1 rounded bg-tv-panel px-2 py-1.5 text-sm text-tv-text outline-none placeholder:text-tv-dim focus:ring-1 focus:ring-tv-accent"
+                />
+                <button
+                  type="button"
+                  onClick={commitCreate}
+                  className="shrink-0 rounded bg-tv-accent px-3 py-1.5 text-xs font-medium text-tv-text-strong"
+                >
+                  建立
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid="mobile-watchlist-create-row"
+                onClick={() => {
+                  setCreateName(nextListName({ version: 1, lists, activeId: activeList.id }));
+                  setCreating(true);
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm text-tv-text-strong hover:bg-tv-hover"
+              >
+                <span aria-hidden>＋</span>建立新清單
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <AddSymbolDialog
+        open={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        symbolList={symbolList ?? null}
+        cryptoSymbols={split.crypto}
+        stockSymbols={split.stocks}
+        onAddCrypto={(s) => {
+          onAddCrypto(activeList.id, s);
+          onPickSymbol(s);
+        }}
+        onRemoveCrypto={(s) => onRemoveCrypto(activeList.id, s)}
+        onAddStock={(t) => onAddStock(activeList.id, t)}
+        onRemoveStock={(t) => onRemoveStock(activeList.id, t)}
+        onSelectStock={onPickStock}
+      />
+    </div>
+  );
+}

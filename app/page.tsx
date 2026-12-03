@@ -40,7 +40,7 @@
  * it); it never touches Binance.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import Toolbar from '@/components/Toolbar';
@@ -53,6 +53,24 @@ import MobileBottomBar, {
   MobileTopBar,
   type MobileSheetKind,
 } from '@/components/MobileCapsules';
+import MobileBottomNav, {
+  type MobileTab,
+} from '@/components/MobileBottomNav';
+import MobileMiniQuoteBar from '@/components/MobileMiniQuoteBar';
+import MobileWatchlistPage from '@/components/MobileWatchlistPage';
+import {
+  activeList as getActiveList,
+  addEntry,
+  defaultList as getDefaultList,
+  loadWatchlists,
+  newListId,
+  removeEntry,
+  reorderWithinGroup,
+  saveWatchlists,
+  splitEntries,
+  DEFAULT_LIST_NAME,
+  type WatchlistsStore,
+} from '@/lib/watchlists';
 import type { ChartHandle } from '@/components/Chart';
 import {
   DEFAULT_APPEARANCE,
@@ -97,9 +115,33 @@ export default function Home() {
    *  below — a fast switch to a stock before it resolves used to
    *  reset the symbol to BTCUSDT while source stayed 'yahoo'). */
   const sourceRef = useRef<DataSourceId>('binance');
-  const [watchlist, setWatchlist] = useState<string[]>(DEFAULT_WATCHLIST);
-  /** TW/US tickers on the stock watchlist (Yahoo Finance source). */
-  const [stockWatchlist, setStockWatchlist] = useState<string[]>([]);
+  const [watchlists, setWatchlists] = useState<WatchlistsStore>(() => ({
+    version: 1,
+    lists: [
+      {
+        id: 'default',
+        name: DEFAULT_LIST_NAME,
+        entries: DEFAULT_WATCHLIST.map((symbol) => ({
+          source: 'binance' as const,
+          symbol,
+        })),
+      },
+    ],
+    activeId: 'default',
+  }));
+  /** Mirror of `watchlists` for handlers that read the current store
+   *  outside a setState updater (same pattern as sourceRef). */
+  const watchlistsRef = useRef<WatchlistsStore>(watchlists);
+  /** Desktop panel source: the DEFAULT list only (mobile multi-list
+   *  never reaches desktop). Derived, same values as the old
+   *  `watchlist` / `stockWatchlist` states. */
+  const defaultWatchlist = getDefaultList(watchlists);
+  const { crypto: watchlist, stocks: stockWatchlist } = useMemo(
+    () => splitEntries(defaultWatchlist.entries),
+    [defaultWatchlist],
+  );
+  /** Mobile full page source: the ACTIVE list. */
+  const activeWatchlist = getActiveList(watchlists);
   const [activeTool, setActiveTool] = useState<DrawingTool | null>(null);
   const [drawContinuous, setDrawContinuous] = useState(false);
   /** Stage D (parity pass): Zoom-in tool armed (TV magnifier).
@@ -138,6 +180,9 @@ export default function Home() {
   const [lastTickAt, setLastTickAt] = useState<number | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [mobileWatchlistOpen, setMobileWatchlistOpen] = useState(false);
+  /** Mobile tab: chart (home) or the full-page watchlist. NOT
+   *  persisted — the app always lands on the chart after reload. */
+  const [mobileTab, setMobileTab] = useState<MobileTab>('chart');
   /** Desktop watchlist panel collapsed to a narrow rail (md+) —
    *  persisted in localStorage (`ptt:watchlist-collapsed`).
    *  Mobile is unaffected: the drawer always opens expanded. */
@@ -187,13 +232,8 @@ export default function Home() {
     const restoredSource: DataSourceId =
       savedSource === 'yahoo' ? 'yahoo' : 'binance';
     setSource(restoredSource);
-    const savedWatchlist = loadJSON<string[]>(STORAGE_KEYS.watchlist, []);
-    setWatchlist(
-      savedWatchlist.length > 0 ? savedWatchlist : DEFAULT_WATCHLIST,
-    );
-    setStockWatchlist(
-      loadJSON<string[]>(STORAGE_KEYS.stockWatchlist, []),
-    );
+    const savedWatchlistStore = loadWatchlists();
+    setWatchlists(savedWatchlistStore);
     setWatchlistCollapsed(
       loadString(STORAGE_KEYS.watchlistCollapsed, '0') === '1',
     );
@@ -223,9 +263,36 @@ export default function Home() {
       if (cancelled) return;
       setSymbolList(list);
       if (list.length === 0) return;
-      setWatchlist((prev) => {
-        const kept = prev.filter((s) => isKnownSymbol(list, s));
-        return kept.length > 0 ? kept : DEFAULT_WATCHLIST;
+      // Validate the DEFAULT list's crypto entries against the real
+      // Binance universe once it loads (stock entries are untouched).
+      setWatchlists((prev) => {
+        const dl = prev.lists[0];
+        const kept = dl.entries.filter(
+          (e) => e.source === 'yahoo' || isKnownSymbol(list, e.symbol),
+        );
+        const nextEntries =
+          kept.length > 0
+            ? kept
+            : DEFAULT_WATCHLIST.map((symbol) => ({
+                source: 'binance' as const,
+                symbol,
+              }));
+        if (
+          nextEntries.length === dl.entries.length &&
+          nextEntries.every(
+            (e, i) =>
+              e.source === dl.entries[i].source &&
+              e.symbol === dl.entries[i].symbol,
+          )
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          lists: prev.lists.map((l, i) =>
+            i === 0 ? { ...l, entries: nextEntries } : l,
+          ),
+        };
       });
       // Only validate the current symbol against Binance when the
       // CURRENT source is Binance — a Yahoo stock (2330, NVDA) is
@@ -255,6 +322,9 @@ export default function Home() {
     sourceRef.current = source;
   }, [source]);
   useEffect(() => {
+    watchlistsRef.current = watchlists;
+  }, [watchlists]);
+  useEffect(() => {
     if (!hydrated) return;
     saveString(STORAGE_KEYS.lastSymbol, symbol);
   }, [symbol, hydrated]);
@@ -268,12 +338,15 @@ export default function Home() {
   }, [source, hydrated]);
   useEffect(() => {
     if (!hydrated) return;
-    saveJSON(STORAGE_KEYS.watchlist, watchlist);
-  }, [watchlist, hydrated]);
-  useEffect(() => {
-    if (!hydrated) return;
-    saveJSON(STORAGE_KEYS.stockWatchlist, stockWatchlist);
-  }, [stockWatchlist, hydrated]);
+    saveWatchlists(watchlists);
+    // Old keys keep being written for the default list (rollback
+    // safety: a build at 77bed7b8 still sees the symbols).
+    const { crypto, stocks } = splitEntries(
+      getDefaultList(watchlists).entries,
+    );
+    saveJSON(STORAGE_KEYS.watchlist, crypto);
+    saveJSON(STORAGE_KEYS.stockWatchlist, stocks);
+  }, [watchlists, hydrated]);
   useEffect(() => {
     if (!hydrated) return;
     saveString(
@@ -330,8 +403,9 @@ export default function Home() {
       ) {
         return;
       }
-      setWatchlist((prev) =>
-        prev.includes(next) ? prev : [...prev, next],
+      // Desktop add → the DEFAULT list.
+      setWatchlists((prev) =>
+        addEntry(prev, prev.lists[0].id, { source: 'binance', symbol: next }),
       );
       setSource('binance');
       setSymbol(next);
@@ -344,29 +418,37 @@ export default function Home() {
 
   const removeSymbol = useCallback(
     (target: string) => {
-      const remaining = watchlist.filter((s) => s !== target);
+      const dl = watchlistsRef.current.lists[0];
+      const remaining = dl.entries.filter(
+        (e) => e.source === 'binance' && e.symbol !== target,
+      );
       if (remaining.length === 0) return; // Never remove the last symbol.
-      setWatchlist(remaining);
+      setWatchlists((prev) =>
+        removeEntry(prev, prev.lists[0].id, 'binance', target),
+      );
       if (target === symbol) {
         // The fallback is a crypto symbol, so the source goes back
         // to Binance with it.
         setSource('binance');
-        setSymbol(remaining[0]);
+        setSymbol(remaining[0].symbol);
       }
       setActiveRange(null);
     },
-    [symbol, watchlist],
+    [symbol],
   );
 
   // Stock watchlist: local-only list, no quotes, never touches the chart.
   const addStock = useCallback((ticker: string) => {
-    setStockWatchlist((prev) =>
-      prev.includes(ticker) ? prev : [...prev, ticker],
+    // Desktop add → the DEFAULT list.
+    setWatchlists((prev) =>
+      addEntry(prev, prev.lists[0].id, { source: 'yahoo', symbol: ticker }),
     );
   }, []);
 
   const removeStock = useCallback((ticker: string) => {
-    setStockWatchlist((prev) => prev.filter((t) => t !== ticker));
+    setWatchlists((prev) =>
+      removeEntry(prev, prev.lists[0].id, 'yahoo', ticker),
+    );
   }, []);
 
   /** Select a stock ticker (TW/US via Yahoo): switch the source and
@@ -382,6 +464,135 @@ export default function Home() {
     setZoomArmed(false);
     setActiveRange(null);
   }, []);
+
+  /** Switch the mobile tab; transient overlays close with it. */
+  const switchMobileTab = useCallback((tab: MobileTab) => {
+    setMobileTab(tab);
+    setMobileSheet(null);
+    setDrawingSheetOpen(false);
+    setMobileWatchlistOpen(false);
+  }, []);
+
+  /** Mobile watchlist row tap: select + switch back to the chart tab. */
+  const selectSymbolAndShowChart = useCallback(
+    (next: string) => {
+      selectSymbol(next);
+      switchMobileTab('chart');
+    },
+    [selectSymbol, switchMobileTab],
+  );
+  const selectStockAndShowChart = useCallback(
+    (ticker: string) => {
+      selectStock(ticker);
+      switchMobileTab('chart');
+    },
+    [selectStock, switchMobileTab],
+  );
+
+  /** Mobile multi-list operations (mobile full page only; desktop
+   *  never sees anything but the default list). */
+  const addEntryToList = useCallback(
+    (listId: string, source: 'binance' | 'yahoo', symbol: string) => {
+      setWatchlists((prev) =>
+        addEntry(prev, listId, { source, symbol }),
+      );
+    },
+    [],
+  );
+
+  const removeEntryFromList = useCallback(
+    (
+      listId: string,
+      entrySource: 'binance' | 'yahoo',
+      entrySymbol: string,
+    ) => {
+      const store = watchlistsRef.current;
+      const list = store.lists.find((l) => l.id === listId);
+      if (!list) return;
+      const remaining = list.entries.filter(
+        (e) => !(e.source === entrySource && e.symbol === entrySymbol),
+      );
+      setWatchlists((prev) =>
+        removeEntry(prev, listId, entrySource, entrySymbol),
+      );
+      // Removing the symbol the chart is showing falls back to the
+      // first remaining entry of the same list (chart keeps showing
+      // something); an emptied list leaves the chart untouched.
+      const currentIsRemoved =
+        (entrySource === 'binance' &&
+          source === 'binance' &&
+          entrySymbol === symbol) ||
+        (entrySource === 'yahoo' &&
+          source === 'yahoo' &&
+          normalizeStockTicker(entrySymbol) === symbol);
+      if (currentIsRemoved && remaining.length > 0) {
+        const first = remaining[0];
+        if (first.source === 'binance') selectSymbol(first.symbol);
+        else selectStock(first.symbol);
+      }
+    },
+    [selectSymbol, selectStock, source, symbol],
+  );
+
+  const activateList = useCallback((id: string) => {
+    setWatchlists((prev) =>
+      prev.lists.some((l) => l.id === id)
+        ? { ...prev, activeId: id }
+        : prev,
+    );
+  }, []);
+
+  const createList = useCallback((name: string) => {
+    const id = newListId();
+    setWatchlists((prev) => ({
+      ...prev,
+      lists: [...prev.lists, { id, name, entries: [] }],
+      activeId: id,
+    }));
+  }, []);
+
+  const renameList = useCallback((id: string, name: string) => {
+    setWatchlists((prev) => ({
+      ...prev,
+      lists: prev.lists.map((l) =>
+        l.id === id ? { ...l, name } : l,
+      ),
+    }));
+  }, []);
+
+  const deleteList = useCallback((id: string) => {
+    setWatchlists((prev) => {
+      // The default list (lists[0]) and the last remaining list
+      // can never be deleted.
+      if (prev.lists.length <= 1) return prev;
+      if (prev.lists[0].id === id) return prev;
+      const lists = prev.lists.filter((l) => l.id !== id);
+      return {
+        ...prev,
+        lists,
+        activeId: prev.activeId === id ? lists[0].id : prev.activeId,
+      };
+    });
+  }, []);
+
+  const reorderList = useCallback(
+    (
+      listId: string,
+      group: 'crypto' | 'tw' | 'us' | 'index',
+      from: number,
+      to: number,
+    ) => {
+      setWatchlists((prev) => ({
+        ...prev,
+        lists: prev.lists.map((l) =>
+          l.id === listId
+            ? { ...l, entries: reorderWithinGroup(l.entries, group, from, to) }
+            : l,
+        ),
+      }));
+    },
+    [],
+  );
 
   const toggleIndicator = useCallback((name: string) => {
     setIndicators((prev) =>
@@ -500,7 +711,9 @@ export default function Home() {
         onLogout={handleLogout}
       />
       </div>
-      <div className="flex min-h-0 flex-1">
+      <div
+        className={`flex min-h-0 flex-1 ${mobileTab === 'watchlist' ? 'max-md:hidden' : ''}`}
+      >
         <DrawingBar
           activeTool={activeTool}
           onToolChange={handleToolChange}
@@ -620,11 +833,47 @@ export default function Home() {
           onToggleCollapse={() => setWatchlistCollapsed((v) => !v)}
         />
       </div>
+      {/* Mobile (<md) watchlist tab: the full-page watchlist. The
+          chart row above stays mounted (hidden with max-md:hidden),
+          so symbol / interval / drawings survive the round trip.
+          Desktop never renders this (the page root is md:hidden). */}
+      {mobileTab === 'watchlist' && (
+        <MobileWatchlistPage
+          lists={watchlists.lists}
+          activeList={activeWatchlist}
+          activeSymbol={symbol}
+          activeSource={source}
+          symbolList={symbolList}
+          onSelectSymbol={selectSymbolAndShowChart}
+          onSelectStock={selectStockAndShowChart}
+          onPickSymbol={selectSymbol}
+          onPickStock={selectStock}
+          onAddCrypto={(listId, s) =>
+            addEntryToList(listId, 'binance', s)
+          }
+          onRemoveCrypto={(listId, s) =>
+            removeEntryFromList(listId, 'binance', s)
+          }
+          onAddStock={(listId, t) => addEntryToList(listId, 'yahoo', t)}
+          onRemoveStock={(listId, t) =>
+            removeEntryFromList(listId, 'yahoo', t)
+          }
+          onActivateList={activateList}
+          onCreateList={createList}
+          onRenameList={renameList}
+          onDeleteList={deleteList}
+          onReorder={reorderList}
+        />
+      )}
       {/* Mobile (<md): bottom bar below the chart row — swipeable
           symbol/interval capsule (left, flexible) + actions capsule
           (right, compact). A real flex row, not an overlay, so the
           chart's volume pane and time axis stay fully visible.
-          Hidden on desktop. */}
+          Hidden on desktop, and hidden on mobile on the watchlist
+          tab (the bottom nav + mini bar stay). */}
+      <div
+        className={`shrink-0 ${mobileTab === 'watchlist' ? 'max-md:hidden' : ''}`}
+      >
       <MobileBottomBar
         symbol={symbol}
         interval={interval}
@@ -639,7 +888,7 @@ export default function Home() {
           setZoomArmed(false);
           setActiveRange(null);
         }}
-        onOpenWatchlist={() => setMobileWatchlistOpen(true)}
+        onOpenWatchlist={() => switchMobileTab('watchlist')}
         onOpenDrawingSheet={() => setDrawingSheetOpen(true)}
         layouts={layouts}
         onSaveLayout={saveLayout}
@@ -662,6 +911,17 @@ export default function Home() {
         sheet={mobileSheet}
         onSheetChange={setMobileSheet}
       />
+      </div>
+      {/* Mobile (<md): mini quote bar + bottom nav pill, both tabs.
+          Hidden on desktop (md:hidden on the components' roots). */}
+      <MobileMiniQuoteBar
+        symbol={symbol}
+        source={source}
+        interval={interval}
+        symbolList={symbolList}
+        onTap={() => switchMobileTab('chart')}
+      />
+      <MobileBottomNav tab={mobileTab} onTabChange={switchMobileTab} />
       {appearanceDialogOpen && (
         <ChartAppearanceDialog
           initial={appearance}

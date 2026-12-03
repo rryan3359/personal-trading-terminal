@@ -15,28 +15,34 @@
  * interval=1d limit=2, 30s poll — the last bar's close is the current
  * price, the previous close gives 漲跌/漲跌%); "—" until the first
  * quote lands, last-known kept on failure. Quotes are display-only.
+ * The polling lives in lib/watchlist-quotes.ts and the row rendering
+ * in components/WatchlistRows.tsx, shared with the mobile full page;
+ * this component only keeps the panel chrome (header / drawer /
+ * collapse / quick-add / dialog).
  *
  * Mobile (<md): a slide-over drawer from the right, opened from the
  * toolbar (☰ 自選）. The same component serves desktop + mobile, so
  * the redesign covers both.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { SymbolInfo } from '@/lib/symbols';
-import { formatPrice } from '@/lib/format';
-import CryptoIcon from '@/components/CryptoIcon';
-import { baseAssetOf } from '@/lib/crypto-icons';
-import { iconColorFor } from '@/lib/watchlist-ui';
 import {
   classifyTicker,
   isStockTickerFormat,
   normalizeStockTicker,
-  quoteFromDailyBars,
-  quoteWindowStart,
-  STOCK_GROUP_LABELS,
   type StockGroup,
-  type StockQuote,
 } from '@/lib/stock-tickers';
+import { useWatchlistQuotes } from '@/lib/watchlist-quotes';
+import {
+  GROUP_ORDER,
+  isStockRowActive,
+  WatchlistColumnHeader,
+  WatchlistCryptoRow,
+  WatchlistGroupHeader,
+  WatchlistStockRow,
+  type GroupId,
+} from '@/components/WatchlistRows';
 import AddSymbolDialog from '@/components/AddSymbolDialog';
 import type { DataSourceId } from '@/lib/types';
 
@@ -48,7 +54,7 @@ export interface WatchlistProps {
   onSelect: (symbol: string) => void;
   onAdd: (symbol: string) => void;
   onRemove: (symbol: string) => void;
-  /** TW/US/index tickers on the stock watchlist (Yahoo Finance source). */
+  /** TW/US tickers on the stock watchlist (Yahoo Finance source). */
   stockSymbols: string[];
   onAddStock: (ticker: string) => void;
   onRemoveStock: (ticker: string) => void;
@@ -68,49 +74,6 @@ export interface WatchlistProps {
   /** Desktop only: toggle the collapsed rail. */
   onToggleCollapse?: () => void;
 }
-
-/** 24h ticker refresh interval for the crypto price / change columns. */
-const TICKER_POLL_MS = 5000;
-/** Yahoo daily-quote refresh interval for the stock/index columns.
- *  The server-side 1d cache TTL is 5 min, so a 30s cadence costs at
- *  most one upstream Yahoo call per ticker per 5 min (see design.md). */
-const STOCK_QUOTE_POLL_MS = 30_000;
-
-/** Numeric column widths (mobile / desktop). The panel is 92vw on
- *  mobile and 360px on desktop; 11px mono numbers need 64px for a
- *  9-digit price, 10px on mobile fits the same in 56px. */
-const COL_PRICE = 'w-[56px] shrink-0 text-right tabular-nums md:w-[64px]';
-const COL_CHANGE = 'w-[56px] shrink-0 text-right tabular-nums md:w-[64px]';
-const COL_PCT = 'w-[44px] shrink-0 text-right tabular-nums md:w-[52px]';
-const NUM_TEXT = 'text-[10px] md:text-[11px]';
-
-/** Quote assets a Binance spot symbol can end in (fallback when the
- *  symbol list has not loaded yet — derived from the symbol itself). */
-const QUOTE_SUFFIXES = ['USDT', 'USDC', 'FDUSD', 'TUSD', 'BTC', 'ETH', 'BNB'];
-
-function quoteFor(symbol: string, info?: SymbolInfo): string | null {
-  if (info) return info.quoteAsset;
-  for (const q of QUOTE_SUFFIXES) {
-    if (symbol.endsWith(q) && symbol.length > q.length) return q;
-  }
-  return null;
-}
-
-interface TickerPrice {
-  price: number;
-  change: number;
-}
-
-type GroupId = 'crypto' | StockGroup;
-
-const GROUP_ORDER: GroupId[] = ['crypto', 'tw', 'us', 'index'];
-
-const GROUP_LABELS: Record<GroupId, string> = {
-  crypto: '加密貨幣',
-  tw: STOCK_GROUP_LABELS.tw,
-  us: STOCK_GROUP_LABELS.us,
-  index: STOCK_GROUP_LABELS.index,
-};
 
 export default function Watchlist({
   symbols,
@@ -136,106 +99,10 @@ export default function Watchlist({
   const [collapsedGroups, setCollapsedGroups] = useState<
     Partial<Record<GroupId, boolean>>
   >({});
-  /** Last-known 24h ticker per symbol (kept on fetch failure). */
-  const [prices, setPrices] = useState<Record<string, TickerPrice>>({});
-  /** Last-known daily quote per stock/index ticker (kept on failure). */
-  const [stockQuotes, setStockQuotes] = useState<
-    Record<string, StockQuote>
-  >({});
-
-  // Poll the 24h ticker for the listed symbols so the price / change
-  // columns stay live (same Binance public host as /api/klines).
-  useEffect(() => {
-    if (symbols.length === 0) return;
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const res = await fetch(
-          `/api/tickers?symbols=${symbols.join(',')}`,
-        );
-        if (!res.ok) return;
-        const json = (await res.json()) as {
-          tickers?: Array<{
-            symbol: string;
-            lastPrice: number;
-            priceChangePercent: number;
-          }>;
-        };
-        if (cancelled || !Array.isArray(json.tickers)) return;
-        setPrices((prev) => {
-          const next = { ...prev };
-          for (const t of json.tickers ?? []) {
-            next[t.symbol] = {
-              price: t.lastPrice,
-              change: t.priceChangePercent,
-            };
-          }
-          return next;
-        });
-      } catch {
-        // Keep the last-known prices; the next poll retries.
-      }
-    };
-    load();
-    const id = setInterval(load, TICKER_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [symbols]);
-
-  // Poll daily quotes for the stock/index rows (Yahoo, 30s). One
-  // /api/klines call per ticker (interval=1d limit=2, narrow
-  // day-quantized window — never the 5-year default range). The
-  // dispatcher cache (1d TTL 5 min) keeps upstream Yahoo calls to at
-  // most one per ticker per 5 min; the budget arithmetic is in
-  // design.md §2.
-  useEffect(() => {
-    if (stockSymbols.length === 0) return;
-    let cancelled = false;
-    const load = async () => {
-      const startTime = quoteWindowStart();
-      const settled = await Promise.allSettled(
-        stockSymbols.map(async (ticker) => {
-          const res = await fetch(
-            `/api/klines?source=yahoo&symbol=${encodeURIComponent(ticker)}&interval=1d&limit=2&startTime=${startTime}`,
-          );
-          if (!res.ok) return null;
-          const json = (await res.json()) as {
-            klines?: Array<{
-              timestamp: number;
-              open: number;
-              high: number;
-              low: number;
-              close: number;
-              volume: number;
-            }>;
-          };
-          if (!Array.isArray(json.klines)) return null;
-          return { ticker, quote: quoteFromDailyBars(json.klines) };
-        }),
-      );
-      if (cancelled) return;
-      setStockQuotes((prev) => {
-        const next: Record<string, StockQuote> = {};
-        // Prune tickers that left the list.
-        for (const t of stockSymbols) {
-          if (prev[t] !== undefined) next[t] = prev[t];
-        }
-        for (const r of settled) {
-          if (r.status !== 'fulfilled' || r.value === null) continue;
-          if (r.value.quote !== null) next[r.value.ticker] = r.value.quote;
-        }
-        return next;
-      });
-    };
-    load();
-    const id = setInterval(load, STOCK_QUOTE_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [stockSymbols]);
+  const { prices, stockQuotes } = useWatchlistQuotes(
+    symbols,
+    stockSymbols,
+  );
 
   /** Quick-add fallback (the old stock-tab text input): normalize
    *  first (so 2330.TW is accepted, as before), then validate the
@@ -275,190 +142,41 @@ export default function Watchlist({
 
   const isEmpty = symbols.length === 0 && stockSymbols.length === 0;
 
-  const renderCryptoRow = (symbol: string) => {
-    const active = symbol === activeSymbol;
-    const tick = prices[symbol];
-    const up = (tick?.change ?? 0) >= 0;
-    const changeColor = tick
-      ? up
-        ? 'text-tv-up'
-        : 'text-tv-down'
-      : 'text-tv-muted';
-    // Absolute 24h change, derived from the real last price and
-    // the real 24h percent change (the tickers API returns no
-    // absolute-change field): prevClose = price / (1 + pct/100).
-    const absChange = tick
-      ? tick.price - tick.price / (1 + tick.change / 100)
-      : 0;
-    const info = symbolList?.find((i) => i.symbol === symbol);
-    const quote = quoteFor(symbol, info);
-    const letter = info?.baseAsset?.[0] ?? symbol[0] ?? '?';
-    return (
-      <div
-        key={symbol}
-        data-testid={`watchlist-row-${symbol}`}
-        onClick={() => onSelect(symbol)}
-        className={`group relative flex cursor-pointer items-center gap-2 px-2 py-2 ${
-          active
-            ? 'bg-[#1e222d] md:bg-tv-active'
-            : 'hover:bg-[#1a1e29] md:hover:bg-tv-hover'
-        }`}
-      >
-        {active && (
-          <span
-            className="absolute left-0 top-1.5 bottom-1.5 hidden w-[2px] rounded-full bg-tv-accent md:block"
-            aria-hidden="true"
-          />
-        )}
-        <CryptoIcon
-          baseAsset={info?.baseAsset ?? baseAssetOf(symbol)}
-          letter={letter}
-          sizeClass="h-7 w-7"
-          textClass="text-xs"
-          bgColor={iconColorFor(symbol)}
-        />
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5">
-            <span className="truncate text-xs font-bold text-tv-text-strong">
-              {symbol}
-            </span>
-            {quote && (
-              <span className="shrink-0 rounded bg-tv-active px-1 py-px text-[10px] font-medium text-tv-text-2">
-                {quote}
-              </span>
-            )}
-          </span>
-          <span className="block truncate text-[11px] text-tv-muted">
-            Binance 現貨
-          </span>
-        </span>
-        <span className={`${COL_PRICE} ${NUM_TEXT} font-medium tabular-nums ${tick ? 'text-tv-text-strong' : 'text-tv-muted'}`}>
-          {tick ? formatPrice(tick.price) : '—'}
-        </span>
-        <span className={`${COL_CHANGE} ${NUM_TEXT} ${changeColor}`}>
-          {tick
-            ? `${up ? '+' : '-'}${formatPrice(Math.abs(absChange))}`
-            : '—'}
-        </span>
-        <span className={`${COL_PCT} ${NUM_TEXT} ${changeColor}`}>
-          {tick ? `${up ? '+' : ''}${tick.change.toFixed(2)}%` : '—'}
-        </span>
-        <button
-          aria-label={`移除 ${symbol}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onRemove(symbol);
-          }}
-          className="w-4 shrink-0 rounded px-1 text-tv-dim opacity-0 hover:bg-tv-elevated hover:text-tv-text-strong group-hover:opacity-100 max-md:opacity-70"
-        >
-          ×
-        </button>
-      </div>
-    );
-  };
-
-  const renderStockRow = (ticker: string) => {
-    const group = classifyTicker(ticker);
-    const active =
-      activeSource === 'yahoo' &&
-      normalizeStockTicker(ticker) === activeSymbol;
-    const quote = stockQuotes[ticker];
-    const up = (quote?.change ?? 0) >= 0;
-    const changeColor = quote
-      ? up
-        ? 'text-tv-up'
-        : 'text-tv-down'
-      : 'text-tv-muted';
-    return (
-      <div
-        key={ticker}
-        data-testid={`watchlist-row-${ticker}`}
-        onClick={() => onSelectStock(ticker)}
-        className={`group relative flex cursor-pointer items-center gap-2 px-2 py-2 ${
-          active
-            ? 'bg-[#1e222d] md:bg-tv-active'
-            : 'hover:bg-[#1a1e29] md:hover:bg-tv-hover'
-        }`}
-      >
-        {active && (
-          <span
-            className="absolute left-0 top-1.5 bottom-1.5 hidden w-[2px] rounded-full bg-tv-accent md:block"
-            aria-hidden="true"
-          />
-        )}
-        <span
-          aria-hidden
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-tv-text-strong"
-          style={{ backgroundColor: iconColorFor(ticker) }}
-        >
-          {ticker[0] ?? '?'}
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5">
-            <span className="truncate text-xs font-bold text-tv-text-strong">
-              {ticker}
-            </span>
-            {group && (
-              <span className="shrink-0 rounded bg-tv-active px-1 py-px text-[10px] font-medium text-tv-text-2">
-                {STOCK_GROUP_LABELS[group]}
-              </span>
-            )}
-          </span>
-          <span className="block truncate text-[11px] text-tv-muted">
-            Yahoo Finance
-          </span>
-        </span>
-        <span className={`${COL_PRICE} ${NUM_TEXT} font-medium tabular-nums ${quote ? 'text-tv-text-strong' : 'text-tv-muted'}`}>
-          {quote ? formatPrice(quote.price) : '—'}
-        </span>
-        <span className={`${COL_CHANGE} ${NUM_TEXT} ${changeColor}`}>
-          {quote?.change !== null && quote?.change !== undefined
-            ? `${up ? '+' : '-'}${formatPrice(Math.abs(quote.change))}`
-            : '—'}
-        </span>
-        <span className={`${COL_PCT} ${NUM_TEXT} ${changeColor}`}>
-          {quote?.changePct !== null && quote?.changePct !== undefined
-            ? `${up ? '+' : ''}${quote.changePct.toFixed(2)}%`
-            : '—'}
-        </span>
-        <button
-          aria-label={`移除 ${ticker}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onRemoveStock(ticker);
-          }}
-          className="w-4 shrink-0 rounded px-1 text-tv-dim opacity-0 hover:bg-tv-elevated hover:text-tv-text-strong group-hover:opacity-100 max-md:opacity-70"
-        >
-          ×
-        </button>
-      </div>
-    );
-  };
-
   const renderGroup = (group: GroupId, items: string[]) => {
     if (items.length === 0) return null;
     const collapsedGroup = collapsedGroups[group] === true;
     return (
       <div key={group}>
-        <button
-          type="button"
-          onClick={() => toggleGroup(group)}
-          className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-[11px] font-medium text-tv-text-2 hover:bg-tv-hover"
-        >
-          <span
-            aria-hidden
-            className={`inline-block text-[10px] transition-transform ${collapsedGroup ? '' : 'rotate-90'}`}
-          >
-            ›
-          </span>
-          {GROUP_LABELS[group]}
-          <span className="text-tv-dim">({items.length})</span>
-        </button>
+        <WatchlistGroupHeader
+          group={group}
+          count={items.length}
+          collapsed={collapsedGroup}
+          onToggle={() => toggleGroup(group)}
+        />
         {!collapsedGroup && (
           <>
             {group === 'crypto'
-              ? items.map(renderCryptoRow)
-              : items.map(renderStockRow)}
+              ? items.map((s) => (
+                  <WatchlistCryptoRow
+                    key={s}
+                    symbol={s}
+                    active={s === activeSymbol}
+                    tick={prices[s]}
+                    symbolList={symbolList}
+                    onSelect={onSelect}
+                    onRemove={onRemove}
+                  />
+                ))
+              : items.map((t) => (
+                  <WatchlistStockRow
+                    key={t}
+                    ticker={t}
+                    active={isStockRowActive(t, activeSource, activeSymbol)}
+                    quote={stockQuotes[t]}
+                    onSelect={onSelectStock}
+                    onRemove={onRemoveStock}
+                  />
+                ))}
           </>
         )}
       </div>
@@ -553,13 +271,7 @@ export default function Watchlist({
         </button>
       </div>
       {/* Column headers (fig 1): 商品 / 最新價 / 漲跌 / 漲跌%. */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-tv-border px-2 py-1 text-[10px] text-tv-dim md:text-[11px]">
-        <span className="min-w-0 flex-1">商品</span>
-        <span className={COL_PRICE}>最新價</span>
-        <span className={COL_CHANGE}>漲跌</span>
-        <span className={COL_PCT}>漲跌%</span>
-        <span className="w-4 shrink-0" aria-hidden />
-      </div>
+      <WatchlistColumnHeader />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {isEmpty && (
           <p className="p-3 text-xs leading-relaxed text-tv-muted">
