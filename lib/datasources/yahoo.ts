@@ -51,8 +51,8 @@ import { toProviderError } from './resilience';
 
 export const YAHOO_CHART_BASE = 'https://query1.finance.yahoo.com/v8/finance/chart';
 
-/** Browser User-Agent: Yahoo answers datacentre curl with 429/403 far more often than a browser UA. */
-const YAHOO_USER_AGENT =
+/** Browser User-Agent: Yahoo answers datacentre curl with 429/403 far more often than a browser UA. Shared with the search-symbols route. */
+export const YAHOO_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 /** Upstream fetch timeout (same 10s guard as Binance). */
@@ -118,6 +118,9 @@ export function resolveYahooCandidates(symbol: string): string[] {
   const s = symbol.trim().toUpperCase();
   if (s.includes('.')) return [s];
   if (/^\d+$/.test(s)) return [`${s}.TW`, `${s}.TWO`];
+  // `^`-prefixed index symbols (^TWII, ^GSPC) and US letters pass
+  // through as-is — the chart endpoint serves them under their own
+  // symbol, no suffix is ever derived for them.
   return [s];
 }
 

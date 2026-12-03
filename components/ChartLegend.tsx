@@ -15,7 +15,7 @@
  */
 import { memo, useEffect, useState } from 'react';
 import type { Chart, KLineData } from 'klinecharts';
-import type { Interval } from '@/lib/types';
+import type { Interval, DataSourceId } from '@/lib/types';
 import { INTERVAL_LABELS } from '@/lib/types';
 import { INTERVAL_MS } from '@/lib/chart-config';
 import { formatPrice } from '@/lib/format';
@@ -26,6 +26,8 @@ import type { HoverTarget } from '@/lib/chart-crosshair';
 interface ChartLegendProps {
   symbol: string;
   interval: Interval;
+  /** Data source for the label ('binance' / 'yahoo'). */
+  source: DataSourceId;
   /** Indicator names currently enabled, e.g. ["MA", "VOL"]. */
   indicators: string[];
   /** Last loaded / live candle (legend fallback when not hovering). */
@@ -64,6 +66,7 @@ interface ChartLegendProps {
 const ChartLegend = memo(function ChartLegend({
   symbol,
   interval,
+  source,
   indicators,
   lastKline,
   loadError,
@@ -180,7 +183,7 @@ const ChartLegend = memo(function ChartLegend({
   return (
     <div className="pointer-events-none absolute left-2 top-14 z-10 leading-snug md:left-3 md:top-2">
       <div className="text-xs font-semibold text-white md:text-[13px]">
-        {symbol} · {INTERVAL_LABELS[interval]} · Binance
+        {symbol} · {INTERVAL_LABELS[interval]} · {source === 'yahoo' ? 'Yahoo Finance' : 'Binance'}
         <CandleCountdown
           lastCloseMs={lastCloseMs}
           candleOpenMs={lastKline?.timestamp ?? null}

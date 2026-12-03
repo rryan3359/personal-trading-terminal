@@ -2239,6 +2239,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       <ChartLegend
         symbol={symbol}
         interval={interval}
+        source={source}
         indicators={indicators}
         lastKline={lastKline}
         loadError={loadError}

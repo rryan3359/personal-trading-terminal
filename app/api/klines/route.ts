@@ -53,7 +53,11 @@ export async function GET(request: NextRequest) {
   if (!symbol) {
     return NextResponse.json({ error: 'missing param: symbol' }, { status: 400 });
   }
-  if (!/^[A-Z0-9]{2,20}$/.test(symbol)) {
+  // `^`-prefixed index symbols (^TWII, ^GSPC) are Yahoo symbols too;
+  // the route accepts them and the Yahoo adapter passes them through
+  // as-is (resolveYahooCandidates). Binance has no such symbols, so a
+  // `^` symbol with source=binance simply fails upstream (502).
+  if (!/^\^?[A-Z0-9]{2,20}$/.test(symbol)) {
     return NextResponse.json({ error: `invalid symbol: ${symbol}` }, { status: 400 });
   }
   if (!isInterval(interval)) {
