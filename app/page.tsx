@@ -41,6 +41,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import Toolbar from '@/components/Toolbar';
 import DrawingBar from '@/components/DrawingBar';
@@ -147,6 +148,21 @@ export default function Home() {
   /** Binance spot symbols, or null while still loading. */
   const [symbolList, setSymbolList] = useState<SymbolInfo[] | null>(null);
   const chartRef = useRef<ChartHandle | null>(null);
+  const router = useRouter();
+
+  // Log out (Phase 1 gate): clear the session cookie server-side, then
+  // go to /login. The fetch is best-effort — even if it fails (e.g. the
+  // session is already gone), navigating to /login is still correct
+  // because the proxy will redirect unauthenticated requests there.
+  const handleLogout = useCallback(async () => {
+    try {
+      await fetch('/api/logout', { method: 'POST' });
+    } catch {
+      // Best-effort: still navigate to /login below.
+    }
+    router.replace('/login');
+    router.refresh();
+  }, [router]);
 
   // Load persisted state once on the client (localStorage is not available
   // during server rendering).
@@ -423,6 +439,7 @@ export default function Home() {
         canUndo={canUndo}
         canRedo={canRedo}
         onOpenAppearanceSettings={() => setAppearanceDialogOpen(true)}
+        onLogout={handleLogout}
       />
       </div>
       <div className="flex min-h-0 flex-1">
@@ -497,6 +514,7 @@ export default function Home() {
               interval={interval}
               onOpenSymbolList={() => setMobileSheet('symbol')}
               onOpenIntervalSheet={() => setMobileSheet('interval')}
+              onLogout={handleLogout}
             />
           </div>
           {/* Desktop only: hidden on mobile, the chart fills to the

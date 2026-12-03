@@ -1368,11 +1368,14 @@ export function MobileTopBar({
   interval,
   onOpenSymbolList,
   onOpenIntervalSheet,
+  onLogout,
 }: {
   symbol: string;
   interval: Interval;
   onOpenSymbolList: () => void;
   onOpenIntervalSheet: () => void;
+  /** Log out: clear the session cookie and return to /login. */
+  onLogout: () => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   /* eslint-disable react-hooks/set-state-in-effect -- one-time mount
@@ -1444,14 +1447,23 @@ export function MobileTopBar({
           </button>
         </div>
       )}
-      <button
-        onClick={toggleCollapsed}
-        aria-label={collapsed ? '展開頂欄' : '收起頂欄'}
-        data-testid="mobile-top-collapse"
-        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#131722]/90 text-[#b2b5be] shadow-lg backdrop-blur hover:text-white ${
-          collapsed ? 'ml-auto' : ''
-        }`}
+      <div
+        className={`flex shrink-0 items-center gap-2 ${collapsed ? 'ml-auto' : ''}`}
       >
+        <button
+          onClick={onLogout}
+          aria-label="登出"
+          data-testid="mobile-top-logout"
+          className="flex h-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#131722]/90 px-2.5 text-[11px] text-[#b2b5be] shadow-lg backdrop-blur hover:text-white"
+        >
+          登出
+        </button>
+        <button
+          onClick={toggleCollapsed}
+          aria-label={collapsed ? '展開頂欄' : '收起頂欄'}
+          data-testid="mobile-top-collapse"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#131722]/90 text-[#b2b5be] shadow-lg backdrop-blur hover:text-white"
+        >
         <svg
           width={16}
           height={16}
@@ -1466,7 +1478,8 @@ export function MobileTopBar({
         >
           <path d="M3 6l5 5 5-5" />
         </svg>
-      </button>
+        </button>
+      </div>
     </div>
   );
 }

@@ -49,6 +49,8 @@ export interface ToolbarProps {
   canRedo: boolean;
   /** Open the chart appearance (chart settings) dialog. */
   onOpenAppearanceSettings: () => void;
+  /** Log out: clear the session cookie and return to /login. */
+  onLogout: () => void;
 }
 
 /** Shared with the StatusBar so both show the same dot + label. */
@@ -175,6 +177,7 @@ export default function Toolbar({
   canUndo,
   canRedo,
   onOpenAppearanceSettings,
+  onLogout,
 }: ToolbarProps) {
   const status = STATUS_META[connectionStatus];
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
@@ -485,6 +488,15 @@ export default function Toolbar({
           className="flex h-7 w-7 items-center justify-center rounded text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
         >
           <GearIcon />
+        </button>
+        <button
+          onClick={onLogout}
+          title="登出"
+          aria-label="登出"
+          data-testid="toolbar-logout"
+          className="rounded px-2 py-1 text-xs text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
+        >
+          登出
         </button>
         <span className={`h-2 w-2 rounded-full ${status.dot}`} />
       </div>
