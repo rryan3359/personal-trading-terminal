@@ -57,6 +57,7 @@ import MobileBottomNav, {
   type MobileTab,
 } from '@/components/MobileBottomNav';
 import MobileMiniQuoteBar from '@/components/MobileMiniQuoteBar';
+import MobileMenuPage from '@/components/MobileMenuPage';
 import MobileWatchlistPage from '@/components/MobileWatchlistPage';
 import {
   activeList as getActiveList,
@@ -198,9 +199,11 @@ export default function Home() {
   const [lastTickAt, setLastTickAt] = useState<number | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [mobileWatchlistOpen, setMobileWatchlistOpen] = useState(false);
-  /** Mobile tab: chart (home) or the full-page watchlist. NOT
-   *  persisted — the app always lands on the chart after reload. */
-  const [mobileTab, setMobileTab] = useState<MobileTab>('chart');
+  /** Mobile tab: watchlist (home) / chart / menu. NOT persisted —
+   *  the app always lands on the watchlist after reload (TV home
+   *  page, Ryan 2026-12-04). Desktop is unaffected — it always
+   *  renders the chart regardless of `mobileTab`. */
+  const [mobileTab, setMobileTab] = useState<MobileTab>('watchlist');
   /** Mobile bottom bar open (2026-12-04, Ryan): entering the chart
    *  must NOT show the bottom toolbar — it only appears when the
    *  top-right chevron is tapped (TV). NOT persisted: every entry
@@ -740,7 +743,7 @@ export default function Home() {
       />
       </div>
       <div
-        className={`flex min-h-0 flex-1 ${mobileTab === 'watchlist' ? 'max-md:hidden' : ''}`}
+        className={`flex min-h-0 flex-1 ${mobileTab !== 'chart' ? 'max-md:hidden' : ''}`}
       >
         <DrawingBar
           activeTool={activeTool}
@@ -905,16 +908,24 @@ export default function Home() {
           onReorder={reorderList}
         />
       )}
+      {/* Mobile (<md) menu tab: settings / logout / about.
+          Same mount pattern as the watchlist tab above. */}
+      {mobileTab === 'menu' && (
+        <MobileMenuPage
+          onOpenAppearanceSettings={() => setAppearanceDialogOpen(true)}
+          onLogout={handleLogout}
+        />
+      )}
       {/* Mobile (<md): bottom bar below the chart row — swipeable
           symbol/interval capsule (left, flexible) + actions capsule
           (right, compact). A real flex row, not an overlay, so the
           chart's volume pane and time axis stay fully visible.
-          Hidden on desktop, hidden on mobile on the watchlist tab
-          (the bottom nav + mini bar stay), and hidden on the chart
-          tab until the top-right chevron shows it (2026-12-04,
+          Hidden on desktop, hidden on mobile unless on the chart
+          tab (the bottom nav + mini bar stay), and hidden on the
+          chart tab until the top-right chevron shows it (2026-12-04,
           Ryan / TV behaviour). */}
       <div
-        className={`shrink-0 ${mobileTab === 'watchlist' || !mobileBottomBarOpen ? 'max-md:hidden' : ''}`}
+        className={`shrink-0 ${mobileTab !== 'chart' || !mobileBottomBarOpen ? 'max-md:hidden' : ''}`}
       >
       <MobileBottomBar
         symbol={symbol}
@@ -954,7 +965,7 @@ export default function Home() {
         onSheetChange={setMobileSheet}
       />
       </div>
-      {/* Mobile (<md): mini quote bar + bottom nav pill, both tabs.
+      {/* Mobile (<md): mini quote bar + bottom nav, all three tabs.
           Hidden on desktop (md:hidden on the components' roots). */}
       <MobileMiniQuoteBar
         symbol={symbol}

@@ -1,13 +1,15 @@
 /**
  * components/MobileWatchlistPage.tsx — mobile-only full-page watchlist.
  *
- * Top bar (⋯ menu + active-list chip + search opening AddSymbolDialog),
- * grouped 4-column list reusing the Watchlist rows/quotes, footer
- * source line. ⋯ menu: 編輯 / 所有觀察清單 / ＋ 建立新清單.
- * List switcher: inline rename + two-tap delete (default list
- * undeletable). Edit mode: pointer-event drag handles
- * (Pointer Events + setPointerCapture + touch-action:none — NEVER
- * HTML5 drag-and-drop, it fails on touch). Reorder within the
+ * Top bar (⋯ menu + search opening AddSymbolDialog; no centre chip —
+ * the list pill row below carries the active list name), list pill
+ * row (TV-style list switcher), grouped 4-column list reusing the
+ * Watchlist rows/quotes, 「＋ 增加商品」 list-end button opening the
+ * same dialog, footer source line. ⋯ menu: 編輯 / 所有觀察清單 /
+ * ＋ 建立新清單. List switcher sheet: inline rename + two-tap
+ * delete (default list undeletable). Edit mode: pointer-event drag
+ * handles (Pointer Events + setPointerCapture + touch-action:none —
+ * NEVER HTML5 drag-and-drop, it fails on touch). Reorder within the
  * display group only.
  *
  * Row tap → select symbol/stock AND switch back to the chart tab.
@@ -339,24 +341,20 @@ export default function MobileWatchlistPage({
       data-testid="mobile-watchlist-page"
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#0b0e11] text-[#d1d4dc] md:hidden"
     >
-      {/* Top bar: ⋯ menu + active-list chip + search (opens the
-          add dialog). No × close — the bottom nav is the way out. */}
+      {/* Top bar: ⋯ menu (circular, TV) + search (circular, opens the
+          add dialog). No centre chip — the pill row below carries the
+          active list name. No × close — the bottom nav is the way out. */}
       <div className="flex shrink-0 items-center gap-2 border-b border-tv-border px-2 py-2">
         <button
           type="button"
           aria-label="觀察清單選單"
           data-testid="mobile-watchlist-menu-btn"
           onClick={() => setSheet('menu')}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded text-lg leading-none text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-lg leading-none text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
         >
           ⋯
         </button>
-        <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold text-tv-text-strong">
-          {activeList.name}
-          <span className="ml-1.5 font-normal text-tv-dim">
-            ({activeList.entries.length})
-          </span>
-        </span>
+        <span className="min-w-0 flex-1" aria-hidden />
         {editMode ? (
           <button
             type="button"
@@ -372,7 +370,7 @@ export default function MobileWatchlistPage({
             aria-label="搜尋新增商品"
             data-testid="mobile-watchlist-search"
             onClick={() => setDialogOpen(true)}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
           >
             <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
               <circle cx="9" cy="9" r="6" />
@@ -381,14 +379,54 @@ export default function MobileWatchlistPage({
           </button>
         )}
       </div>
+      {/* List switcher pill row (TV home page): tap a pill to switch
+          lists — active = white pill, switching only. Management
+          (rename / delete / create) stays in the ⋯ sheet. No list
+          icon: our lists have no icon field. Default list pill
+          shows 預設 (user data — do NOT rename to CRYPTO). */}
+      <div
+        data-testid="mobile-watchlist-list-pills"
+        className="flex shrink-0 gap-2 overflow-x-auto px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {lists.map((list) => {
+          const isActive = list.id === activeList.id;
+          return (
+            <button
+              key={list.id}
+              type="button"
+              data-testid={`mobile-watchlist-pill-${list.id}`}
+              aria-current={isActive ? 'true' : undefined}
+              onClick={() => onActivateList(list.id)}
+              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium ${
+                isActive
+                  ? 'bg-white text-black'
+                  : 'bg-tv-panel text-tv-text-2 hover:text-tv-text-strong'
+              }`}
+            >
+              {list.name}
+            </button>
+          );
+        })}
+      </div>
       <WatchlistColumnHeader />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {isEmpty && (
           <p className="p-3 text-xs leading-relaxed text-tv-muted">
-            自選清單是空的。點右上角 ＋ 新增商品，或在下方快速加入股票代號。
+            自選清單是空的。點下方「＋ 增加商品」新增商品。
           </p>
         )}
         {GROUP_ORDER.map(renderGroup)}
+        {/* List-end add row (TV home page): opens the SAME dialog
+            as 🔍; adds to the active list, stays on this page.
+            Inside the scroll container so it sits at the list end. */}
+        <button
+          type="button"
+          data-testid="mobile-watchlist-add-symbol"
+          onClick={() => setDialogOpen(true)}
+          className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-tv-border px-3 py-3 text-sm text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
+        >
+          <span aria-hidden>＋</span>增加商品
+        </button>
       </div>
       <p className="shrink-0 border-t border-tv-border px-3 py-2 text-[11px] leading-relaxed text-tv-dim">
         資料來源：Binance（現貨）· Yahoo Finance（台股／美股／指數）

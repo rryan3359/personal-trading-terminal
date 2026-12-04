@@ -1,0 +1,78 @@
+/**
+ * components/MobileMenuPage.tsx — mobile-only menu page (TV home-page
+ * copy, 2026-12-04). Only real rows: 設定 (opens the existing
+ * ChartAppearanceDialog) / 登出 (existing handler) / 關於 (static).
+ * TV's menu page is mostly account/social features (profile,
+ * subscribe, refer, rate, help) that do not apply to a single-user
+ * private terminal — all omitted, along with any TV branding.
+ * No commit hash in 關於: NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA is not
+ * exposed to the client (no vercel.json mapping, nothing in the
+ * codebase reads it); do not wire a new env var for this.
+ */
+
+'use client';
+
+export default function MobileMenuPage({
+  onOpenAppearanceSettings,
+  onLogout,
+}: {
+  onOpenAppearanceSettings: () => void;
+  onLogout: () => void;
+}) {
+  return (
+    <div
+      data-testid="mobile-menu-page"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#0b0e11] text-[#d1d4dc] md:hidden"
+    >
+      {/* Top bar: centred title only (no bell / message / gear —
+          TV's are notification / social / account affordances). */}
+      <div className="flex shrink-0 items-center justify-center border-b border-tv-border px-2 py-2.5">
+        <span className="text-sm font-semibold text-tv-text-strong">
+          選單
+        </span>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+        <button
+          type="button"
+          data-testid="mobile-menu-settings"
+          onClick={onOpenAppearanceSettings}
+          className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm text-tv-text-strong hover:bg-tv-hover"
+        >
+          <span aria-hidden className="text-base leading-none text-tv-text-2">
+            ⚙
+          </span>
+          <span className="min-w-0 flex-1">設定</span>
+          <span aria-hidden className="text-tv-muted">
+            ›
+          </span>
+        </button>
+        <button
+          type="button"
+          data-testid="mobile-menu-logout"
+          onClick={onLogout}
+          className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium text-tv-down hover:bg-tv-hover"
+        >
+          <span aria-hidden className="text-base leading-none">
+            ⏻
+          </span>
+          <span className="min-w-0 flex-1">登出</span>
+        </button>
+
+        <p className="px-3 pb-1 pt-5 text-xs font-semibold text-tv-text-2">
+          關於
+        </p>
+        <div className="rounded-xl bg-tv-panel px-3 py-3 text-xs leading-relaxed text-tv-text-2">
+          <p className="font-semibold text-tv-text-strong">
+            Personal Trading Terminal
+          </p>
+          <p className="mt-1.5">
+            資料來源：Binance（現貨）· Yahoo Finance（台股／美股／指數）
+          </p>
+          <p className="mt-1.5 break-all">
+            https://personal-trading-terminal-nine.vercel.app
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
