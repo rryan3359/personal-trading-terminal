@@ -58,6 +58,22 @@ body {
     sans-serif;
 }
 
+/* Mini quote bar mount cue (2026-12-04, chart minimise): the bar
+   only renders off the chart tab, so it fades/slides in when it
+   appears — including right after the chart is minimised into it.
+   Purely additive: if the animation never runs, the bar still
+   renders. */
+@keyframes mini-bar-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* Slim dark scrollbars for the watchlist. */
 *::-webkit-scrollbar {
   width: 8px;

@@ -204,13 +204,6 @@ export default function Home() {
    *  page, Ryan 2026-12-04). Desktop is unaffected — it always
    *  renders the chart regardless of `mobileTab`. */
   const [mobileTab, setMobileTab] = useState<MobileTab>('watchlist');
-  /** Mobile mini bar open on the chart tab (2026-12-04, Ryan):
-   *  entering the chart must NOT show the mini quote bar — it
-   *  only appears when the top-right chevron is tapped. The bottom
-   *  toolbar (capsule) is always visible on the chart instead.
-   *  NOT persisted: every entry to the chart tab starts hidden
-   *  (switchMobileTab resets it). */
-  const [mobileMiniBarOpen, setMobileMiniBarOpen] = useState(false);
   /** Desktop watchlist panel collapsed to a narrow rail (md+) —
    *  persisted in localStorage (`ptt:watchlist-collapsed`).
    *  Mobile is unaffected: the drawer always opens expanded. */
@@ -495,12 +488,11 @@ export default function Home() {
   }, [setSourceSync]);
 
   /** Switch the mobile tab; transient overlays close with it.
-   *  Entering the chart tab always hides the mini bar (Ryan
-   *  2026-12-04: it only appears when the top-right chevron is
-   *  tapped). The bottom toolbar stays always visible on chart. */
+   *  The mini bar is never shown on the chart tab (Ryan 2026-12-04:
+   *  the top-right chevron minimises the chart into it instead).
+   *  The bottom toolbar stays always visible on chart. */
   const switchMobileTab = useCallback((tab: MobileTab) => {
     setMobileTab(tab);
-    if (tab === 'chart') setMobileMiniBarOpen(false);
     setMobileSheet(null);
     setDrawingSheetOpen(false);
     setMobileWatchlistOpen(false);
@@ -810,22 +802,19 @@ export default function Home() {
             />
             {/* Mobile (<md): TV-style top bar over the chart —
                 left [icon symbol | green dot interval badge],
-                right circular chevron to show / hide the mini
-                quote bar (2026-12-04: the mini bar is hidden on
-                chart entry and only appears when this chevron is
-                tapped). The bottom toolbar (capsule) is always
-                visible on the chart — it lives in MobileBottomBar
-                below the chart row and no longer overlays it. */}
+                right circular chevron MINIMISES the chart
+                (2026-12-04, Ryan: it shrinks into the mini quote
+                bar and the background returns to the watchlist).
+                The bottom toolbar (capsule) is always visible on
+                the chart — it lives in MobileBottomBar below the
+                chart row and no longer overlays it. */}
             <MobileTopBar
               symbol={symbol}
               interval={interval}
               onOpenSymbolList={() => setMobileSheet('symbol')}
               onOpenIntervalSheet={() => setMobileSheet('interval')}
               onLogout={handleLogout}
-              miniBarOpen={mobileMiniBarOpen}
-              onToggleMiniBar={() =>
-                setMobileMiniBarOpen(!mobileMiniBarOpen)
-              }
+              onMinimize={() => switchMobileTab('watchlist')}
             />
           </div>
           {/* Desktop only: hidden on mobile, the chart fills to the
@@ -963,23 +952,25 @@ export default function Home() {
         onSheetChange={setMobileSheet}
       />
       </div>
-      {/* Mobile (<md): mini quote bar + bottom nav. The mini bar is
-          always visible on the watchlist / menu tabs; on the chart
-          tab it is hidden by default and only appears when the
-          top-right chevron is tapped (2026-12-04, Ryan). It stays
-          mounted while hidden so its quote polling is uninterrupted.
-          Hidden on desktop (md:hidden on the components' roots). */}
-      <div
-        className={`shrink-0 ${mobileTab === 'chart' && !mobileMiniBarOpen ? 'hidden' : ''}`}
-      >
-        <MobileMiniQuoteBar
-          symbol={symbol}
-          source={source}
-          interval={interval}
-          symbolList={symbolList}
-          onTap={() => switchMobileTab('chart')}
-        />
-      </div>
+      {/* Mobile (<md): mini quote bar (frosted capsule) + bottom
+          nav. The mini bar is NEVER shown on the chart tab — the
+          top-right chevron minimises the chart into it instead
+          (2026-12-04, Ryan). It only renders on the watchlist /
+          menu tabs, so it unmounts on the chart tab (its quote
+          polling pauses there and restarts on mount). Hidden on
+          desktop (md:hidden on the wrapper + the components'
+          roots). */}
+      {mobileTab !== 'chart' && (
+        <div className="shrink-0 px-3 pb-1 md:hidden">
+          <MobileMiniQuoteBar
+            symbol={symbol}
+            source={source}
+            interval={interval}
+            symbolList={symbolList}
+            onTap={() => switchMobileTab('chart')}
+          />
+        </div>
+      )}
       <MobileBottomNav tab={mobileTab} onTabChange={switchMobileTab} />
       {appearanceDialogOpen && (
         <ChartAppearanceDialog

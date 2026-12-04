@@ -10,11 +10,11 @@
  *
  *   MobileTopBar — TV-style top bar, an absolute overlay across
  *   the chart's top: left [icon symbol | green dot interval
- *   badge], right circular chevron to show / hide the bottom bar
- *   (TV: the bottom toolbar is hidden on chart entry and only
- *   appears when the chevron is tapped; the top pill itself always
- *   stays). The chevron points down while the bottom bar is hidden
- *   and up while it is shown.
+ *   badge], right circular chevron that MINIMISES the chart
+ *   (2026-12-04, Ryan: it shrinks into the mini quote bar and the
+ *   background returns to the watchlist; the top pill itself always
+ *   stays). The chevron always points down — it is a button now,
+ *   not a toggle.
  *   MobileBottomBar (default export) — a real flex row BELOW the
  *   chart row (page.tsx renders it under the chart, above the
  *   home-indicator safe area): a TV-proportioned [symbol |
@@ -1364,16 +1364,17 @@ function animateCapsuleText(
 /**
  * Mobile top bar (TV-style, f_001): a full-width bar over the
  * chart's top — left [icon symbol | green dot interval badge],
- * right circular chevron that shows / hides the mini quote bar
- * (2026-12-04: Ryan — entering the chart must NOT show the mini
- * bar; it only appears when the top-right chevron is tapped. The
- * bottom toolbar (capsule) is always visible on the chart now.
- * The chevron used to collapse the top bar itself, then to toggle
- * the bottom bar; both are gone — the top pill always stays,
- * matching TV, where the symbol header and the bottom toolbar are
- * visible together). No TV logo. Tapping the symbol opens the
- * centre symbol list; tapping the interval opens the centre
- * interval list.
+ * right circular chevron that MINIMISES the chart (2026-12-04:
+ * Ryan — pressing it shrinks the chart into the mini quote bar
+ * and the background returns to the watchlist. The bottom toolbar
+ * (capsule) is always visible on the chart. The chevron used to
+ * collapse the top bar itself, then to toggle the bottom bar,
+ * then to toggle the mini bar; all gone — it is a minimise button
+ * now, always pointing down. The top pill always stays, matching
+ * TV, where the symbol header and the bottom toolbar are visible
+ * together). No TV logo. Tapping the symbol opens the centre
+ * symbol list; tapping the interval opens the centre interval
+ * list.
  */
 export function MobileTopBar({
   symbol,
@@ -1381,8 +1382,7 @@ export function MobileTopBar({
   onOpenSymbolList,
   onOpenIntervalSheet,
   onLogout,
-  miniBarOpen,
-  onToggleMiniBar,
+  onMinimize,
 }: {
   symbol: string;
   interval: Interval;
@@ -1390,10 +1390,9 @@ export function MobileTopBar({
   onOpenIntervalSheet: () => void;
   /** Log out: clear the session cookie and return to /login. */
   onLogout: () => void;
-  /** Whether the mobile mini quote bar is currently shown. */
-  miniBarOpen: boolean;
-  /** Toggle the mobile mini quote bar (the chevron's job). */
-  onToggleMiniBar: () => void;
+  /** Minimise the chart into the mini quote bar (the chevron's
+   *  job): switch to the watchlist tab; the chart stays mounted. */
+  onMinimize: () => void;
 }) {
   return (
     <div
@@ -1445,9 +1444,9 @@ export function MobileTopBar({
           登出
         </button>
         <button
-          onClick={onToggleMiniBar}
-          aria-label={miniBarOpen ? '隱藏迷你報價條' : '顯示迷你報價條'}
-          data-testid="mobile-top-mini-bar-toggle"
+          onClick={onMinimize}
+          aria-label="最小化"
+          data-testid="mobile-top-minimize-toggle"
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#131722]/90 text-[#b2b5be] shadow-lg backdrop-blur hover:text-white"
         >
         <svg
@@ -1460,7 +1459,6 @@ export function MobileTopBar({
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"
-          className={miniBarOpen ? 'rotate-180' : ''}
         >
           <path d="M3 6l5 5 5-5" />
         </svg>

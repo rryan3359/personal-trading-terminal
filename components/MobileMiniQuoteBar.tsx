@@ -1,9 +1,17 @@
 /**
  * components/MobileMiniQuoteBar.tsx — mobile-only mini quote bar.
  *
- * Current symbol + price + today's change% + sparkline, on both
- * mobile tabs. Tap anywhere → chart tab (the `^` chevron is the same
+ * Current symbol + price + today's change% + sparkline, on the
+ * watchlist / menu tabs — NEVER on the chart tab (2026-12-04,
+ * Ryan: the top-right chevron minimises the chart into this bar
+ * instead). Tap anywhere → chart tab (the `^` chevron is the same
  * action; no expand panel in batch 1).
+ *
+ * Frosted capsule (2026-12-04, Ryan): a floating rounded-full pill
+ * with side margins, semi-transparent frosted glass — the same
+ * tokens as the bottom nav — not a full-width dark bar. It mounts
+ * when leaving the chart, so it fades/slides in (`mini-bar-in`
+ * keyframe in globals.css, 200 ms).
  *
  * Price / change%: the same sources as the watchlist rows — crypto:
  * /api/tickers (5s poll); Yahoo: the 1d quote (/api/klines
@@ -186,7 +194,7 @@ export default function MobileMiniQuoteBar({
       type="button"
       data-testid="mobile-mini-quote-bar"
       onClick={onTap}
-      className="flex w-full shrink-0 items-center gap-2 px-3 py-2 text-left md:hidden"
+      className="flex w-full shrink-0 animate-[mini-bar-in_200ms_ease-out] items-center gap-2 rounded-full border border-[#2a2e39]/60 bg-[#131722]/80 px-3 py-2 text-left shadow-2xl backdrop-blur-xl md:hidden"
     >
       {isCrypto ? (
         <CryptoIcon
