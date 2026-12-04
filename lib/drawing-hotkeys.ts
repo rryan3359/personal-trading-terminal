@@ -86,6 +86,26 @@ export interface DrawingHotkeysDeps {
    * (the caller preventDefaults only then).
    */
   nudgeSelected: (dir: NudgeDirection) => boolean;
+  /**
+   * Desktop keyboard switching (Part B): true only when the desktop
+   * layout is active (matchMedia min-width 768px, evaluated live at
+   * keypress). Never true on mobile.
+   */
+  isDesktop: () => boolean;
+  /**
+   * Desktop keyboard switching (Part B): any overlay open that must
+   * block switching (drawing settings dialog, object list, page
+   * dialogs/sheets). Kept separate from isDialogOpen: that one is
+   * shared with the context-menu controller and the Shift-measure
+   * gesture, and widening it would change their behaviour too.
+   */
+  isOverlayOpen: () => boolean;
+  /** Desktop keyboard switching (Part B): cycle the symbol in the
+   *  active watchlist (+1 next, -1 prev, wraps). */
+  cycleSymbol: (dir: 1 | -1) => void;
+  /** Desktop keyboard switching (Part B): cycle the interval in
+   *  INTERVALS (+1 next, -1 prev, wraps). */
+  cycleInterval: (dir: 1 | -1) => void;
   redo: () => void;
   /** Arm a tool through the normal toolbar path (page setActiveTool). */
   selectTool: (tool: DrawingTool) => void;
@@ -186,12 +206,28 @@ export function createDrawingHotkeys(deps: DrawingHotkeysDeps): DrawingHotkeys {
     // Selected with a selection — never mid-draw or mid-drag — and
     // only preventDefault when something actually moved, so the
     // keys keep their default behaviour otherwise.
+    // Desktop keyboard switching (Part B): with NO selection the
+    // arrows are otherwise free (nothing above consumes them), so
+    // on desktop they cycle the symbol (Up/Down) / interval
+    // (Left/Right) instead. Same Idle/Selected gate: with a tool
+    // armed the mode is Drawing, so arrows never yank the chart out
+    // from under a draw.
     if (!e.shiftKey) {
       const dir = ARROW_DIRS[e.key];
       if (dir !== undefined) {
         if (mode !== 'Idle' && mode !== 'Selected') return;
-        if (!deps.hasSelection()) return;
-        if (deps.nudgeSelected(dir)) e.preventDefault();
+        if (deps.hasSelection()) {
+          if (deps.nudgeSelected(dir)) e.preventDefault();
+          return;
+        }
+        if (!deps.isDesktop()) return;
+        if (deps.isOverlayOpen()) return;
+        if (dir === 'up' || dir === 'down') {
+          deps.cycleSymbol(dir === 'down' ? 1 : -1);
+        } else {
+          deps.cycleInterval(dir === 'right' ? 1 : -1);
+        }
+        e.preventDefault();
         return;
       }
     }
