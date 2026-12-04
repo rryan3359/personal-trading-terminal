@@ -1108,7 +1108,7 @@ function FullToolsSheet({
             placeholder="搜尋"
             aria-label="搜尋繪圖工具"
             data-testid="drawing-sheet-search"
-            className="h-10 w-full rounded-full border border-[#2a2e39] bg-[#000000] pl-9 pr-3 text-[14px] text-white placeholder-[#787b86] outline-none focus:border-[#2962ff]"
+            className="h-10 w-full rounded-full border border-[#2a2e39] bg-[#000000] pl-9 pr-3 text-[16px] text-white placeholder-[#787b86] outline-none focus:border-[#2962ff]"
           />
         </div>
         <div
@@ -1379,7 +1379,7 @@ function DesktopToolsPanel({
             placeholder="搜尋"
             aria-label="搜尋繪圖工具"
             data-testid="desktop-tools-panel-search"
-            className="h-8 w-full rounded-md border border-tv-border bg-tv-workspace pl-9 pr-3 text-[13px] text-tv-text placeholder-tv-muted outline-none focus:border-tv-accent"
+            className="h-8 w-full rounded-md border border-tv-border bg-tv-workspace pl-9 pr-3 text-[16px] text-tv-text placeholder-tv-muted outline-none focus:border-tv-accent"
           />
         </div>
         <div

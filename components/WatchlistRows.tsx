@@ -29,7 +29,6 @@ import type { TickerPrice } from '@/lib/watchlist-quotes';
  *  mobile and 360px on desktop; 11px mono numbers need 64px for a
  *  9-digit price, 10px on mobile fits the same in 56px. */
 export const COL_PRICE = 'w-[56px] shrink-0 text-right tabular-nums md:w-[64px]';
-export const COL_CHANGE = 'w-[56px] shrink-0 text-right tabular-nums md:w-[64px]';
 export const COL_PCT = 'w-[44px] shrink-0 text-right tabular-nums md:w-[52px]';
 export const NUM_TEXT = 'text-[10px] md:text-[11px]';
 
@@ -91,12 +90,6 @@ export function WatchlistCryptoRow({
       ? 'text-tv-up'
       : 'text-tv-down'
     : 'text-tv-muted';
-  // Absolute 24h change, derived from the real last price and
-  // the real 24h percent change (the tickers API returns no
-  // absolute-change field): prevClose = price / (1 + pct/100).
-  const absChange = tick
-    ? tick.price - tick.price / (1 + tick.change / 100)
-    : 0;
   const info = symbolList?.find((i) => i.symbol === symbol);
   const quote = quoteFor(symbol, info);
   const letter = info?.baseAsset?.[0] ?? symbol[0] ?? '?';
@@ -143,11 +136,6 @@ export function WatchlistCryptoRow({
       </span>
       <span className={`${COL_PRICE} ${NUM_TEXT} font-medium tabular-nums ${tick ? 'text-tv-text-strong' : 'text-tv-muted'}`}>
         {tick ? formatPrice(tick.price) : '—'}
-      </span>
-      <span className={`${COL_CHANGE} ${NUM_TEXT} ${changeColor}`}>
-        {tick
-          ? `${up ? '+' : '-'}${formatPrice(Math.abs(absChange))}`
-          : '—'}
       </span>
       <span className={`${COL_PCT} ${NUM_TEXT} ${changeColor}`}>
         {tick ? `${up ? '+' : ''}${tick.change.toFixed(2)}%` : '—'}
@@ -234,11 +222,6 @@ export function WatchlistStockRow({
       <span className={`${COL_PRICE} ${NUM_TEXT} font-medium tabular-nums ${quote ? 'text-tv-text-strong' : 'text-tv-muted'}`}>
         {quote ? formatPrice(quote.price) : '—'}
       </span>
-      <span className={`${COL_CHANGE} ${NUM_TEXT} ${changeColor}`}>
-        {quote?.change !== null && quote?.change !== undefined
-          ? `${up ? '+' : '-'}${formatPrice(Math.abs(quote.change))}`
-          : '—'}
-      </span>
       <span className={`${COL_PCT} ${NUM_TEXT} ${changeColor}`}>
         {quote?.changePct !== null && quote?.changePct !== undefined
           ? `${up ? '+' : ''}${quote.changePct.toFixed(2)}%`
@@ -287,13 +270,12 @@ export function WatchlistGroupHeader({
   );
 }
 
-/** Column headers (fig 1): 商品 / 最新價 / 漲跌 / 漲跌%. */
+/** Column headers (fig 1): 商品 / 最新價 / 漲跌%. */
 export function WatchlistColumnHeader() {
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-tv-border px-2 py-1 text-[10px] text-tv-dim md:text-[11px]">
       <span className="min-w-0 flex-1">商品</span>
       <span className={COL_PRICE}>最新價</span>
-      <span className={COL_CHANGE}>漲跌</span>
       <span className={COL_PCT}>漲跌%</span>
       <span className="w-4 shrink-0" aria-hidden />
     </div>

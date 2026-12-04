@@ -178,7 +178,7 @@ function formatBarDate(timestamp: number): string {
 
 const FIELD_LABEL = 'mb-1 block text-xs text-[#b2b5be]';
 const INPUT =
-  'w-full rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-sm text-[#d1d4dc] outline-none focus:border-[#2962ff]';
+  'w-full rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-base text-[#d1d4dc] outline-none focus:border-[#2962ff]';
 const SELECT = `${INPUT} cursor-pointer`;
 const CHECK_ROW = 'flex cursor-pointer items-center gap-2 text-sm';
 
@@ -1907,7 +1907,7 @@ export default function OverlaySettingsDialog({
             onChange={(e) => {
               if (e.target.value !== '') onApplyTemplate?.(e.target.value);
             }}
-            className="w-32 cursor-pointer rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-sm text-[#d1d4dc] outline-none disabled:cursor-default disabled:opacity-40"
+            className="w-32 cursor-pointer rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-base text-[#d1d4dc] outline-none disabled:cursor-default disabled:opacity-40"
           >
             <option value="" disabled>
               {(templates ?? []).length === 0

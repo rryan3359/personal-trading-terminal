@@ -378,7 +378,7 @@ export default function AddSymbolDialog({
             }}
             placeholder="搜尋，如 BTC、2330、AAPL、TAIEX"
             autoComplete="off"
-            className="w-full rounded bg-tv-panel px-3 py-2 text-sm text-tv-text outline-none placeholder:text-tv-dim focus:ring-1 focus:ring-tv-accent"
+            className="w-full rounded bg-tv-panel px-3 py-2 text-base text-tv-text outline-none placeholder:text-tv-dim focus:ring-1 focus:ring-tv-accent"
           />
           <div className="mt-2 flex flex-wrap gap-1.5">
             {CATEGORY_CHIPS.map((chip) => (

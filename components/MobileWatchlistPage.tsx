@@ -2,11 +2,13 @@
  * components/MobileWatchlistPage.tsx — mobile-only full-page watchlist.
  *
  * Top bar (⋯ menu + search opening AddSymbolDialog; no centre chip —
- * the list pill row below carries the active list name), list pill
- * row (TV-style list switcher), grouped 4-column list reusing the
- * Watchlist rows/quotes, 「＋ 增加商品」 list-end button opening the
- * same dialog, footer source line. ⋯ menu: 編輯 / 所有觀察清單 /
- * ＋ 建立新清單. List switcher sheet: inline rename + two-tap
+ * the category pill row below filters the active list), category
+ * pills (加密貨幣 / 台股 / 美股, + 指數 when the list has index
+ * entries), 3-column list reusing the Watchlist rows/quotes,
+ * 「＋ 增加商品」 list-end button opening the same dialog, footer
+ * source line. ⋯ menu: 編輯 / 所有觀察清單 / ＋ 建立新清單.
+ * List switching lives in the ⋯ sheet (所有觀察清單 — tap a list
+ * to activate it); the sheet also has inline rename + two-tap
  * delete (default list undeletable). Edit mode: pointer-event drag
  * handles (Pointer Events + setPointerCapture + touch-action:none —
  * NEVER HTML5 drag-and-drop, it fails on touch). Reorder within the
@@ -25,11 +27,10 @@ import type { SymbolInfo } from '@/lib/symbols';
 import type { DataSourceId } from '@/lib/types';
 import { useWatchlistQuotes } from '@/lib/watchlist-quotes';
 import {
-  GROUP_ORDER,
+  GROUP_LABELS,
   isStockRowActive,
   WatchlistColumnHeader,
   WatchlistCryptoRow,
-  WatchlistGroupHeader,
   WatchlistStockRow,
   type GroupId,
 } from '@/components/WatchlistRows';
@@ -108,12 +109,13 @@ export default function MobileWatchlistPage({
     split.crypto,
     split.stocks,
   );
-  const [collapsedGroups, setCollapsedGroups] = useState<
-    Partial<Record<GroupId, boolean>>
-  >({});
   const [dialogOpen, setDialogOpen] = useState(false);
   const [sheet, setSheet] = useState<SheetKind>(null);
   const [editMode, setEditMode] = useState(false);
+  /** Category filter for the pill row (2026-12-05, Ryan: 預設 pill
+   *  → 加密貨幣 / 台股 / 美股）. Always one category on screen;
+   *  NOT persisted — like mobileTab, it resets to 加密貨幣 on load. */
+  const [category, setCategory] = useState<GroupId>('crypto');
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(
@@ -142,9 +144,21 @@ export default function MobileWatchlistPage({
     return out;
   }, [activeList.entries]);
 
-  const toggleGroup = (group: GroupId) => {
-    setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }));
-  };
+  /** Pills shown: the three fixed categories, plus 指數 only when
+   *  the active list has index entries (otherwise an added ^TWII
+   *  would vanish from every page). */
+  const hasIndex = buckets.index.length > 0;
+  const visibleCategories: GroupId[] = hasIndex
+    ? ['crypto', 'tw', 'us', 'index']
+    : ['crypto', 'tw', 'us'];
+  /** If the current category's pill is gone (last index entry
+   *  removed), fall back to 加密貨幣 so the page never renders
+   *  nothing. Any other category is kept even when empty — the user
+   *  explicitly chose it. */
+  const effectiveCategory: GroupId = visibleCategories.includes(category)
+    ? category
+    : 'crypto';
+  const groupItems = buckets[effectiveCategory];
 
   const closeSheet = () => {
     setSheet(null);
@@ -273,20 +287,15 @@ export default function MobileWatchlistPage({
     };
   };
 
-  const renderGroup = (group: GroupId) => {
+  /** Rows for one category, without a group header — the pill row
+   *  already names the category, so the header (label + count +
+   *  collapse) is redundant on this page. The desktop panel keeps
+   *  its group headers. */
+  const renderGroupRows = (group: GroupId) => {
     const items = buckets[group];
-    if (items.length === 0) return null;
-    const collapsedGroup = collapsedGroups[group] === true;
     return (
       <div key={group}>
-        <WatchlistGroupHeader
-          group={group}
-          count={items.length}
-          collapsed={collapsedGroup}
-          onToggle={() => toggleGroup(group)}
-        />
-        {!collapsedGroup &&
-          items.map((entry, i) => {
+        {items.map((entry, i) => {
             const key =
               entry.source === 'binance'
                 ? entry.symbol
@@ -379,43 +388,48 @@ export default function MobileWatchlistPage({
           </button>
         )}
       </div>
-      {/* List switcher pill row (TV home page): tap a pill to switch
-          lists — active = white pill, switching only. Management
-          (rename / delete / create) stays in the ⋯ sheet. No list
-          icon: our lists have no icon field. Default list pill
-          shows 預設 (user data — do NOT rename to CRYPTO). */}
+      {/* Category pill row (2026-12-05, Ryan: 預設 pill → 加密貨幣 /
+          台股 / 美股）: tap a pill to show only that category of the
+          ACTIVE list — a filter, not separate lists. Active = white
+          pill. 指數 appears only when the active list has index
+          entries. List switching moved to the ⋯ sheet
+          (所有觀察清單). The default list itself stays named 預設
+          in the store; only the pill row changed. */}
       <div
-        data-testid="mobile-watchlist-list-pills"
+        data-testid="mobile-watchlist-category-pills"
         className="flex shrink-0 gap-2 overflow-x-auto px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {lists.map((list) => {
-          const isActive = list.id === activeList.id;
+        {visibleCategories.map((group) => {
+          const isActive = group === effectiveCategory;
           return (
             <button
-              key={list.id}
+              key={group}
               type="button"
-              data-testid={`mobile-watchlist-pill-${list.id}`}
+              data-testid={`mobile-watchlist-cat-${group}`}
               aria-current={isActive ? 'true' : undefined}
-              onClick={() => onActivateList(list.id)}
+              onClick={() => setCategory(group)}
               className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium ${
                 isActive
                   ? 'bg-white text-black'
                   : 'bg-tv-panel text-tv-text-2 hover:text-tv-text-strong'
               }`}
             >
-              {list.name}
+              {GROUP_LABELS[group]}
             </button>
           );
         })}
       </div>
       <WatchlistColumnHeader />
       <div className="min-h-0 flex-1 overflow-y-auto pb-16">
-        {isEmpty && (
+        {groupItems.length === 0 && (
           <p className="p-3 text-xs leading-relaxed text-tv-muted">
-            自選清單是空的。點下方「＋ 增加商品」新增商品。
+            {isEmpty
+              ? '自選清單是空的。'
+              : `${GROUP_LABELS[effectiveCategory]}還沒有商品。`}
+            點下方「＋ 增加商品」新增商品。
           </p>
         )}
-        {GROUP_ORDER.map(renderGroup)}
+        {renderGroupRows(effectiveCategory)}
         {/* List-end add row (TV home page): opens the SAME dialog
             as 🔍; adds to the active list, stays on this page.
             Inside the scroll container so it sits at the list end. */}
@@ -525,7 +539,7 @@ export default function MobileWatchlistPage({
                       onBlur={commitRename}
                       onClick={(e) => e.stopPropagation()}
                       aria-label="重新命名清單"
-                      className="min-w-0 flex-1 rounded bg-tv-panel px-2 py-1.5 text-sm text-tv-text outline-none focus:ring-1 focus:ring-tv-accent"
+                      className="min-w-0 flex-1 rounded bg-tv-panel px-2 py-1.5 text-base text-tv-text outline-none focus:ring-1 focus:ring-tv-accent"
                     />
                   ) : (
                     <button
@@ -607,7 +621,7 @@ export default function MobileWatchlistPage({
                   onBlur={commitCreate}
                   aria-label="新清單名稱"
                   placeholder="清單名稱"
-                  className="min-w-0 flex-1 rounded bg-tv-panel px-2 py-1.5 text-sm text-tv-text outline-none placeholder:text-tv-dim focus:ring-1 focus:ring-tv-accent"
+                  className="min-w-0 flex-1 rounded bg-tv-panel px-2 py-1.5 text-base text-tv-text outline-none placeholder:text-tv-dim focus:ring-1 focus:ring-tv-accent"
                 />
                 <button
                   type="button"
@@ -642,10 +656,16 @@ export default function MobileWatchlistPage({
         stockSymbols={split.stocks}
         onAddCrypto={(s) => {
           onAddCrypto(activeList.id, s);
+          // Show the added symbol: switch the filter to its category
+          // so it isn't filtered out of the current page.
+          setCategory(groupOfEntry({ source: 'binance', symbol: s }));
           onPickSymbol(s);
         }}
         onRemoveCrypto={(s) => onRemoveCrypto(activeList.id, s)}
-        onAddStock={(t) => onAddStock(activeList.id, t)}
+        onAddStock={(t) => {
+          onAddStock(activeList.id, t);
+          setCategory(groupOfEntry({ source: 'yahoo', symbol: t }));
+        }}
         onRemoveStock={(t) => onRemoveStock(activeList.id, t)}
         onSelectStock={onPickStock}
       />

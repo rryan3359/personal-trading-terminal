@@ -106,7 +106,7 @@ export default function ColorPicker({
             if (Number.isNaN(v)) return;
             onOpacityChange?.(Math.max(0, Math.min(100, v)) / 100);
           }}
-          className="w-14 rounded border border-[#2a2e39] bg-[#000000] px-1 py-0.5 text-right text-[#d1d4dc]"
+          className="w-14 rounded border border-[#2a2e39] bg-[#000000] px-1 py-0.5 text-right text-base text-[#d1d4dc]"
         />
         <span className="text-[#b2b5be]">%</span>
       </div>

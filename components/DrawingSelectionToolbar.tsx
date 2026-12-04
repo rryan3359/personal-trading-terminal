@@ -1178,7 +1178,7 @@ const DrawingSelectionToolbar = forwardRef<
                 placeholder="範本名稱"
                 aria-label="範本名稱"
                 autoFocus
-                className="min-w-0 flex-1 rounded-sm border border-white/20 bg-transparent px-2 py-1.5 text-xs text-[#d1d4dc] placeholder:text-tv-muted focus:border-[#2962ff] focus:outline-none"
+                className="min-w-0 flex-1 rounded-sm border border-white/20 bg-transparent px-2 py-1.5 text-base text-[#d1d4dc] placeholder:text-tv-muted focus:border-[#2962ff] focus:outline-none"
               />
               <button
                 onClick={saveTemplate}

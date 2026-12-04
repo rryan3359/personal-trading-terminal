@@ -4,8 +4,8 @@
  * Watchlist.tsx — right watchlist panel (redesigned 2026-12-03, fig 1).
  *
  * One grouped list instead of the old crypto/stock tabs, with group
- * headers (加密貨幣 / 台股 / 美股 / 指數） and the four columns
- * 商品 / 最新價 / 漲跌 / 漲跌% for every row. Click a row to switch
+ * headers (加密貨幣 / 台股 / 美股 / 指數） and the three columns
+ * 商品 / 最新價 / 漲跌% for every row. Click a row to switch
  * the chart; × removes it. The `+` button in the header opens the
  * add-symbol dialog (AddSymbolDialog); the stock quick-add input at
  * the bottom stays as the typed-entry fallback.
@@ -13,7 +13,7 @@
  * Crypto rows: live Binance 24h ticker (GET /api/tickers, 5s poll),
  * unchanged. Stock/index rows: Yahoo daily quotes (GET /api/klines
  * interval=1d limit=2, 30s poll — the last bar's close is the current
- * price, the previous close gives 漲跌/漲跌%); "—" until the first
+ * price, the previous close gives 漲跌%); "—" until the first
  * quote lands, last-known kept on failure. Quotes are display-only.
  * The polling lives in lib/watchlist-quotes.ts and the row rendering
  * in components/WatchlistRows.tsx, shared with the mobile full page;
@@ -270,7 +270,7 @@ export default function Watchlist({
           ×
         </button>
       </div>
-      {/* Column headers (fig 1): 商品 / 最新價 / 漲跌 / 漲跌%. */}
+      {/* Column headers (fig 1): 商品 / 最新價 / 漲跌%. */}
       <WatchlistColumnHeader />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {isEmpty && (
@@ -300,7 +300,7 @@ export default function Watchlist({
             }}
             placeholder="快速加入股票代號，如 2330、^TWII"
             autoComplete="off"
-            className="min-w-0 flex-1 rounded bg-tv-panel px-2 py-1.5 text-xs text-tv-text outline-none placeholder:text-tv-dim focus:ring-1 focus:ring-tv-accent"
+            className="min-w-0 flex-1 rounded bg-tv-panel px-2 py-1.5 text-base text-tv-text outline-none placeholder:text-tv-dim focus:ring-1 focus:ring-tv-accent"
           />
           <button
             onClick={submitStock}
