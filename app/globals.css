@@ -6,16 +6,21 @@
    palette (#131722 / #1e222d / #2a2e39 / #2962ff); only the two
    mid-tones formalise what was already in use (#262b38 chip hover,
    #1e222d workspace hover). Mobile is untouched — these utilities
-   are only referenced from desktop-scoped classes. */
+   are only referenced from desktop-scoped classes.
+   2026-12-05 (Ryan: whole background black): the BACKGROUND
+   surfaces (app / workspace / panel / divider) are pure black
+   #000000. Interactive states (hover / elevated / active) and
+   borders stay dark gray so active / selected / hover remains
+   visible against black. */
 @theme {
-  --color-tv-app: #0b0e11;
-  --color-tv-workspace: #131722;
-  --color-tv-panel: #1e222d;
+  --color-tv-app: #000000;
+  --color-tv-workspace: #000000;
+  --color-tv-panel: #000000;
   --color-tv-elevated: #262b38;
   --color-tv-active: #2a2e39;
   --color-tv-hover: #1e222d;
   --color-tv-border: #2a2e39;
-  --color-tv-divider: #1e222d;
+  --color-tv-divider: #000000;
   --color-tv-text: #d1d4dc;
   --color-tv-text-strong: #ffffff;
   --color-tv-text-2: #b2b5be;
@@ -45,7 +50,7 @@ body {
 }
 
 body {
-  background: #0b0e11;
+  background: #000000;
   color: #d1d4dc;
   font-family:
     ui-sans-serif,

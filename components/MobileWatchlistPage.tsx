@@ -339,7 +339,7 @@ export default function MobileWatchlistPage({
   return (
     <div
       data-testid="mobile-watchlist-page"
-      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#0b0e11] text-[#d1d4dc] md:hidden"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#000000] text-[#d1d4dc] md:hidden"
     >
       {/* Top bar: ⋯ menu (circular, TV) + search (circular, opens the
           add dialog). No centre chip — the pill row below carries the

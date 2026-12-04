@@ -46,7 +46,7 @@ export default function ColorPicker({
   return (
     <div
       className={`w-[228px] rounded-md border border-[#2a2e39] p-2 text-xs text-[#d1d4dc] shadow-xl ${
-        frosted ? 'bg-[#1e222d]/80 backdrop-blur-xl' : 'bg-[#1e222d]'
+        frosted ? 'bg-[#000000]/80 backdrop-blur-xl' : 'bg-[#000000]'
       }`}
     >
       <div className="grid grid-cols-10 gap-1">
@@ -106,7 +106,7 @@ export default function ColorPicker({
             if (Number.isNaN(v)) return;
             onOpacityChange?.(Math.max(0, Math.min(100, v)) / 100);
           }}
-          className="w-14 rounded border border-[#2a2e39] bg-[#131722] px-1 py-0.5 text-right text-[#d1d4dc]"
+          className="w-14 rounded border border-[#2a2e39] bg-[#000000] px-1 py-0.5 text-right text-[#d1d4dc]"
         />
         <span className="text-[#b2b5be]">%</span>
       </div>

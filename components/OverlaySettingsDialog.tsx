@@ -178,7 +178,7 @@ function formatBarDate(timestamp: number): string {
 
 const FIELD_LABEL = 'mb-1 block text-xs text-[#b2b5be]';
 const INPUT =
-  'w-full rounded border border-[#2a2e39] bg-[#131722] px-2 py-1.5 text-sm text-[#d1d4dc] outline-none focus:border-[#2962ff]';
+  'w-full rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-sm text-[#d1d4dc] outline-none focus:border-[#2962ff]';
 const SELECT = `${INPUT} cursor-pointer`;
 const CHECK_ROW = 'flex cursor-pointer items-center gap-2 text-sm';
 
@@ -671,7 +671,7 @@ export default function OverlaySettingsDialog({
         aria-label={`${title}設定`}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={onKeyDown}
-        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-lg border border-[#2a2e39] bg-[#131722] text-sm text-[#d1d4dc] shadow-2xl max-md:max-w-none max-md:rounded-b-none max-md:rounded-t-2xl"
+        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-lg border border-[#2a2e39] bg-[#000000] text-sm text-[#d1d4dc] shadow-2xl max-md:max-w-none max-md:rounded-b-none max-md:rounded-t-2xl"
       >
         {/* Bottom-sheet drag handle (mobile only). */}
         <div
@@ -818,7 +818,7 @@ export default function OverlaySettingsDialog({
                 />
                 <div>
                   <span className={FIELD_LABEL}>預估</span>
-                  <div className="rounded border border-[#2a2e39] bg-[#131722] px-2 py-1.5 text-sm text-[#d1d4dc]">
+                  <div className="rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-sm text-[#d1d4dc]">
                     {posPreview !== null
                       ? `數量 ${posPreview.qty.toFixed(draft.posQtyPrecision)} · TP ${fmtSignedMoney(posPreview.pnlTp)} · SL ${fmtSignedMoney(posPreview.pnlSl)} · R:R ${posPreview.rr.toFixed(2)}`
                       : '—'}
@@ -1890,7 +1890,7 @@ export default function OverlaySettingsDialog({
         {/* Footer sticks to the dialog's bottom edge while the
             content scrolls, so 確認 stays reachable without
             scrolling to the end (900px viewport). */}
-        <div className="sticky bottom-0 z-10 flex items-center justify-between border-t border-[#2a2e39] bg-[#131722] px-4 py-3">
+        <div className="sticky bottom-0 z-10 flex items-center justify-between border-t border-[#2a2e39] bg-[#000000] px-4 py-3">
           <select
             title={
               onApplyTemplate === undefined ||
@@ -1907,7 +1907,7 @@ export default function OverlaySettingsDialog({
             onChange={(e) => {
               if (e.target.value !== '') onApplyTemplate?.(e.target.value);
             }}
-            className="w-32 cursor-pointer rounded border border-[#2a2e39] bg-[#131722] px-2 py-1.5 text-sm text-[#d1d4dc] outline-none disabled:cursor-default disabled:opacity-40"
+            className="w-32 cursor-pointer rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-sm text-[#d1d4dc] outline-none disabled:cursor-default disabled:opacity-40"
           >
             <option value="" disabled>
               {(templates ?? []).length === 0

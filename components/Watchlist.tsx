@@ -193,7 +193,7 @@ export default function Watchlist({
       )}
       <aside
         data-testid="watchlist-panel"
-        className={`flex h-full w-[92vw] shrink-0 flex-col border-l border-tv-border bg-tv-workspace transition-transform duration-200 max-md:bg-[#131722]/80 max-md:backdrop-blur-xl ${
+        className={`flex h-full w-[92vw] shrink-0 flex-col border-l border-tv-border bg-tv-workspace transition-transform duration-200 max-md:bg-[#000000]/80 max-md:backdrop-blur-xl ${
           collapsed ? 'md:w-10' : 'md:w-[360px]'
         } ${
           mobileOpen

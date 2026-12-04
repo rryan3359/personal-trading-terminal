@@ -92,7 +92,7 @@ export default function ClearFlyout({
         data-testid={`${idPrefix}-clear-flyout`}
         role="menu"
         aria-label="清除畫線"
-        className="absolute left-full top-0 z-50 ml-2 w-56 rounded-md border border-[#2a2e39] bg-[#1e222d]/95 p-1 shadow-2xl backdrop-blur-xl"
+        className="absolute left-full top-0 z-50 ml-2 w-56 rounded-md border border-[#2a2e39] bg-[#000000]/95 p-1 shadow-2xl backdrop-blur-xl"
       >
         {confirmScope === null ? (
           <>

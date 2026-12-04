@@ -107,7 +107,7 @@ export default function CursorFlyout({
         data-testid={`${idPrefix}-cursor-flyout`}
         role="menu"
         aria-label="游標"
-        className="absolute left-full top-0 z-50 ml-2 w-44 rounded-md border border-[#2a2e39] bg-[#1e222d]/95 p-1 shadow-2xl backdrop-blur-xl"
+        className="absolute left-full top-0 z-50 ml-2 w-44 rounded-md border border-[#2a2e39] bg-[#000000]/95 p-1 shadow-2xl backdrop-blur-xl"
       >
         {CURSOR_MODES.map((m) => (
           <button

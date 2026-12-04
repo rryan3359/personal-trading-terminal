@@ -78,7 +78,7 @@ export default function MobileBottomNav({
     >
       <nav
         aria-label="主導覽"
-        className="flex items-center rounded-[20px] border border-[#2a2e39]/60 bg-[#131722]/80 p-1 shadow-2xl backdrop-blur-xl"
+        className="flex items-center rounded-[20px] border border-[#2a2e39]/60 bg-[#000000]/80 p-1 shadow-2xl backdrop-blur-xl"
       >
         {TABS.map(({ id, label, testid, Icon }) => (
           <button

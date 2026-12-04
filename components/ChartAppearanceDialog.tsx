@@ -33,7 +33,7 @@ export interface ChartAppearanceDialogProps {
 
 const FIELD_LABEL = 'mb-1 block text-xs text-[#b2b5be]';
 const SELECT =
-  'w-full rounded border border-[#2a2e39] bg-[#131722] px-2 py-1.5 text-sm text-[#d1d4dc] outline-none focus:border-[#2962ff] cursor-pointer';
+  'w-full rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-sm text-[#d1d4dc] outline-none focus:border-[#2962ff] cursor-pointer';
 const CHECK_ROW = 'flex cursor-pointer items-center gap-2 text-sm';
 
 /** One colour row: label + swatch button; tapping the swatch opens
@@ -189,7 +189,7 @@ export default function ChartAppearanceDialog({
         data-testid="appearance-dialog"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={onKeyDown}
-        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-lg border border-[#2a2e39] bg-[#131722] text-sm text-[#d1d4dc] shadow-2xl max-md:max-w-none max-md:rounded-b-none max-md:rounded-t-2xl"
+        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-lg border border-[#2a2e39] bg-[#000000] text-sm text-[#d1d4dc] shadow-2xl max-md:max-w-none max-md:rounded-b-none max-md:rounded-t-2xl"
       >
         {/* Bottom-sheet drag handle (mobile only). */}
         <div

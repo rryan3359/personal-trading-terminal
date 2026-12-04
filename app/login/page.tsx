@@ -47,10 +47,10 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-[#0b0e11] px-4">
+    <main className="flex min-h-dvh items-center justify-center bg-[#000000] px-4">
       <form
         onSubmit={onSubmit}
-        className="w-full max-w-xs rounded-lg border border-[#2a2e39] bg-[#15181d] p-6"
+        className="w-full max-w-xs rounded-lg border border-[#2a2e39] bg-[#000000] p-6"
       >
         <h1 className="mb-1 text-lg font-semibold text-[#d1d4dc]">
           Trading Terminal
@@ -66,7 +66,7 @@ export default function LoginPage() {
           onChange={(e) => setPassword(e.target.value)}
           autoComplete="current-password"
           autoFocus
-          className="mb-3 w-full rounded border border-[#2a2e39] bg-[#0b0e11] px-3 py-2 text-[#d1d4dc] outline-none focus:border-[#f0b90b]"
+          className="mb-3 w-full rounded border border-[#2a2e39] bg-[#000000] px-3 py-2 text-[#d1d4dc] outline-none focus:border-[#f0b90b]"
         />
         {error && (
           <p role="alert" className="mb-3 text-sm text-[#f6465d]">

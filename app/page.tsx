@@ -98,7 +98,7 @@ import {
 } from '@/lib/drawing-global-state';
 import { fetchSymbolList, isKnownSymbol, type SymbolInfo } from '@/lib/symbols';
 import type { DataSourceId, Interval } from '@/lib/types';
-import { isInterval } from '@/lib/types';
+import { INTERVALS, isInterval } from '@/lib/types';
 import type { BinanceSocketStatus } from '@/lib/ws/binance';
 
 const DEFAULT_WATCHLIST = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'];
@@ -487,6 +487,61 @@ export default function Home() {
     setActiveRange(null);
   }, [setSourceSync]);
 
+  /**
+   * Desktop keyboard switching (Part B): cycle the symbol in the
+   * active watchlist's displayed order (getActiveList; on desktop
+   * this is always the default list — list switching is mobile-only).
+   * +1 = next (ArrowDown), -1 = prev (ArrowUp), wraps at both ends.
+   * Reuses selectSymbol / selectStock, so the source switches with
+   * the symbol and the chart reloads exactly as a watchlist click
+   * does. A current symbol that is no longer in the list (removed
+   * while displayed) jumps to the first (Down) / last (Up) entry;
+   * a single-entry list is a no-op (no reset for a switch to the
+   * same symbol).
+   */
+  const cycleSymbol = useCallback((dir: 1 | -1) => {
+    const entries = getActiveList(watchlists).entries;
+    if (entries.length === 0) return;
+    const idx = entries.findIndex(
+      (e) => e.source === source && e.symbol === symbol,
+    );
+    const nextIdx =
+      idx === -1
+        ? dir > 0
+          ? 0
+          : entries.length - 1
+        : (idx + dir + entries.length) % entries.length;
+    const next = entries[nextIdx];
+    if (next.source === source && next.symbol === symbol) return;
+    if (next.source === 'binance') selectSymbol(next.symbol);
+    else selectStock(next.symbol);
+  }, [watchlists, source, symbol, selectSymbol, selectStock]);
+
+  /**
+   * Desktop keyboard switching (Part B): cycle the interval in
+   * INTERVALS (the desktop toolbar list, not SWIPE_INTERVALS).
+   * +1 = next / longer (ArrowRight), -1 = prev / shorter
+   * (ArrowLeft), wraps at both ends. Same reset the Toolbar's
+   * onIntervalChange does. A current interval outside INTERVALS
+   * (e.g. 3m saved from a mobile session) jumps to the first
+   * (Right) / last (Left) entry.
+   */
+  const cycleInterval = useCallback((dir: 1 | -1) => {
+    const idx = INTERVALS.indexOf(interval);
+    const nextIdx =
+      idx === -1
+        ? dir > 0
+          ? 0
+          : INTERVALS.length - 1
+        : (idx + dir + INTERVALS.length) % INTERVALS.length;
+    const next = INTERVALS[nextIdx];
+    if (next === interval) return;
+    setInterval(next);
+    setActiveTool(null);
+    setZoomArmed(false);
+    setActiveRange(null);
+  }, [interval]);
+
   /** Switch the mobile tab; transient overlays close with it.
    *  The mini bar is never shown on the chart tab (Ryan 2026-12-04:
    *  the top-right chevron minimises the chart into it instead).
@@ -707,7 +762,7 @@ export default function Home() {
   }, []);
 
   return (
-    <div className="flex h-dvh flex-col bg-[#0b0e11] text-[#d1d4dc]">
+    <div className="flex h-dvh flex-col bg-[#000000] text-[#d1d4dc]">
       {/* Desktop only: the top toolbar is hidden on mobile (the
           floating capsules replace it). */}
       <div className="hidden md:block">
@@ -799,6 +854,14 @@ export default function Home() {
               onLastTick={setLastTickAt}
               continuousDraw={drawContinuous || keepDrawing}
               onHistoryChange={handleHistoryChange}
+              onCycleSymbol={cycleSymbol}
+              onCycleInterval={cycleInterval}
+              pageOverlayOpen={
+                appearanceDialogOpen ||
+                mobileSheet !== null ||
+                mobileWatchlistOpen ||
+                drawingSheetOpen
+              }
             />
             {/* Mobile (<md): TV-style top bar over the chart —
                 left [icon symbol | green dot interval badge],

@@ -315,7 +315,7 @@ function MobileSheet({
         onClick={onClose}
         aria-hidden="true"
       />
-      <div className="absolute bottom-0 left-0 right-0 max-h-[70vh] overflow-y-auto rounded-t-2xl border-t border-[#2a2e39] bg-[#131722]/80 px-4 pb-6 pt-2 backdrop-blur-xl">
+      <div className="absolute bottom-0 left-0 right-0 max-h-[70vh] overflow-y-auto rounded-t-2xl border-t border-[#2a2e39] bg-[#000000]/80 px-4 pb-6 pt-2 backdrop-blur-xl">
         <div
           className="mx-auto mb-1 h-1 w-10 rounded-full bg-[#2a2e39]"
           aria-hidden="true"
@@ -391,7 +391,7 @@ function CenterList({
         onClick={onClose}
         aria-hidden="true"
       />
-      <div className="relative max-h-[62vh] w-[300px] -translate-y-8 overflow-y-auto rounded-[20px] border border-[#2a2e39] bg-[#1e222d]/80 px-2 py-2 shadow-2xl backdrop-blur-xl">
+      <div className="relative max-h-[62vh] w-[300px] -translate-y-8 overflow-y-auto rounded-[20px] border border-[#2a2e39] bg-[#000000]/80 px-2 py-2 shadow-2xl backdrop-blur-xl">
         {children}
       </div>
     </div>,
@@ -813,7 +813,7 @@ function SwipePreviewList({
     <div className="pointer-events-none fixed inset-0 z-[70] flex items-center justify-center md:hidden">
       <div
         ref={cardRef}
-        className="pointer-events-none relative h-[324px] max-h-[62vh] w-[300px] -translate-y-8 overflow-hidden rounded-[20px] border border-[#2a2e39] bg-[#1e222d]/65 shadow-2xl backdrop-blur-xl"
+        className="pointer-events-none relative h-[324px] max-h-[62vh] w-[300px] -translate-y-8 overflow-hidden rounded-[20px] border border-[#2a2e39] bg-[#000000]/65 shadow-2xl backdrop-blur-xl"
         data-testid="capsule-magnifier"
       >
         {/* Fixed highlight band: parked at the card's vertical
@@ -909,7 +909,7 @@ function AnalysisCell({
       onClick={onClick}
       disabled={disabled}
       data-testid={testId}
-      className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[#2a2e39] bg-[#1e222d] px-2 py-3.5 text-[#d1d4dc] disabled:opacity-30"
+      className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[#2a2e39] bg-[#000000] px-2 py-3.5 text-[#d1d4dc] disabled:opacity-30"
     >
       <span className="text-[#b2b5be]">{icon}</span>
       <span className="text-[13px] leading-tight">{label}</span>
@@ -1316,7 +1316,7 @@ function usePointerSwipe(
   }, [ref, debugKey]);
 }
 
-const CAPSULE_BG = 'border border-[#2a2e39] bg-[#131722]/75 shadow-lg backdrop-blur-xl';
+const CAPSULE_BG = 'border border-[#2a2e39] bg-[#000000]/75 shadow-lg backdrop-blur-xl';
 
 /**
  * Animate a capsule's text when its value changes. Swipe up slides
@@ -1439,7 +1439,7 @@ export function MobileTopBar({
           onClick={onLogout}
           aria-label="登出"
           data-testid="mobile-top-logout"
-          className="flex h-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#131722]/90 px-2.5 text-[11px] text-[#b2b5be] shadow-lg backdrop-blur hover:text-white"
+          className="flex h-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/90 px-2.5 text-[11px] text-[#b2b5be] shadow-lg backdrop-blur hover:text-white"
         >
           登出
         </button>
@@ -1447,7 +1447,7 @@ export function MobileTopBar({
           onClick={onMinimize}
           aria-label="最小化"
           data-testid="mobile-top-minimize-toggle"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#131722]/90 text-[#b2b5be] shadow-lg backdrop-blur hover:text-white"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/90 text-[#b2b5be] shadow-lg backdrop-blur hover:text-white"
         >
         <svg
           width={16}
@@ -2323,7 +2323,7 @@ export default function MobileBottomBar({
         {toast !== null &&
           createPortal(
             <div
-              className="pointer-events-none fixed bottom-24 left-1/2 z-[60] -translate-x-1/2 whitespace-nowrap rounded-full border border-[#2a2e39] bg-[#1e222d]/80 px-4 py-2 text-sm text-white shadow-2xl backdrop-blur-xl md:hidden"
+              className="pointer-events-none fixed bottom-24 left-1/2 z-[60] -translate-x-1/2 whitespace-nowrap rounded-full border border-[#2a2e39] bg-[#000000]/80 px-4 py-2 text-sm text-white shadow-2xl backdrop-blur-xl md:hidden"
               data-testid="mobile-toast"
               role="status"
             >

@@ -735,7 +735,7 @@ const DrawingSelectionToolbar = forwardRef<
           e.preventDefault();
         }
       }}
-      className="absolute z-20 flex max-w-full flex-nowrap items-center gap-1 rounded-md border border-tv-border bg-[#1e222d]/75 px-2 py-1.5 text-xs text-[#d1d4dc] shadow-lg backdrop-blur-xl max-md:flex-wrap"
+      className="absolute z-20 flex max-w-full flex-nowrap items-center gap-1 rounded-md border border-tv-border bg-[#000000]/75 px-2 py-1.5 text-xs text-[#d1d4dc] shadow-lg backdrop-blur-xl max-md:flex-wrap"
       // Stage B: draggable (grip) — left is the bar centre-x, top
       // is the bar top, both px relative to the chart wrapper.
       // Before the mount-sync effect runs, fall back to the old
@@ -1024,7 +1024,7 @@ const DrawingSelectionToolbar = forwardRef<
       )}
       {openPanel === 'lineStyle' && (
         <div
-          className={`${panelClass} w-44 rounded-md border border-tv-border bg-[#1e222d]/80 p-1 shadow-xl backdrop-blur-xl`}
+          className={`${panelClass} w-44 rounded-md border border-tv-border bg-[#000000]/80 p-1 shadow-xl backdrop-blur-xl`}
         >
           {LINE_STYLE_OPTIONS.map((opt) => (
             <button
@@ -1091,7 +1091,7 @@ const DrawingSelectionToolbar = forwardRef<
       )}
       {openPanel === 'align' && (
         <div
-          className={`${panelClass} w-44 rounded-md border border-tv-border bg-[#1e222d]/80 p-1 shadow-xl backdrop-blur-xl`}
+          className={`${panelClass} w-44 rounded-md border border-tv-border bg-[#000000]/80 p-1 shadow-xl backdrop-blur-xl`}
         >
           {(
             [
@@ -1141,7 +1141,7 @@ const DrawingSelectionToolbar = forwardRef<
       )}
       {openPanel === 'template' && (
         <div
-          className={`${panelClass} w-60 rounded-md border border-tv-border bg-[#1e222d]/80 p-1 shadow-xl backdrop-blur-xl`}
+          className={`${panelClass} w-60 rounded-md border border-tv-border bg-[#000000]/80 p-1 shadow-xl backdrop-blur-xl`}
         >
           {/* TV-style menu: save-as + apply default first. */}
           <button
@@ -1263,7 +1263,7 @@ const DrawingSelectionToolbar = forwardRef<
           opacity slider). */}
       {openPanel === 'fill' && fillKind !== null && (
         <div
-          className={`${panelClass} w-56 rounded-md border border-tv-border bg-[#1e222d]/80 p-2 shadow-xl backdrop-blur-xl`}
+          className={`${panelClass} w-56 rounded-md border border-tv-border bg-[#000000]/80 p-2 shadow-xl backdrop-blur-xl`}
         >
           <label className="flex cursor-pointer items-center gap-2 rounded-sm px-1 py-1.5 text-sm hover:bg-tv-elevated">
             <input

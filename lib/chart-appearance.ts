@@ -64,11 +64,15 @@ export interface AppearanceSettings {
  * Defaults = the current DARK_STYLES look (lib/chart-theme.ts):
  * grid #1e222d, candles #26a69a / #ef5350, axis text #787b86,
  * crosshair #758696, separator/axis lines #2a2e39, container
- * background #131722, axis text size 12 (the library default).
+ * background #000000 (2026-12-05, Ryan: whole background black —
+ * was #131722), axis text size 12 (the library default).
  * An old user with no saved appearance sees no change at all.
+ * NOTE: a saved appearance background is kept as-is by
+ * normalizeAppearance below; this default only applies when no
+ * valid saved value exists.
  */
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
-  background: '#131722',
+  background: '#000000',
   gridShow: true,
   gridColor: '#1e222d',
   candleUpColor: '#26a69a',

@@ -265,6 +265,26 @@ export interface ChartProps {
    * longer matches any preset).
    */
   onZoomApplied?: () => void;
+  /**
+   * Desktop keyboard switching (Part B): cycle the symbol in the
+   * active watchlist (+1 next, -1 prev, wraps). Called through a
+   * ref by the drawing hotkeys; optional for older callers.
+   */
+  onCycleSymbol?: (dir: 1 | -1) => void;
+  /**
+   * Desktop keyboard switching (Part B): cycle the interval in
+   * INTERVALS (+1 next, -1 prev, wraps). Called through a ref by
+   * the drawing hotkeys; optional for older callers.
+   */
+  onCycleInterval?: (dir: 1 | -1) => void;
+  /**
+   * Desktop keyboard switching (Part B): true while a page-owned
+   * dialog/sheet is open (appearance dialog, mobile sheets,
+   * watchlist overlay, drawing sheet). Blocks the arrow switch;
+   * Chart ORs in its own dialog + object list. Mirrored into a ref
+   * so the once-created hotkeys always read the latest value.
+   */
+  pageOverlayOpen?: boolean;
 }
 
 /**
@@ -328,6 +348,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     zoomArmed = false,
     onZoomDone,
     onZoomApplied,
+    onCycleSymbol,
+    onCycleInterval,
+    pageOverlayOpen = false,
   },
   ref,
 ) {
@@ -363,12 +386,18 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const zoomArmedRef = useRef(zoomArmed);
   const onZoomDoneRef = useRef(onZoomDone);
   const onZoomAppliedRef = useRef(onZoomApplied);
+  const onCycleSymbolRef = useRef(onCycleSymbol);
+  const onCycleIntervalRef = useRef(onCycleInterval);
+  const pageOverlayOpenRef = useRef(pageOverlayOpen);
   symbolRef.current = symbol;
   intervalRef.current = interval;
   sourceRef.current = source;
   zoomArmedRef.current = zoomArmed;
   onZoomDoneRef.current = onZoomDone;
   onZoomAppliedRef.current = onZoomApplied;
+  onCycleSymbolRef.current = onCycleSymbol;
+  onCycleIntervalRef.current = onCycleInterval;
+  pageOverlayOpenRef.current = pageOverlayOpen;
   chartTypeRef.current = chartType;
   indicatorsRef.current = indicators;
   onToolDoneRef.current = onToolDone;
@@ -866,6 +895,14 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         drawingController.pasteSavedList(savedList, offset),
       toggleHideAll: () => onToggleHideAllRef.current?.(),
       nudgeSelected: (dir) => drawingController.nudgeSelected(dir),
+      isDesktop: () =>
+        window.matchMedia('(min-width: 768px)').matches,
+      isOverlayOpen: () =>
+        dialogOpenRef.current ||
+        objectListOpenRef.current ||
+        pageOverlayOpenRef.current,
+      cycleSymbol: (dir) => onCycleSymbolRef.current?.(dir),
+      cycleInterval: (dir) => onCycleIntervalRef.current?.(dir),
       redo: () => redo(),
       selectTool: (tool) => onSelectToolRef.current?.(tool),
       disarm: () => onToolDoneRef.current(),
@@ -2335,14 +2372,14 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       {(loadError !== null || saveWarning !== null) && (
         <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex flex-col items-center gap-1 px-2">
           {loadError !== null && (
-            <div className="rounded-md border border-[#ef5350]/50 bg-[#1e222d]/95 px-3 py-2 text-xs leading-relaxed text-[#f5c6c6] shadow-lg">
+            <div className="rounded-md border border-[#ef5350]/50 bg-[#000000]/95 px-3 py-2 text-xs leading-relaxed text-[#f5c6c6] shadow-lg">
               {loadError}
             </div>
           )}
           {saveWarning !== null && (
             <div
               data-testid="save-warning"
-              className="rounded-md border border-[#ffb300]/50 bg-[#1e222d]/95 px-3 py-2 text-xs leading-relaxed text-[#ffe082] shadow-lg"
+              className="rounded-md border border-[#ffb300]/50 bg-[#000000]/95 px-3 py-2 text-xs leading-relaxed text-[#ffe082] shadow-lg"
             >
               {saveWarning}
             </div>

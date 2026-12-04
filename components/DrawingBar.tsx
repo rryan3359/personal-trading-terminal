@@ -1079,7 +1079,7 @@ function FullToolsSheet({
         onClick={closeSheet}
         aria-hidden="true"
       />
-      <div className="absolute bottom-0 left-0 right-0 flex max-h-[85vh] flex-col rounded-t-2xl border-t border-[#2a2e39] bg-[#131722]/80 px-4 pb-6 pt-2 backdrop-blur-xl">
+      <div className="absolute bottom-0 left-0 right-0 flex max-h-[85vh] flex-col rounded-t-2xl border-t border-[#2a2e39] bg-[#000000]/80 px-4 pb-6 pt-2 backdrop-blur-xl">
         <div className="relative flex shrink-0 items-center justify-center py-2">
           <span className="text-[15px] font-semibold text-white">繪圖</span>
           <button
@@ -1108,7 +1108,7 @@ function FullToolsSheet({
             placeholder="搜尋"
             aria-label="搜尋繪圖工具"
             data-testid="drawing-sheet-search"
-            className="h-10 w-full rounded-full border border-[#2a2e39] bg-[#1e222d] pl-9 pr-3 text-[14px] text-white placeholder-[#787b86] outline-none focus:border-[#2962ff]"
+            className="h-10 w-full rounded-full border border-[#2a2e39] bg-[#000000] pl-9 pr-3 text-[14px] text-white placeholder-[#787b86] outline-none focus:border-[#2962ff]"
           />
         </div>
         <div
@@ -1165,7 +1165,7 @@ function FullToolsSheet({
                     className={`relative rounded-lg border ${
                       active
                         ? 'border-[#2962ff] bg-[#2a2e39]'
-                        : 'border-[#2a2e39] bg-[#1e222d]'
+                        : 'border-[#2a2e39] bg-[#000000]'
                     }`}
                   >
                     <button
@@ -1913,7 +1913,7 @@ export default function DrawingBar({
     >
       <div
         ref={deskFloatBarRef}
-        className="flex w-10 flex-col items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#1e222d]/75 py-1 shadow-2xl backdrop-blur-xl"
+        className="flex w-10 flex-col items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#000000]/75 py-1 shadow-2xl backdrop-blur-xl"
         onPointerDown={onDeskFloatBarPointerDown}
         onPointerMove={onDeskFloatBarPointerMove}
         onPointerUp={onDeskFloatBarPointerUp}
@@ -2062,7 +2062,7 @@ export default function DrawingBar({
         title="復原"
         aria-label="復原"
         data-testid="desktop-floating-undo"
-        className="mt-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#1e222d]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]"
+        className="mt-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]"
       >
         <UndoIcon />
       </button>
@@ -2136,7 +2136,7 @@ export default function DrawingBar({
     >
       <div
         ref={floatBarRef}
-        className="flex w-10 flex-col items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#1e222d]/75 py-1 shadow-2xl backdrop-blur-xl"
+        className="flex w-10 flex-col items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#000000]/75 py-1 shadow-2xl backdrop-blur-xl"
         onPointerDown={onFloatBarPointerDown}
         onPointerMove={onFloatBarPointerMove}
         onPointerUp={onFloatBarPointerUp}
