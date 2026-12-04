@@ -204,11 +204,13 @@ export default function Home() {
    *  page, Ryan 2026-12-04). Desktop is unaffected — it always
    *  renders the chart regardless of `mobileTab`. */
   const [mobileTab, setMobileTab] = useState<MobileTab>('watchlist');
-  /** Mobile bottom bar open (2026-12-04, Ryan): entering the chart
-   *  must NOT show the bottom toolbar — it only appears when the
-   *  top-right chevron is tapped (TV). NOT persisted: every entry
-   *  to the chart tab starts hidden (switchMobileTab resets it). */
-  const [mobileBottomBarOpen, setMobileBottomBarOpen] = useState(false);
+  /** Mobile mini bar open on the chart tab (2026-12-04, Ryan):
+   *  entering the chart must NOT show the mini quote bar — it
+   *  only appears when the top-right chevron is tapped. The bottom
+   *  toolbar (capsule) is always visible on the chart instead.
+   *  NOT persisted: every entry to the chart tab starts hidden
+   *  (switchMobileTab resets it). */
+  const [mobileMiniBarOpen, setMobileMiniBarOpen] = useState(false);
   /** Desktop watchlist panel collapsed to a narrow rail (md+) —
    *  persisted in localStorage (`ptt:watchlist-collapsed`).
    *  Mobile is unaffected: the drawer always opens expanded. */
@@ -493,12 +495,12 @@ export default function Home() {
   }, [setSourceSync]);
 
   /** Switch the mobile tab; transient overlays close with it.
-   *  Entering the chart tab always hides the bottom bar (Ryan
+   *  Entering the chart tab always hides the mini bar (Ryan
    *  2026-12-04: it only appears when the top-right chevron is
-   *  tapped). */
+   *  tapped). The bottom toolbar stays always visible on chart. */
   const switchMobileTab = useCallback((tab: MobileTab) => {
     setMobileTab(tab);
-    if (tab === 'chart') setMobileBottomBarOpen(false);
+    if (tab === 'chart') setMobileMiniBarOpen(false);
     setMobileSheet(null);
     setDrawingSheetOpen(false);
     setMobileWatchlistOpen(false);
@@ -808,27 +810,22 @@ export default function Home() {
             />
             {/* Mobile (<md): TV-style top bar over the chart —
                 left [icon symbol | green dot interval badge],
-                right circular chevron to show / hide the bottom
-                bar (2026-12-04: the bar is hidden on chart entry
-                and only appears when this chevron is tapped).
-                The bottom bar lives in MobileBottomBar below the
-                chart row — it no longer overlays the chart. */}
+                right circular chevron to show / hide the mini
+                quote bar (2026-12-04: the mini bar is hidden on
+                chart entry and only appears when this chevron is
+                tapped). The bottom toolbar (capsule) is always
+                visible on the chart — it lives in MobileBottomBar
+                below the chart row and no longer overlays it. */}
             <MobileTopBar
               symbol={symbol}
               interval={interval}
               onOpenSymbolList={() => setMobileSheet('symbol')}
               onOpenIntervalSheet={() => setMobileSheet('interval')}
               onLogout={handleLogout}
-              bottomBarOpen={mobileBottomBarOpen}
-              onToggleBottomBar={() => {
-                if (mobileBottomBarOpen) {
-                  // Hiding the bar closes the overlays its buttons
-                  // opened (same rule as switching tabs).
-                  setMobileSheet(null);
-                  setDrawingSheetOpen(false);
-                }
-                setMobileBottomBarOpen(!mobileBottomBarOpen);
-              }}
+              miniBarOpen={mobileMiniBarOpen}
+              onToggleMiniBar={() =>
+                setMobileMiniBarOpen(!mobileMiniBarOpen)
+              }
             />
           </div>
           {/* Desktop only: hidden on mobile, the chart fills to the
@@ -920,12 +917,13 @@ export default function Home() {
           symbol/interval capsule (left, flexible) + actions capsule
           (right, compact). A real flex row, not an overlay, so the
           chart's volume pane and time axis stay fully visible.
-          Hidden on desktop, hidden on mobile unless on the chart
-          tab (the bottom nav + mini bar stay), and hidden on the
-          chart tab until the top-right chevron shows it (2026-12-04,
-          Ryan / TV behaviour). */}
+          Always visible on the chart tab (2026-12-04, Ryan: bring
+          back the original capsule). Hidden on desktop, hidden on
+          mobile unless on the chart tab (the bottom nav + mini bar
+          stay). The mini bar is the thing the top-right chevron
+          toggles now, not this bar. */}
       <div
-        className={`shrink-0 ${mobileTab !== 'chart' || !mobileBottomBarOpen ? 'max-md:hidden' : ''}`}
+        className={`shrink-0 ${mobileTab !== 'chart' ? 'max-md:hidden' : ''}`}
       >
       <MobileBottomBar
         symbol={symbol}
@@ -965,15 +963,23 @@ export default function Home() {
         onSheetChange={setMobileSheet}
       />
       </div>
-      {/* Mobile (<md): mini quote bar + bottom nav, all three tabs.
+      {/* Mobile (<md): mini quote bar + bottom nav. The mini bar is
+          always visible on the watchlist / menu tabs; on the chart
+          tab it is hidden by default and only appears when the
+          top-right chevron is tapped (2026-12-04, Ryan). It stays
+          mounted while hidden so its quote polling is uninterrupted.
           Hidden on desktop (md:hidden on the components' roots). */}
-      <MobileMiniQuoteBar
-        symbol={symbol}
-        source={source}
-        interval={interval}
-        symbolList={symbolList}
-        onTap={() => switchMobileTab('chart')}
-      />
+      <div
+        className={`shrink-0 ${mobileTab === 'chart' && !mobileMiniBarOpen ? 'hidden' : ''}`}
+      >
+        <MobileMiniQuoteBar
+          symbol={symbol}
+          source={source}
+          interval={interval}
+          symbolList={symbolList}
+          onTap={() => switchMobileTab('chart')}
+        />
+      </div>
       <MobileBottomNav tab={mobileTab} onTabChange={switchMobileTab} />
       {appearanceDialogOpen && (
         <ChartAppearanceDialog

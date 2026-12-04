@@ -1364,14 +1364,16 @@ function animateCapsuleText(
 /**
  * Mobile top bar (TV-style, f_001): a full-width bar over the
  * chart's top — left [icon symbol | green dot interval badge],
- * right circular chevron that shows / hides the bottom bar
- * (2026-12-04: Ryan — entering the chart must NOT show the bottom
- * toolbar; it only appears when the top-right chevron is tapped,
- * TV behaviour. The chevron used to collapse the top bar itself;
- * that is gone — the top pill always stays, matching TV, where the
- * symbol header and the bottom toolbar are visible together).
- * No TV logo. Tapping the symbol opens the centre symbol list;
- * tapping the interval opens the centre interval list.
+ * right circular chevron that shows / hides the mini quote bar
+ * (2026-12-04: Ryan — entering the chart must NOT show the mini
+ * bar; it only appears when the top-right chevron is tapped. The
+ * bottom toolbar (capsule) is always visible on the chart now.
+ * The chevron used to collapse the top bar itself, then to toggle
+ * the bottom bar; both are gone — the top pill always stays,
+ * matching TV, where the symbol header and the bottom toolbar are
+ * visible together). No TV logo. Tapping the symbol opens the
+ * centre symbol list; tapping the interval opens the centre
+ * interval list.
  */
 export function MobileTopBar({
   symbol,
@@ -1379,8 +1381,8 @@ export function MobileTopBar({
   onOpenSymbolList,
   onOpenIntervalSheet,
   onLogout,
-  bottomBarOpen,
-  onToggleBottomBar,
+  miniBarOpen,
+  onToggleMiniBar,
 }: {
   symbol: string;
   interval: Interval;
@@ -1388,10 +1390,10 @@ export function MobileTopBar({
   onOpenIntervalSheet: () => void;
   /** Log out: clear the session cookie and return to /login. */
   onLogout: () => void;
-  /** Whether the mobile bottom bar is currently shown. */
-  bottomBarOpen: boolean;
-  /** Toggle the mobile bottom bar (the chevron's job). */
-  onToggleBottomBar: () => void;
+  /** Whether the mobile mini quote bar is currently shown. */
+  miniBarOpen: boolean;
+  /** Toggle the mobile mini quote bar (the chevron's job). */
+  onToggleMiniBar: () => void;
 }) {
   return (
     <div
@@ -1443,9 +1445,9 @@ export function MobileTopBar({
           登出
         </button>
         <button
-          onClick={onToggleBottomBar}
-          aria-label={bottomBarOpen ? '隱藏底部工具列' : '顯示底部工具列'}
-          data-testid="mobile-top-bottom-bar-toggle"
+          onClick={onToggleMiniBar}
+          aria-label={miniBarOpen ? '隱藏迷你報價條' : '顯示迷你報價條'}
+          data-testid="mobile-top-mini-bar-toggle"
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#131722]/90 text-[#b2b5be] shadow-lg backdrop-blur hover:text-white"
         >
         <svg
@@ -1458,7 +1460,7 @@ export function MobileTopBar({
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"
-          className={bottomBarOpen ? 'rotate-180' : ''}
+          className={miniBarOpen ? 'rotate-180' : ''}
         >
           <path d="M3 6l5 5 5-5" />
         </svg>
