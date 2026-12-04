@@ -110,10 +110,17 @@ export default function Home() {
   /** Data source for the chart ('binance' crypto / 'yahoo' TW-US stocks). */
   const [source, setSource] = useState<DataSourceId>('binance');
   /** Mirror of `source` for stale closures: the hydrate
-   *  fetchSymbolList callback resolves ~1s after mount and must read
+   *  fetchSymbolList callback resolves after mount and must read
    *  the CURRENT source, not the mount-time snapshot (see the guard
    *  below — a fast switch to a stock before it resolves used to
-   *  reset the symbol to BTCUSDT while source stayed 'yahoo'). */
+   *  reset the symbol to BTCUSDT while source stayed 'yahoo').
+   *  INVARIANT: the ref is written synchronously wherever `source`
+   *  changes — via `setSourceSync` below, never via an effect. The
+   *  old effect-synced ref lagged the state: on reload with a Yahoo
+   *  stock, the fetch could resolve before the post-mount re-render's
+   *  effect ran, so the guard misread 'binance' and reset the stock
+   *  to BTCUSDT under source 'yahoo' → (yahoo, BTCUSDT) 502 + blank
+   *  chart. Never call the raw `setSource` outside `setSourceSync`. */
   const sourceRef = useRef<DataSourceId>('binance');
   const [watchlists, setWatchlists] = useState<WatchlistsStore>(() => ({
     version: 1,
@@ -132,6 +139,17 @@ export default function Home() {
   /** Mirror of `watchlists` for handlers that read the current store
    *  outside a setState updater (same pattern as sourceRef). */
   const watchlistsRef = useRef<WatchlistsStore>(watchlists);
+  /** The ONLY way to change `source`: sets the state and mirrors it
+   *  into `sourceRef` synchronously, in the same call, so the ref can
+   *  never lag the state — including between a setSource call and the
+   *  following re-render, which is exactly when the hydrate
+   *  fetchSymbolList callback can resolve on a fast reload. Stable
+   *  (useCallback []), so the mount effect can list it in deps and
+   *  still run exactly once. */
+  const setSourceSync = useCallback((next: DataSourceId) => {
+    sourceRef.current = next;
+    setSource(next);
+  }, []);
   /** Desktop panel source: the DEFAULT list only (mobile multi-list
    *  never reaches desktop). Derived, same values as the old
    *  `watchlist` / `stockWatchlist` states. */
@@ -236,7 +254,7 @@ export default function Home() {
     const savedSource = loadString(STORAGE_KEYS.lastSource, 'binance');
     const restoredSource: DataSourceId =
       savedSource === 'yahoo' ? 'yahoo' : 'binance';
-    setSource(restoredSource);
+    setSourceSync(restoredSource);
     const savedWatchlistStore = loadWatchlists();
     setWatchlists(savedWatchlistStore);
     setWatchlistCollapsed(
@@ -307,6 +325,11 @@ export default function Home() {
       // (~1.2–1.6s), the snapshot still says 'binance' while the
       // symbol is already 2330, and resetting it to BTCUSDT with
       // source still 'yahoo' loads (yahoo, BTCUSDT) → 502 + banner.
+      // sourceRef is trustworthy here because `setSourceSync` writes
+      // it synchronously at every source change — the restored source
+      // is in the ref before this fetch even starts (reload path),
+      // and a switch lands in the ref inside its own handler
+      // (fast-switch path). The old effect-synced ref lagged both.
       if (sourceRef.current === 'binance') {
         setSymbol((prev) =>
           isKnownSymbol(list, prev) ? prev : DEFAULT_SYMBOL,
@@ -316,16 +339,12 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [setSourceSync]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // Persist state changes (skip until the first load has run).
-  // Keep sourceRef in step with `source` so stale closures (the
-  // hydrate fetchSymbolList callback above) always see the current
-  // source, including switches made before that fetch resolves.
-  useEffect(() => {
-    sourceRef.current = source;
-  }, [source]);
+  // (sourceRef needs no sync effect: `setSourceSync` mirrors every
+  // source change into the ref synchronously — see its comment.)
   useEffect(() => {
     watchlistsRef.current = watchlists;
   }, [watchlists]);
@@ -389,12 +408,12 @@ export default function Home() {
   // (not an effect) to avoid a cascading render.
 
   const selectSymbol = useCallback((next: string) => {
-    setSource('binance');
+    setSourceSync('binance');
     setSymbol(next);
     setActiveTool(null);
     setZoomArmed(false);
     setActiveRange(null);
-  }, []);
+  }, [setSourceSync]);
 
   const addSymbol = useCallback(
     (next: string) => {
@@ -412,13 +431,13 @@ export default function Home() {
       setWatchlists((prev) =>
         addEntry(prev, prev.lists[0].id, { source: 'binance', symbol: next }),
       );
-      setSource('binance');
+      setSourceSync('binance');
       setSymbol(next);
       setActiveTool(null);
       setZoomArmed(false);
       setActiveRange(null);
     },
-    [symbolList],
+    [symbolList, setSourceSync],
   );
 
   const removeSymbol = useCallback(
@@ -434,12 +453,12 @@ export default function Home() {
       if (target === symbol) {
         // The fallback is a crypto symbol, so the source goes back
         // to Binance with it.
-        setSource('binance');
+        setSourceSync('binance');
         setSymbol(remaining[0].symbol);
       }
       setActiveRange(null);
     },
-    [symbol],
+    [symbol, setSourceSync],
   );
 
   // Stock watchlist: local-only list, no quotes, never touches the chart.
@@ -463,12 +482,12 @@ export default function Home() {
   const selectStock = useCallback((ticker: string) => {
     const clean = normalizeStockTicker(ticker);
     if (clean === '') return;
-    setSource('yahoo');
+    setSourceSync('yahoo');
     setSymbol(clean);
     setActiveTool(null);
     setZoomArmed(false);
     setActiveRange(null);
-  }, []);
+  }, [setSourceSync]);
 
   /** Switch the mobile tab; transient overlays close with it.
    *  Entering the chart tab always hides the bottom bar (Ryan
@@ -643,7 +662,7 @@ export default function Home() {
     (id: string) => {
       const layout = layouts.find((l) => l.id === id);
       if (!layout) return;
-      setSource(layout.source ?? 'binance');
+      setSourceSync(layout.source ?? 'binance');
       setSymbol(layout.symbol);
       setInterval(layout.interval);
       setIndicators(layout.indicators);
@@ -653,7 +672,7 @@ export default function Home() {
       setZoomArmed(false);
       setActiveRange(null);
     },
-    [layouts],
+    [layouts, setSourceSync],
   );
 
   const deleteLayout = useCallback((id: string) => {
