@@ -952,26 +952,34 @@ export default function Home() {
         onSheetChange={setMobileSheet}
       />
       </div>
-      {/* Mobile (<md): mini quote bar (frosted capsule) + bottom
-          nav. The mini bar is NEVER shown on the chart tab — the
-          top-right chevron minimises the chart into it instead
-          (2026-12-04, Ryan). It only renders on the watchlist /
-          menu tabs, so it unmounts on the chart tab (its quote
-          polling pauses there and restarts on mount). Hidden on
-          desktop (md:hidden on the wrapper + the components'
-          roots). */}
+      {/* Mobile (<md): floating mini quote bar + bottom nav — only on
+          the watchlist / menu tabs, NEVER on the chart tab
+          (2026-12-05, Ryan: the nav must not appear on the chart;
+          the way back is the ∨ minimise chevron / the bottom
+          toolbar). The container is relative; the mini bar is
+          absolutely positioned just above the nav (bottom-full),
+          floating over the bottom of the scrollable content so list
+          rows blur through its frosted glass. The wrapper has NO
+          background — the capsule itself is the only surface — and
+          is pointer-events-none so taps pass through its margins
+          to the rows beneath (the capsule button re-enables them).
+          The mini bar unmounts on the chart tab (its quote polling
+          pauses there and restarts on mount). Hidden on desktop
+          (md:hidden on the container + the components' roots). */}
       {mobileTab !== 'chart' && (
-        <div className="shrink-0 px-3 pb-1 md:hidden">
-          <MobileMiniQuoteBar
-            symbol={symbol}
-            source={source}
-            interval={interval}
-            symbolList={symbolList}
-            onTap={() => switchMobileTab('chart')}
-          />
+        <div className="relative shrink-0 md:hidden">
+          <div className="pointer-events-none absolute inset-x-0 bottom-full px-3 pb-2">
+            <MobileMiniQuoteBar
+              symbol={symbol}
+              source={source}
+              interval={interval}
+              symbolList={symbolList}
+              onTap={() => switchMobileTab('chart')}
+            />
+          </div>
+          <MobileBottomNav tab={mobileTab} onTabChange={switchMobileTab} />
         </div>
       )}
-      <MobileBottomNav tab={mobileTab} onTabChange={switchMobileTab} />
       {appearanceDialogOpen && (
         <ChartAppearanceDialog
           initial={appearance}

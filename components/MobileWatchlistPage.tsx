@@ -409,7 +409,7 @@ export default function MobileWatchlistPage({
         })}
       </div>
       <WatchlistColumnHeader />
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-16">
         {isEmpty && (
           <p className="p-3 text-xs leading-relaxed text-tv-muted">
             自選清單是空的。點下方「＋ 增加商品」新增商品。
@@ -427,10 +427,14 @@ export default function MobileWatchlistPage({
         >
           <span aria-hidden>＋</span>增加商品
         </button>
+        {/* Source footer: inside the scroll container (2026-12-05,
+            the mini bar floats over the content's bottom edge) so it
+            scrolls with the list and stays above the capsule when
+            scrolled to the bottom, instead of being pinned under it. */}
+        <p className="mt-2 border-t border-tv-border px-3 py-2 text-[11px] leading-relaxed text-tv-dim">
+          資料來源：Binance（現貨）· Yahoo Finance（台股／美股／指數）
+        </p>
       </div>
-      <p className="shrink-0 border-t border-tv-border px-3 py-2 text-[11px] leading-relaxed text-tv-dim">
-        資料來源：Binance（現貨）· Yahoo Finance（台股／美股／指數）
-      </p>
 
       {/* ⋯ menu sheet */}
       {sheet === 'menu' && (

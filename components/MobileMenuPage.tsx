@@ -31,7 +31,10 @@ export default function MobileMenuPage({
           選單
         </span>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+      {/* Bottom padding (2026-12-05): the mini bar floats over the
+          content's bottom edge, so the last item needs ~64px of
+          clearance to stay reachable above the capsule. */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-16 pt-3">
         <button
           type="button"
           data-testid="mobile-menu-settings"
