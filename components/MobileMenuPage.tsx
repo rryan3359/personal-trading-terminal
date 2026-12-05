@@ -15,14 +15,24 @@
 export default function MobileMenuPage({
   onOpenAppearanceSettings,
   onLogout,
+  leaving = false,
 }: {
   onOpenAppearanceSettings: () => void;
   onLogout: () => void;
+  /** Collapse transition (2026-12-05): true while the page is
+   *  animating out before an expand back to the chart — the root
+   *  plays tab-out and stops taking taps. Otherwise the root plays
+   *  the tab-in mount animation. */
+  leaving?: boolean;
 }) {
   return (
     <div
       data-testid="mobile-menu-page"
-      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#000000] text-[#d1d4dc] md:hidden"
+      className={`flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#000000] text-[#d1d4dc] md:hidden ${
+        leaving
+          ? 'pointer-events-none animate-[tab-out_200ms_ease-in_forwards]'
+          : 'animate-[tab-in_200ms_ease-out]'
+      }`}
     >
       {/* Top bar: centred title only (no bell / message / gear —
           TV's are notification / social / account affordances). */}

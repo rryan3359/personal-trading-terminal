@@ -67,15 +67,79 @@ body {
    only renders off the chart tab, so it fades/slides in when it
    appears — including right after the chart is minimised into it.
    Purely additive: if the animation never runs, the bar still
-   renders. */
+   renders. 2026-12-05: pop-in gains a slight scale from 0.92. */
 @keyframes mini-bar-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(8px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Mobile chart minimise/expand transition (2026-12-05, Ryan:
+   TV-style collapse animation). Transform/opacity only — the
+   klinecharts canvas is never resized mid-animation; the wrapper
+   transform is composited and restored to none at rest. The chart
+   shrinks toward the bottom (where the mini bar appears) with
+   transform-origin bottom-centre. */
+@keyframes chart-minimize {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transform-origin: 50% 100%;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(28px) scale(0.94);
+    transform-origin: 50% 100%;
+  }
+}
+@keyframes chart-expand {
+  from {
+    opacity: 0;
+    transform: translateY(28px) scale(0.94);
+    transform-origin: 50% 100%;
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transform-origin: 50% 100%;
+  }
+}
+/* Watchlist/menu page mount (after a minimise) and leave (before an
+   expand). */
+@keyframes tab-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+@keyframes tab-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+/* Mini bar + bottom nav leave (before an expand). */
+@keyframes mini-bar-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.95);
   }
 }
 

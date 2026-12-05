@@ -69,6 +69,11 @@ export interface MobileWatchlistPageProps {
     from: number,
     to: number,
   ) => void;
+  /** Collapse transition (2026-12-05): true while the page is
+   *  animating out before an expand back to the chart — the root
+   *  plays tab-out and stops taking taps. Otherwise the root plays
+   *  the tab-in mount animation. */
+  leaving?: boolean;
 }
 
 type SheetKind = 'menu' | 'lists' | null;
@@ -100,6 +105,7 @@ export default function MobileWatchlistPage({
   onRenameList,
   onDeleteList,
   onReorder,
+  leaving = false,
 }: MobileWatchlistPageProps) {
   const split = useMemo(
     () => splitEntries(activeList.entries),
@@ -348,7 +354,11 @@ export default function MobileWatchlistPage({
   return (
     <div
       data-testid="mobile-watchlist-page"
-      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#000000] text-[#d1d4dc] md:hidden"
+      className={`flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#000000] text-[#d1d4dc] md:hidden ${
+        leaving
+          ? 'pointer-events-none animate-[tab-out_200ms_ease-in_forwards]'
+          : 'animate-[tab-in_200ms_ease-out]'
+      }`}
     >
       {/* Top bar: ⋯ menu (circular, TV) + search (circular, opens the
           add dialog). No centre chip — the pill row below carries the

@@ -105,6 +105,13 @@ const DEFAULT_WATCHLIST = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'];
 const DEFAULT_SYMBOL = 'BTCUSDT';
 const DEFAULT_INTERVAL: Interval = '15m';
 
+/** Mobile tab collapse-animation durations (2026-12-05, TV-style):
+ *  minimise-out 300 ms, expand-out 200 ms, chart-in 300 ms
+ *  (the enter-clear timer adds a 20 ms margin). */
+const TAB_MINIMIZE_OUT_MS = 300;
+const TAB_EXPAND_OUT_MS = 200;
+const TAB_CHART_ENTER_MS = 300;
+
 export default function Home() {
   const [symbol, setSymbol] = useState(DEFAULT_SYMBOL);
   const [interval, setInterval] = useState<Interval>(DEFAULT_INTERVAL);
@@ -204,6 +211,18 @@ export default function Home() {
    *  page, Ryan 2026-12-04). Desktop is unaffected — it always
    *  renders the chart regardless of `mobileTab`. */
   const [mobileTab, setMobileTab] = useState<MobileTab>('watchlist');
+  /** Mobile chart minimise/expand transition (2026-12-05, Ryan:
+   *  TV-style collapse animation). `tabAnim` is the in-flight
+   *  out-phase; `mobileTab` only commits when it finishes, so the
+   *  chart stays mounted (and keeps its state) through the whole
+   *  minimise. `chartEnter` plays the chart-in animation after an
+   *  expand commit. All three are mobile-only: the switch animates
+   *  only below 768px and never under prefers-reduced-motion. */
+  const [tabAnim, setTabAnim] = useState<
+    null | 'minimizing' | 'expanding'
+  >(null);
+  const [chartEnter, setChartEnter] = useState(false);
+  const tabAnimTimerRef = useRef<number | null>(null);
   /** Desktop watchlist panel collapsed to a narrow rail (md+) —
    *  persisted in localStorage (`ptt:watchlist-collapsed`).
    *  Mobile is unaffected: the drawer always opens expanded. */
@@ -545,12 +564,86 @@ export default function Home() {
   /** Switch the mobile tab; transient overlays close with it.
    *  The mini bar is never shown on the chart tab (Ryan 2026-12-04:
    *  the top-right chevron minimises the chart into it instead).
-   *  The bottom toolbar stays always visible on chart. */
-  const switchMobileTab = useCallback((tab: MobileTab) => {
-    setMobileTab(tab);
-    setMobileSheet(null);
-    setDrawingSheetOpen(false);
-    setMobileWatchlistOpen(false);
+   *  The bottom toolbar stays always visible on chart.
+   *
+   *  Collapse animation (2026-12-05): chart <-> watchlist/menu
+   *  switches are staged — the out-animation plays first (chart
+   *  shrinks/fades on minimise, page + mini bar fade on expand),
+   *  then the tab commits and the in-animation plays (page mount
+   *  tab-in + mini bar pop-in on minimise, chart-expand on expand).
+   *  watchlist <-> menu stays instant. A new tap cancels the
+   *  in-flight transition cleanly (timer cleared, state reset). */
+  const switchMobileTab = useCallback(
+    (tab: MobileTab) => {
+      if (tabAnimTimerRef.current !== null) {
+        window.clearTimeout(tabAnimTimerRef.current);
+        tabAnimTimerRef.current = null;
+      }
+      setChartEnter(false);
+      const closeOverlays = () => {
+        setMobileSheet(null);
+        setDrawingSheetOpen(false);
+        setMobileWatchlistOpen(false);
+      };
+      if (tab === mobileTab) {
+        setTabAnim(null);
+        closeOverlays();
+        return;
+      }
+      const animate =
+        typeof window !== 'undefined' &&
+        window.innerWidth < 768 &&
+        !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!animate) {
+        setTabAnim(null);
+        setMobileTab(tab);
+        closeOverlays();
+        return;
+      }
+      if (mobileTab === 'chart') {
+        // Minimise: chart shrinks/fades out first (300 ms); the
+        // watchlist/menu mounts with tab-in and the mini bar pops
+        // in once the tab commits.
+        setTabAnim('minimizing');
+        closeOverlays();
+        tabAnimTimerRef.current = window.setTimeout(() => {
+          tabAnimTimerRef.current = null;
+          setMobileTab(tab);
+          setTabAnim(null);
+        }, TAB_MINIMIZE_OUT_MS);
+      } else if (tab === 'chart') {
+        // Expand: page + mini bar fade out first (200 ms); the
+        // chart mounts and plays chart-expand in (300 ms).
+        setTabAnim('expanding');
+        closeOverlays();
+        tabAnimTimerRef.current = window.setTimeout(() => {
+          tabAnimTimerRef.current = null;
+          setMobileTab('chart');
+          setTabAnim(null);
+          setChartEnter(true);
+          tabAnimTimerRef.current = window.setTimeout(() => {
+            tabAnimTimerRef.current = null;
+            setChartEnter(false);
+          }, TAB_CHART_ENTER_MS + 20);
+        }, TAB_EXPAND_OUT_MS);
+      } else {
+        // watchlist <-> menu: instant, no animation.
+        setTabAnim(null);
+        setMobileTab(tab);
+        closeOverlays();
+      }
+    },
+    [mobileTab],
+  );
+
+  // A pending tab-transition timer must not fire after unmount.
+  useEffect(() => {
+    return () => {
+      if (tabAnimTimerRef.current !== null) {
+        window.clearTimeout(tabAnimTimerRef.current);
+        tabAnimTimerRef.current = null;
+      }
+    };
   }, []);
 
   /** Mobile watchlist row tap: select + switch back to the chart tab. */
@@ -761,6 +854,17 @@ export default function Home() {
     setCanRedo(r);
   }, []);
 
+  /** Collapse-transition classes for the chart row + bottom-bar
+   *  wrappers (2026-12-05): the chart shrinks/fades toward the mini
+   *  bar on minimise and grows back on expand. `max-md:`-scoped so
+   *  desktop CSS is untouched; transform/opacity only. */
+  const chartAnimClass =
+    tabAnim === 'minimizing'
+      ? ' max-md:animate-[chart-minimize_300ms_ease-in_forwards] max-md:[will-change:transform,opacity] max-md:pointer-events-none'
+      : chartEnter
+        ? ' max-md:animate-[chart-expand_300ms_ease-out] max-md:[will-change:transform,opacity]'
+        : '';
+
   return (
     <div className="flex h-dvh flex-col bg-[#000000] text-[#d1d4dc]">
       {/* Desktop only: the top toolbar is hidden on mobile (the
@@ -792,7 +896,7 @@ export default function Home() {
       />
       </div>
       <div
-        className={`flex min-h-0 flex-1 ${mobileTab !== 'chart' ? 'max-md:hidden' : ''}`}
+        className={`flex min-h-0 flex-1 ${mobileTab !== 'chart' ? 'max-md:hidden' : ''}${chartAnimClass}`}
       >
         <DrawingBar
           activeTool={activeTool}
@@ -955,6 +1059,7 @@ export default function Home() {
           onRenameList={renameList}
           onDeleteList={deleteList}
           onReorder={reorderList}
+          leaving={tabAnim === 'expanding'}
         />
       )}
       {/* Mobile (<md) menu tab: settings / logout / about.
@@ -963,6 +1068,7 @@ export default function Home() {
         <MobileMenuPage
           onOpenAppearanceSettings={() => setAppearanceDialogOpen(true)}
           onLogout={handleLogout}
+          leaving={tabAnim === 'expanding'}
         />
       )}
       {/* Mobile (<md): bottom bar below the chart row — swipeable
@@ -975,7 +1081,7 @@ export default function Home() {
           stay). The mini bar is the thing the top-right chevron
           toggles now, not this bar. */}
       <div
-        className={`shrink-0 ${mobileTab !== 'chart' ? 'max-md:hidden' : ''}`}
+        className={`shrink-0 ${mobileTab !== 'chart' ? 'max-md:hidden' : ''}${chartAnimClass}`}
       >
       <MobileBottomBar
         symbol={symbol}
@@ -1030,7 +1136,13 @@ export default function Home() {
           pauses there and restarts on mount). Hidden on desktop
           (md:hidden on the container + the components' roots). */}
       {mobileTab !== 'chart' && (
-        <div className="relative shrink-0 md:hidden">
+        <div
+          className={`relative shrink-0 md:hidden ${
+            tabAnim === 'expanding'
+              ? 'animate-[mini-bar-out_200ms_ease-in_forwards]'
+              : ''
+          }`}
+        >
           <div className="pointer-events-none absolute inset-x-0 bottom-full px-3 pb-2">
             <MobileMiniQuoteBar
               symbol={symbol}
