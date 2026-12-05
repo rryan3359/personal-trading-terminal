@@ -411,6 +411,26 @@ export function createChartEngine(
    *  the start bar sits mid-chart like TV) so the line stays fixed
    *  for dozens of bars. Reset by resetReplayState. */
   let replayOffsetSeeded = false;
+  /** Live right offset saved at replay start (2026-12-05
+   *  replay-exit-offset): seedReplayOffset() sets a half-width right
+   *  margin when a replay session starts, and the live init load
+   *  after the session ends does NOT reset it — klinecharts only
+   *  assigns _offsetRightDistance in the constructor and in
+   *  setOffsetRightDistance, so the seeded margin survives the live
+   *  reload and the latest bar sat mid-chart (~48% across) with
+   *  empty space right after 退出重播. startReplay saves the live
+   *  offset here; resetReplayState restores it when a session ends.
+   *  Stored as a PIXEL distance (not a bar count): getOffsetRightDistance
+   *  is exact when the count is >= 0, but it clamps a NEGATIVE count
+   *  to 0 — and the mobile live view naturally sits at a negative
+   *  count (~-7.5 bars: the last bar sits ~7 bars past the pane's
+   *  right edge, probe 2026-12-05). So when the offset reads 0, the
+   *  count is derived from the visible range instead
+   *  (realTo - dataCount - 0.5, the true count rounded to the nearest
+   *  half-bar) and a negative derived count is saved as a negative
+   *  distance, which setOffsetRightDistance accepts (no clamping
+   *  under the bar_count scroll-limit role). Null = no session. */
+  let replayPreOffset: number | null = null;
   /** Replay picking is active (Chart owns the flag): the blue pick
    *  line is showing and the user is dragging / tapping it into
    *  place. While set, the engine's chart-pan tracker must not start
@@ -1980,6 +2000,23 @@ export function createChartEngine(
   const resetReplayState = () => {
     clearReplayTimer();
     replayGen += 1;
+    // A session was active: the replay init load seeded a half-width
+    // right margin, and the live load that follows (stopReplay's
+    // reloadData, or the new symbol's init load after a switch
+    // mid-replay) does not reset it. Restore the offset the live
+    // chart had before the session, so the latest bar returns to
+    // where it was (right edge) instead of sitting mid-chart with
+    // empty space right. The init load does not touch the offset
+    // (it only assigns it in the constructor / setOffsetRightDistance),
+    // so restoring here — before the reload — persists through it.
+    // The saved distance may be negative (mobile live view, see
+    // replayPreOffset); setOffsetRightDistance accepts it.
+    // No-op when no session was active (fresh start) or nothing was
+    // saved.
+    if (replayCursor !== null && replayPreOffset !== null && chart) {
+      chart.setOffsetRightDistance(replayPreOffset);
+      replayPreOffset = null;
+    }
     replayCursor = null;
     replayLastTs = null;
     replayBuffer = [];
@@ -2122,6 +2159,30 @@ export function createChartEngine(
   const startReplay = (ts: number) => {
     if (!chart) return;
     resetReplayState();
+    // Save the live view's right offset BEFORE the replay init load
+    // seeds it to half the chart width (see replayPreOffset).
+    // Saved after resetReplayState: if a session was somehow active,
+    // the reset just restored the offset saved at that session's
+    // start, so this still captures the live offset.
+    // getOffsetRightDistance() is exact when the count is >= 0, but
+    // it clamps a negative count to 0 — so when it reads 0, derive
+    // the count from the visible range (realTo is the unclamped,
+    // rounded right edge: count = realTo - dataCount - 0.5) and
+    // save a negative distance when the count is negative (the
+    // mobile live view sits at ~-7.5 bars). setOffsetRightDistance
+    // accepts a negative distance (no clamping under bar_count).
+    const offset = chart.getOffsetRightDistance();
+    if (offset > 0) {
+      replayPreOffset = offset;
+    } else {
+      const range = chart.getVisibleRange();
+      const derivedCount =
+        range.realTo - chart.getDataList().length - 0.5;
+      replayPreOffset =
+        derivedCount < 0
+          ? derivedCount * chart.getBarSpace().bar
+          : 0;
+    }
     replayCursor = ts;
     emitReplay();
     reloadData();
