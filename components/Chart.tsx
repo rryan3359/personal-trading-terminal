@@ -1349,9 +1349,11 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       setReplayPickTs(ts);
     };
     /** Is clientX within the pick line's grab zone? The handle is
-     *  an r=18 circle (2026-12-05 replay-music-player), so the zone
-     *  covers it plus a margin: touch 30px, mouse 20px. No line →
-     *  false. */
+     *  an r=8 circle (2026-12-05 replay-bar-image-style, shrunk
+     *  from r=18), so the zone covers it plus a margin: touch
+     *  30px, mouse 20px. No line → false. The zone is measured
+     *  from the LINE's x, not the circle's radius, so shrinking
+     *  the visual handle did not shrink the grab area. */
     const nearPickLine = (clientX: number, pointerType: string) => {
       const lineX = engineRef.current?.getPickLineX();
       if (lineX === null || lineX === undefined) return false;
@@ -2562,7 +2564,6 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         onStep={() => engineRef.current?.stepReplay()}
         onStepBack={() => engineRef.current?.stepBackReplay()}
         onSpeed={(ms) => engineRef.current?.setReplaySpeed(ms)}
-        onExit={() => engineRef.current?.stopReplay()}
       />
       {/* Top-right corner: chart settings gear + object list toggle
           (Phase 2 Step 5, G-07/G-08). The legend owns the top-left

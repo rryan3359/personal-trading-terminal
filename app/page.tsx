@@ -1194,7 +1194,6 @@ export default function Home() {
         <MobileReplayBar
           replay={mobileReplay}
           picking={mobileReplayPicking}
-          interval={interval}
           onCancelPick={() => chartRef.current?.cancelReplayPicking()}
           onConfirmPick={() => chartRef.current?.confirmReplayPick()}
           onPlay={() => chartRef.current?.playReplay()}
@@ -1202,7 +1201,6 @@ export default function Home() {
           onStep={() => chartRef.current?.stepReplay()}
           onStepBack={() => chartRef.current?.stepBackReplay()}
           onSpeed={(ms) => chartRef.current?.setReplaySpeed(ms)}
-          onExit={() => chartRef.current?.stopReplay()}
         />
       ) : (
       <MobileBottomBar

@@ -9,31 +9,40 @@
  * design, so the capsule row has no useful job while replay is on.
  * The capsule bar returns unchanged when replay exits.
  *
- * Two rows, thumb-friendly (controls h-11 / 44px):
- *   Row 1: replay time `重播：週五 2026-12-04 13:30` + interval
- *     (the capsule bar normally shows it); during picking the
- *     hint `拖曳藍線或點一下圖表選起點` (no Esc on mobile).
- *   Row 2 (music-player, 2026-12-05 replay-music-player): 上一首,
- *     播放/暫停, 下一首, speed, 退出; during picking a
- *     開始重播 confirm button + 取消 (the pick line is dragged /
- *     tapped into place first).
+ * Thumb-friendly (controls h-11 / 44px), single row while active
+ * (image style, 2026-12-05 replay-bar-image-style, Ryan: "就用圖
+ * 上這幾個就好"): 上一首, ▶ play, ⏸ pause, 下一首, speed. ▶ and
+ * ⏸ are SEPARATE buttons, not a toggle: ▶ starts (or resumes)
+ * playback, ⏸ freezes it; each is disabled when it has nothing
+ * to do (▶ while playing or at the end, ⏸ while paused). No time
+ * display (the top bar already shows the interval; the replay
+ * time lives on the pick line's axis label) and no exit button —
+ * exit is the top Toolbar's ⏮ replay button on desktop; see the
+ * known gap below. During picking it shows the hint row +
+ * 開始重播 confirm + 取消 (the pick line is dragged / tapped
+ * into place first).
  * Speeds come from REPLAY_SPEEDS (ReplayBar) so the two bars can
  * never drift apart. The speed <select> is text-base (16px) so
  * iOS does not auto-zoom on focus (same rule as the 2026-12-05
  * search-zoom fix). Bottom padding mirrors the capsule bar's
  * safe-area + margin so the bar sits the same height.
+ *
+ * KNOWN GAP (2026-12-05, needs Ryan's call): the mobile chart
+ * tab has NO top replay button — the Toolbar is desktop-only
+ * (`hidden md:block`) and the mobile entry is the 分析中心格,
+ * which is unreachable while this bar occupies the bottom slot.
+ * Removing the exit button here leaves mobile with no direct
+ * exit from an active replay (only side-effect exits: switching
+ * symbol/interval, or reloading the page). The bar is built as
+ * specified; the exit path decision is pending.
  */
 
-import type { Interval } from '@/lib/types';
-import { INTERVAL_LABELS } from '@/lib/types';
 import type { ReplayState } from '@/lib/chart-engine';
 import { REPLAY_SPEEDS } from '@/components/ReplayBar';
-import { formatReplayTime } from '@/lib/replay-format';
 
 export interface MobileReplayBarProps {
   replay: ReplayState;
   picking: boolean;
-  interval: Interval;
   onCancelPick: () => void;
   /** Start the replay at the current pick line's bar (picking). */
   onConfirmPick: () => void;
@@ -45,11 +54,19 @@ export interface MobileReplayBarProps {
    *  start bar; the button is disabled there via canStepBack. */
   onStepBack: () => void;
   onSpeed: (ms: number) => void;
-  onExit: () => void;
 }
 
 const controlBtn =
   'flex h-11 flex-1 items-center justify-center rounded-lg border border-[#2a2e39] text-sm text-white disabled:opacity-40';
+
+/** Blue primary ▶ button (image style): the start/resume action. */
+const playBtn =
+  'flex h-11 flex-1 items-center justify-center rounded-lg bg-[#2962ff] text-base font-medium text-white disabled:opacity-40';
+
+/** Neutral ⏸ button (image style): same frame as controlBtn,
+ *  icon-sized text so the glyph reads like the ▶ button. */
+const pauseBtn =
+  'flex h-11 flex-1 items-center justify-center rounded-lg border border-[#2a2e39] text-base text-white disabled:opacity-40';
 
 export default function MobileReplayBar(p: MobileReplayBarProps) {
   const { replay, picking } = p;
@@ -62,30 +79,16 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
           'max(1.5rem, calc(env(safe-area-inset-bottom) + 1.25rem))',
       }}
     >
-      <div className="flex items-center justify-between gap-2">
-        {picking ? (
+      {picking && (
+        <div className="flex items-center justify-between gap-2">
           <span
             data-testid="mobile-replay-pick-hint"
             className="min-w-0 flex-1 truncate text-xs font-medium text-[#7cb3ff]"
           >
             拖曳藍線或點一下圖表選起點
           </span>
-        ) : (
-          <>
-            <span
-              data-testid="mobile-replay-time"
-              className="min-w-0 flex-1 truncate text-xs font-medium text-[#7cb3ff]"
-            >
-              {replay.lastTs !== null
-                ? formatReplayTime(replay.lastTs)
-                : '重播'}
-            </span>
-            <span className="shrink-0 text-xs text-[#b2b5be]">
-              {INTERVAL_LABELS[p.interval]}
-            </span>
-          </>
-        )}
-      </div>
+        </div>
+      )}
       <div className="flex items-center gap-2">
         {picking ? (
           <>
@@ -115,12 +118,24 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
               上一首
             </button>
             <button
-              data-testid="mobile-replay-play-pause"
-              onClick={replay.playing ? p.onPause : p.onPlay}
-              disabled={replay.atEnd}
-              className="flex h-11 flex-1 items-center justify-center rounded-lg bg-[#2962ff] text-sm font-medium text-white disabled:opacity-40"
+              data-testid="mobile-replay-play"
+              onClick={p.onPlay}
+              disabled={replay.playing || replay.atEnd}
+              title="開始播放 K 線"
+              aria-label="開始播放 K 線"
+              className={playBtn}
             >
-              {replay.playing ? '暫停' : '播放'}
+              ▶
+            </button>
+            <button
+              data-testid="mobile-replay-pause"
+              onClick={p.onPause}
+              disabled={!replay.playing}
+              title="暫停"
+              aria-label="暫停"
+              className={pauseBtn}
+            >
+              ⏸
             </button>
             <button
               data-testid="mobile-replay-step"
@@ -143,13 +158,6 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
                 </option>
               ))}
             </select>
-            <button
-              data-testid="mobile-replay-exit"
-              onClick={p.onExit}
-              className={controlBtn}
-            >
-              退出
-            </button>
           </>
         )}
       </div>

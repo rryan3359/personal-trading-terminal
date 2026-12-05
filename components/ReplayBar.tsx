@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { ReplayState } from '@/lib/chart-engine';
-import { formatReplayTime } from '@/lib/replay-format';
 
 export const IDLE_REPLAY: ReplayState = {
   active: false,
@@ -42,7 +41,6 @@ export interface ReplayBarProps {
    *  start bar; the button is disabled there via canStepBack. */
   onStepBack: () => void;
   onSpeed: (ms: number) => void;
-  onExit: () => void;
   /**
    * Root display classes (2026-12-05 mobile replay): Chart passes
    * 'hidden md:flex' so this desktop bar never shows on mobile
@@ -55,20 +53,28 @@ export interface ReplayBarProps {
 const btn =
   'rounded px-2 py-1 text-xs text-neutral-200 hover:bg-white/10 disabled:opacity-40';
 
+/** Icon-size variant for the ▶ / ⏸ glyph buttons (image style). */
+const glyphBtn =
+  'rounded px-2 py-1 text-base leading-none text-neutral-200 hover:bg-white/10 disabled:opacity-40';
+
 const confirmBtn =
   'whitespace-nowrap rounded bg-[#2962ff] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#1e53e5]';
 
 /**
- * Desktop replay bar — music-player style (2026-12-05
- * replay-music-player): a floating bottom-center overlay, above
- * the time axis / RangeBar (`bottom-8` clears the ~22px time
- * axis), with the CURRENT replay time. Controls, in order:
- * 上一首 / 播放/暫停 / 下一首 / speed (a `1x` button opening a
- * popup menu, TV-style) / time / 退出. During picking it shows
- * the hint + a 開始重播 confirm button (the pick line is dragged /
+ * Desktop replay bar — image style (2026-12-05 replay-bar-image-style,
+ * Ryan: "就用圖上這幾個就好"). A floating bottom-center overlay,
+ * above the time axis / RangeBar (`bottom-8` clears the ~22px time
+ * axis). Controls, in order: 上一首 / ▶ play / ⏸ pause / 下一首 /
+ * speed (a `1x` button opening a popup menu, TV-style). ▶ and ⏸ are
+ * SEPARATE buttons, not a toggle: ▶ starts (or resumes) playback,
+ * ⏸ freezes it; each is disabled when it has nothing to do (▶ while
+ * playing or at the end, ⏸ while paused). No time display and no
+ * exit button: exit is the top Toolbar's ⏮ replay button (toggle
+ * semantics unchanged). The "自動" dropdown in Ryan's screenshot
+ * was never built and is not added. During picking it shows the
+ * hint + a 開始重播 confirm button (the pick line is dragged /
  * tapped into place first). While idle it renders nothing — the
- * entry point is the top Toolbar's 重播 button (same batch), not
- * this overlay.
+ * entry point is the top Toolbar's 重播 button, not this overlay.
  *
  * The speed menu is `absolute` inside a `relative` wrapper around
  * the speed button (opening upward, TV frame 45) — NOT `fixed`:
@@ -107,11 +113,6 @@ export default function ReplayBar(p: ReplayBarProps) {
 
   if (!replay.active && !p.picking) return null;
 
-  // Current replay time (same format as the mobile bar). During
-  // picking there is no replay yet, so the picking row shows the
-  // hint instead.
-  const timeLabel =
-    replay.lastTs !== null ? formatReplayTime(replay.lastTs) : '重播';
   const speedLabel =
     REPLAY_SPEEDS.find((s) => s.ms === replay.speedMs)?.label ?? '1x';
   return (
@@ -159,12 +160,25 @@ export default function ReplayBar(p: ReplayBarProps) {
           </button>
           <button
             type="button"
-            data-testid="replay-play-pause"
-            className={btn}
-            disabled={replay.atEnd}
-            onClick={replay.playing ? p.onPause : p.onPlay}
+            data-testid="replay-play"
+            title="開始播放 K 線"
+            aria-label="開始播放 K 線"
+            className={glyphBtn}
+            disabled={replay.playing || replay.atEnd}
+            onClick={p.onPlay}
           >
-            {replay.playing ? '暫停' : '播放'}
+            ▶
+          </button>
+          <button
+            type="button"
+            data-testid="replay-pause"
+            title="暫停"
+            aria-label="暫停"
+            className={glyphBtn}
+            disabled={!replay.playing}
+            onClick={p.onPause}
+          >
+            ⏸
           </button>
           <button
             type="button"
@@ -212,20 +226,6 @@ export default function ReplayBar(p: ReplayBarProps) {
               </div>
             )}
           </span>
-          <span
-            data-testid="replay-time"
-            className="whitespace-nowrap px-2 text-xs tabular-nums text-sky-300"
-          >
-            {timeLabel}
-          </span>
-          <button
-            type="button"
-            data-testid="replay-exit"
-            className={btn}
-            onClick={p.onExit}
-          >
-            退出重播
-          </button>
         </>
       )}
     </div>
