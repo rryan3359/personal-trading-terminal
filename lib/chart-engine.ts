@@ -151,7 +151,7 @@ export interface ChartEngineOptions {
   suppressSaveRef: { current: boolean };
   /**
    * Current interaction mode (Phase 1 state machine, owned by Chart).
-   * The main-pane vertical pan reads it to tell a chart pan (Idle /
+   * The chart-pan tracker reads it to tell a chart pan (Idle /
    * Selected) apart from an overlay drag (Moving / Resizing) or a
    * drawing in progress (Drawing): the library resolves the press —
    * and the mode transitions — synchronously in the pointerdown
@@ -1261,78 +1261,43 @@ export function createChartEngine(
   });
   window.addEventListener('dblclick', onAxisDblClick, true);
 
-  // ---- Main-pane vertical pan (Ryan 2026-11-27: "主圖也是上下沒辦法動") ----
+  // ---- Main-pane vertical pan: REMOVED 2026-12-05 (Ryan: "拖動k棒滑那個刪掉") ----
   /**
    * klinecharts' own main-pane vertical scroll (_processMainScrollingEvent
    * in index.esm.js) only shifts a y-axis when the axis is manual
    * (!getAutoCalcTickFlag) AND scrollZoomEnabled — and createOrOverrideYAxis
    * resets autoCalc to true on every call, while this app turns the price
    * axis' scrollZoomEnabled off for the anchored axis zoom above. So a
-   * vertical drag on the main pane never moves the price scale (probe:
-   * an 80px down-drag moves the 60000px by 0-6px; a horizontal drag
-   * moves the time range fine). TradingView pans the price scale on a
-   * vertical chart drag, so the engine does it itself, reusing the
-   * manualPriceRange + createRange mechanism: a vertical main-pane drag
-   * translates the held price range by (dy / paneHeight) * range —
-   * content follows the finger 1:1 — and the range stays manual until
-   * reset / axis double-click / symbol switch clears it, exactly like
-   * an axis zoom.
-   *
-   * The horizontal part of the same drag stays with the library
-   * (store.scroll): this handler never stops propagation, so the
-   * library still pans time, drags overlays and handles selection.
-   * Whether the press is a chart pan or an overlay drag / drawing is
-   * decided by the mode: Drawing/ContextMenu/Editing are excluded at
-   * pointerdown (they are set before the press); Moving/Resizing are
-   * excluded on the first move (the library resolves the press and the
-   * mode transitions synchronously in the pointerdown dispatch, before
-   * any move event). A tap (no move) shifts nothing, so tap-to-deselect
-   * is unaffected. A second finger cancels the pan; the library keeps
-   * its time pinch zoom.
+   * vertical drag on the main pane never moves the price scale out of the
+   * box. The engine used to do it itself (2026-11-27), translating the
+   * held manualPriceRange by (dy / paneHeight) * range plus a release
+   * fling — but Ryan found the sliding price scale unusable, so the
+   * vertical path is gone: a vertical drag now moves nothing (the
+   * library default), for both mouse and touch. The pointer tracker
+   * below stays: it still records velocity samples for the horizontal
+   * release fling and the forward-data edge preload, and it still
+   * stands down while replay picking owns the gesture or a drawing /
+   * menu owns the press. The horizontal part of the drag stays with
+   * the library (store.scroll): this handler never stops propagation,
+   * so the library still pans time, drags overlays and handles
+   * selection. Whether the press is a chart pan or an overlay drag /
+   * drawing is decided by the mode: Drawing/ContextMenu/Editing are
+   * excluded at pointerdown (they are set before the press);
+   * Moving/Resizing are excluded on the first move (the library
+   * resolves the press and the mode transitions synchronously in the
+   * pointerdown dispatch, before any move event). A tap (no move)
+   * shifts nothing, so tap-to-deselect is unaffected. A second finger
+   * cancels the tracker; the library keeps its time pinch zoom.
    */
   let chartPan: {
     startX: number;
     startY: number;
-    baseRange: AxisRange;
-    paneHeight: number;
     containerTop: number;
     touchId: number | null;
     moved: boolean;
     /** Pointer samples for the release fling (last ~150ms kept). */
     samples: { x: number; y: number; t: number }[];
   } | null = null;
-  /** Pure translation of a price range: shift from/to by (dy/H)*range. */
-  const translatedRangeFrom = (
-    axis: YAxis,
-    base: AxisRange,
-    dy: number,
-    paneHeight: number,
-  ): AxisRange | null => {
-    const R = base.range;
-    if (!Number.isFinite(R) || R <= 0 || paneHeight <= 0) return null;
-    const d = R * (dy / paneHeight);
-    const fromPrime = base.from + d;
-    const toPrime = base.to + d;
-    const realFrom = axis.valueToRealValue(fromPrime, { range: base });
-    const realTo = axis.valueToRealValue(toPrime, { range: base });
-    const displayFrom = axis.realValueToDisplayValue(realFrom, {
-      range: base,
-    });
-    const displayTo = axis.realValueToDisplayValue(realTo, {
-      range: base,
-    });
-    return {
-      from: fromPrime,
-      to: toPrime,
-      range: toPrime - fromPrime,
-      realFrom,
-      realTo,
-      realRange: realTo - realFrom,
-      displayFrom,
-      displayTo,
-      displayRange: displayTo - displayFrom,
-    };
-  };
   const cancelChartPan = () => {
     window.removeEventListener('mousemove', onChartPanPointerMove);
     window.removeEventListener('touchmove', onChartPanPointerMove);
@@ -1362,19 +1327,9 @@ export function createChartEngine(
     const H = chart.getSize(CANDLE_PANE_ID)?.height ?? rect.height;
     if (y < 0 || y > H) return; // below the candle pane (x-axis strip / sub-panes)
     if (e instanceof TouchEvent && e.touches.length !== 1) return;
-    // Capture the base range HERE (pointerdown, window capture runs
-    // before the library's container handlers): the library's scroll
-    // layout on the first move re-fits the auto-fit range and the
-    // value read at the first move is already wobbled (probe-pan-dbg:
-    // 3187.32 -> 3138.83 before the pan computed anything). The axis
-    // zoom captures its baseRange at pointerdown for the same reason.
-    const axis0 = getPriceAxis();
-    if (!axis0) return;
     chartPan = {
       startX: p.x,
       startY: y,
-      baseRange: { ...axis0.getRange() },
-      paneHeight: H,
       containerTop: rect.top,
       touchId:
         e instanceof TouchEvent
@@ -1451,25 +1406,16 @@ export function createChartEngine(
       chartPan.moved = true;
     // Preload older data before a fast leftward drag reaches the wall.
     maybePreloadForward(panVelocity(chartPan.samples)?.vx ?? 0);
-    const axis = getPriceAxis();
-    if (!axis) {
-      cancelChartPan();
-      return;
-    }
+    // Vertical drag no longer pans the price scale (removed 2026-12-05,
+    // Ryan: "拖動k棒滑那個刪掉"): the range is left untouched and the
+    // library default applies — a vertical drag moves nothing. The
+    // touch default is still suppressed while a vertical drag is in
+    // flight, exactly as before, so the page never scrolls under the
+    // finger during a chart drag.
     const y = p.y - chartPan.containerTop;
     const dy = y - chartPan.startY;
     if (dy === 0) return;
-    const next = translatedRangeFrom(
-      axis,
-      chartPan.baseRange,
-      dy,
-      chartPan.paneHeight,
-    );
-    if (!next) return;
     if (e instanceof TouchEvent) e.preventDefault();
-    chartPan.moved = true;
-    manualPriceRange = next;
-    schedulePriceAxisApply();
   };
   const onChartPanPointerUp = () => {
     window.removeEventListener('mousemove', onChartPanPointerMove);
@@ -1506,14 +1452,17 @@ export function createChartEngine(
     // the library's fling (~16px after a 10px grab, probe 2026-11-29).
     // scrollByDistance(0, 0) is a no-op when no library fling runs.
     if (pan && pan.touchId !== null) chart?.scrollByDistance(0, 0);
+    // Horizontal-only fling (vertical inertia removed with the vertical
+    // pan 2026-12-05): the gate reads vx alone, so a vertical flick
+    // starts nothing.
     if (
       v &&
-      Math.hypot(v.vx, v.vy) >= FLING_MIN_START_VELOCITY_PX_S &&
+      Math.abs(v.vx) >= FLING_MIN_START_VELOCITY_PX_S &&
       dragDistancePx > FLING_MIN_DRAG_DISTANCE_PX
     ) {
       // Ours uses the recent (last-100ms) velocity instead of the
       // library's whole-gesture average.
-      startChartFling(v.vx, v.vy);
+      startChartFling(v.vx);
     }
   };
   window.addEventListener('mousedown', onChartPanPointerDown, true);
@@ -1526,18 +1475,17 @@ export function createChartEngine(
   /**
    * klinecharts 10.1.1 only flings after a TOUCH scroll (touchEndEvent:
    * total-displacement velocity, decay 0.975/frame, horizontal only);
-   * a mouse drag stops dead on release, and the vertical pan (ours,
-   * manualPriceRange) never has inertia on either input. dmcharts /
-   * TradingView keep sliding after release, so the engine adds its own
-   * fling for both inputs and both axes, driven by the RECENT velocity
-   * (last 100ms of pointer moves — a slow start + fast flick must fling
-   * on the flick, which the library's whole-gesture average gets wrong).
+   * a mouse drag stops dead on release. dmcharts / TradingView keep
+   * sliding after release, so the engine adds its own horizontal fling
+   * for both inputs, driven by the RECENT velocity (last 100ms of
+   * pointer moves — a slow start + fast flick must fling on the flick,
+   * which the library's whole-gesture average gets wrong). Vertical
+   * inertia went away with the vertical pan (removed 2026-12-05).
    *
    * Horizontal: public chart.scrollByDistance(dx, 0) per frame
    * (incremental: each call re-snapshots the offset, so per-frame
-   * deltas compose). Vertical: translate the held manualPriceRange by
-   * the frame's dy, exactly like the drag. One rAF loop, one velocity
-   * vector, per-frame decay; no React state during the fling.
+   * deltas compose). One rAF loop, one horizontal velocity, per-frame
+   * decay; no React state during the fling.
    *
    * Touch: the library's own fling starts in its touchend handler
    * (container first); onChartPanPointerUp cancels it with a
@@ -1584,7 +1532,6 @@ export function createChartEngine(
   const flingDebug = {
     active: false,
     vx: 0,
-    vy: 0,
     preloadCalls: 0,
     lastPreloadAt: 0,
     /** Net drag distance (px) of the last finished pan gesture. */
@@ -1595,7 +1542,6 @@ export function createChartEngine(
 
   let chartFling: {
     vx: number;
-    vy: number;
     lastT: number;
     raf: number;
     stuckX: number;
@@ -1607,7 +1553,6 @@ export function createChartEngine(
     chartFling = null;
     flingDebug.active = false;
     flingDebug.vx = 0;
-    flingDebug.vy = 0;
   };
 
   /** Recent velocity (px/s) from pointer samples, or null if untrustworthy. */
@@ -1680,19 +1625,17 @@ export function createChartEngine(
       preloadForwardData();
   };
 
-  const startChartFling = (vx: number, vy: number) => {
+  const startChartFling = (vx: number) => {
     if (!chart || disposed) return;
     cancelChartFling();
     chartFling = {
       vx,
-      vy,
       lastT: performance.now(),
       raf: 0,
       stuckX: 0,
     };
     flingDebug.active = true;
     flingDebug.vx = vx;
-    flingDebug.vy = vy;
     const step = (now: number) => {
       if (!chartFling || disposed || !chart) {
         cancelChartFling();
@@ -1702,11 +1645,8 @@ export function createChartEngine(
       chartFling.lastT = now;
       const decay = Math.pow(FLING_DECAY_PER_FRAME, dt / FLING_FRAME_MS);
       const dx = (chartFling.vx * dt) / 1000;
-      const dy = (chartFling.vy * dt) / 1000;
       chartFling.vx *= decay;
-      chartFling.vy *= decay;
       flingDebug.vx = chartFling.vx;
-      flingDebug.vy = chartFling.vy;
       if (Math.abs(dx) >= 0.01) {
         // Stuck = the view's left edge barely moved despite a large step.
         // realFrom (not offset) works in both regimes: offset is pinned
@@ -1729,23 +1669,8 @@ export function createChartEngine(
           chartFling.stuckX = 0;
         }
       }
-      if (Math.abs(dy) >= 0.01) {
-        const axis = getPriceAxis();
-        const H = chart.getSize(CANDLE_PANE_ID)?.height ?? 0;
-        const base =
-          manualPriceRange ?? (axis ? { ...axis.getRange() } : null);
-        if (axis && base && H > 0) {
-          const next = translatedRangeFrom(axis, base, dy, H);
-          if (next) {
-            manualPriceRange = next;
-            schedulePriceAxisApply();
-          }
-        }
-      }
       maybePreloadForward(chartFling.vx);
-      if (
-        Math.hypot(chartFling.vx, chartFling.vy) < FLING_STOP_VELOCITY_PX_S
-      ) {
+      if (Math.abs(chartFling.vx) < FLING_STOP_VELOCITY_PX_S) {
         cancelChartFling();
         applyPriceAxisRange();
         return;

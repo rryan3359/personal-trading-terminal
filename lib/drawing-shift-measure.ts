@@ -7,7 +7,7 @@
  * lib/chart-engine.ts): when Shift is held on a mouse press over
  * empty chart space in Idle mode, the measure tool is armed
  * synchronously, so the in-progress press starts the measure draw
- * instead of a chart pan. The engine's vertical pan sets itself up
+ * instead of a chart pan. The engine's chart-pan tracker sets itself up
  * on the same press but cancels on the first move (its move handler
  * hands off while mode is Drawing), and the library never starts a
  * horizontal pan while a draw owns the press.

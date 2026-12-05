@@ -2280,7 +2280,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   // the measure tool (TV). The gesture arms the measure synchronously
   // on the press (capture phase, before the library's own press
   // handling), so the in-progress press starts the measure draw
-  // instead of a chart pan; the engine's vertical pan cancels on the
+  // instead of a chart pan; the engine's chart-pan tracker cancels on the
   // first move (mode is Drawing by then).
   useEffect(() => {
     return attachShiftMeasureGesture({
