@@ -1180,6 +1180,7 @@ export default function Home() {
           picking={mobileReplayPicking}
           interval={interval}
           onCancelPick={() => chartRef.current?.cancelReplayPicking()}
+          onConfirmPick={() => chartRef.current?.confirmReplayPick()}
           onPlay={() => chartRef.current?.playReplay()}
           onPause={() => chartRef.current?.pauseReplay()}
           onStep={() => chartRef.current?.stepReplay()}

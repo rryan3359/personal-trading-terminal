@@ -77,10 +77,12 @@ import {
   registerPredictionToolsOverlays,
   registerRectangleOverlay,
   registerReplayCursorOverlay,
+  registerReplayPickLineOverlay,
   registerCrossLineOverlay,
   registerSimpleTagOverlay,
   registerTextAnnotationOverlay,
   type ReplayCursorExtendData,
+  type ReplayPickLineExtendData,
 } from '@/lib/chart-theme';
 import { formatReplayTime } from '@/lib/replay-format';
 import {
@@ -179,6 +181,14 @@ export interface ChartEngine {
   stepReplay: () => void;
   setReplaySpeed: (ms: number) => void;
   stopReplay: () => void;
+  /** Replay picking cursor (TV-style): show / move / hide the blue
+   *  line, the last visible bar's timestamp, and the line's pixel x. */
+  setPickLine: (ts: number | null) => void;
+  getLastVisibleBarTs: () => number | null;
+  getPickLineX: () => number | null;
+  /** Tell the engine picking is active so its chart-pan tracker
+   *  stands down (a drag during picking moves the pick line). */
+  setReplayPickingActive: (active: boolean) => void;
   dispose: () => void;
 }
 
@@ -339,6 +349,10 @@ const NULL_ENGINE: ChartEngine = {
   stepReplay: () => {},
   setReplaySpeed: () => {},
   stopReplay: () => {},
+  setPickLine: () => {},
+  getLastVisibleBarTs: () => null,
+  getPickLineX: () => null,
+  setReplayPickingActive: () => {},
   dispose: () => {},
 };
 
@@ -370,6 +384,21 @@ export function createChartEngine(
   let replayTimer: ReturnType<typeof setInterval> | null = null;
   let replaySpeedMs = 1000;
   let replayGen = 0;
+  /** Replay picking is active (Chart owns the flag): the blue pick
+   *  line is showing and the user is dragging / tapping it into
+   *  place. While set, the engine's chart-pan tracker must not start
+   *  (or continue) a pan — a mouse drag during picking is a LINE
+   *  drag, not a chart pan. Without this, the window-level
+   *  onChartPanPointerDown (registered at mount, so it fires before
+   *  Chart's container-level stopPropagation) pans the chart under
+   *  the drag and the line overshoots (2026-12-05 probe: the line
+   *  landed at x=74 for a drag to x=342). Touch was unaffected: the
+   *  library's pointerdown sets the mode to Moving, which cancels
+   *  the engine pan; mouse never gets that mode. */
+  let replayPickingActive = false;
+  const setReplayPickingActive = (active: boolean) => {
+    replayPickingActive = active;
+  };
   const emitReplay = () =>
     opts.onReplayState?.({
       active: replayCursor !== null,
@@ -414,6 +443,118 @@ export function createChartEngine(
     chart.removeOverlay({ id: replayCursorOverlayId });
     replayCursorOverlayId = null;
     lastScissorsPixelY = null;
+  };
+  /** TV-style picking cursor (2026-12-05 replay-pick-drag): a blue
+   *  vertical line with a blue-circle handle at the top, at the
+   *  candidate start bar, over the FULL chart (no truncation while
+   *  picking). One custom `replayPickLine` overlay (registered in
+   *  lib/chart-theme.ts), NOT a drawing — never persisted, never
+   *  selectable (`lock: true`), never in the object list / undo
+   *  history. Owned by Chart's picking state (setPickLine(null) on
+   *  confirm / cancel / symbol change); resetReplayState also removes
+   *  it so it never survives into playback. */
+  let pickLineOverlayId: string | null = null;
+  let pickLineTs: number | null = null;
+  /** Price the handle sits at (top of the candle pane), computed once
+   *  per picking session; null until computed. */
+  let pickHandleValue: number | null = null;
+  const removePickLine = () => {
+    pickLineTs = null;
+    pickHandleValue = null;
+    if (pickLineOverlayId === null || !chart) return;
+    chart.removeOverlay({ id: pickLineOverlayId });
+    pickLineOverlayId = null;
+  };
+  /** Price at ~16px from the top of the candle pane (the handle's
+   *  row). Fallback: the last bar's close. Null when there is no
+   *  data. */
+  const computePickHandleValue = (): number | null => {
+    if (!chart) return null;
+    try {
+      const p = chart.convertFromPixel([{ x: 0, y: 16 }], {
+        paneId: 'candle_pane',
+        absolute: true,
+      });
+      const pt = Array.isArray(p) ? p[0] : p;
+      const v = pt?.value;
+      if (typeof v === 'number' && Number.isFinite(v)) return v;
+    } catch {
+      // Fall through to the last-close fallback.
+    }
+    const list = chart.getDataList();
+    const last = list[list.length - 1];
+    return last?.close ?? null;
+  };
+  /** Show / move / hide the picking line. Null hides it. */
+  const setPickLine = (ts: number | null) => {
+    if (ts === null) {
+      removePickLine();
+      return;
+    }
+    if (!chart) return;
+    if (pickHandleValue === null) {
+      pickHandleValue = computePickHandleValue();
+    }
+    if (pickHandleValue === null) return;
+    pickLineTs = ts;
+    const ext: ReplayPickLineExtendData = { handleValue: pickHandleValue };
+    if (pickLineOverlayId !== null) {
+      chart.overrideOverlay({
+        id: pickLineOverlayId,
+        points: [{ timestamp: ts, value: pickHandleValue }],
+        extendData: ext,
+      });
+      return;
+    }
+    const created = chart.createOverlay({
+      name: 'replayPickLine',
+      points: [{ timestamp: ts, value: pickHandleValue }],
+      extendData: ext,
+      lock: true,
+      visible: true,
+      groupId: 'ptt-replay-pick',
+      styles: {
+        line: { color: '#2962ff', size: 1 },
+        point: {
+          color: 'transparent',
+          borderColor: 'transparent',
+          radius: 0,
+          activeColor: 'transparent',
+          activeBorderColor: 'transparent',
+        },
+      },
+    });
+    pickLineOverlayId = Array.isArray(created) ? created[0] : created;
+  };
+  /** Timestamp of the last visible bar (the pick line's initial
+   *  position, like TV). Null when there is no data. */
+  const getLastVisibleBarTs = (): number | null => {
+    if (!chart) return null;
+    const list = chart.getDataList();
+    if (list.length === 0) return null;
+    const range = chart.getVisibleRange();
+    const idx = Math.min(
+      list.length - 1,
+      Math.max(0, Math.floor(range.realTo)),
+    );
+    return list[idx]?.timestamp ?? null;
+  };
+  /** Container-relative pixel x of the pick line (for Chart's drag
+   *  hit-test). Null when there is no line. */
+  const getPickLineX = (): number | null => {
+    if (!chart || pickLineTs === null || pickHandleValue === null)
+      return null;
+    try {
+      const coord = chart.convertToPixel({
+        timestamp: pickLineTs,
+        value: pickHandleValue,
+      });
+      const c = Array.isArray(coord) ? coord[0] : coord;
+      const x = c?.x;
+      return typeof x === 'number' && Number.isFinite(x) ? x : null;
+    } catch {
+      return null;
+    }
   };
   /** Push the current scissors price into the overlay (deduped on the
    *  pixel row). The price is the crosshair's while it is over the
@@ -609,6 +750,7 @@ export function createChartEngine(
   registerTextAnnotationOverlay();
   registerSimpleTagOverlay();
   registerReplayCursorOverlay();
+  registerReplayPickLineOverlay();
   registerGeometryOverlays();
   registerPositionOverlays();
 
@@ -1087,6 +1229,9 @@ export function createChartEngine(
     // A new press cancels any in-flight inertia (the user grabbed the chart).
     cancelChartFling();
     if (disposed || !chart) return;
+    // Replay picking owns the gesture: a drag moves the pick line,
+    // not the chart (see replayPickingActive above).
+    if (replayPickingActive) return;
     // A tool is armed / a menu or dialog is open: the press belongs
     // to that flow, not to a chart pan.
     const mode0 = opts.getInteractionMode();
@@ -1140,6 +1285,12 @@ export function createChartEngine(
   };
   const onChartPanPointerMove = (e: MouseEvent | TouchEvent) => {
     if (!chartPan || disposed || !chart) return;
+    // Picking started mid-pan (e.g. the button was hit while a drag
+    // was in flight): hand the gesture to the pick line.
+    if (replayPickingActive) {
+      cancelChartPan();
+      return;
+    }
     let p: { x: number; y: number } | null = null;
     if (e instanceof TouchEvent) {
       if (e.touches.length !== 1) {
@@ -1737,6 +1888,7 @@ export function createChartEngine(
     replayCrosshairValue = null;
     replayLabelText = '';
     removeReplayCursorLine();
+    removePickLine();
   };
   const reloadData = () => {
     if (!chart) return;
@@ -2093,6 +2245,10 @@ export function createChartEngine(
     stepReplay,
     setReplaySpeed,
     stopReplay,
+    setPickLine,
+    getLastVisibleBarTs,
+    getPickLineX,
+    setReplayPickingActive,
     dispose: disposeEngine,
   };
 }

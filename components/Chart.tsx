@@ -185,6 +185,9 @@ export interface ChartHandle {
   startReplayPicking: () => void;
   /** Leave picking without starting a replay. */
   cancelReplayPicking: () => void;
+  /** Start the replay at the current pick line's bar (the 開始重播
+   *  button). No-op when there is no pick bar yet. */
+  confirmReplayPick: () => void;
   /**
    * Replay playback controls (thin wrappers over the engine;
    * no-ops when replay is off, same as the desktop ReplayBar's
@@ -637,6 +640,33 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   /** K-line replay state (IDLE_REPLAY when replay is off). */
   const [replay, setReplay] = useState<ReplayState>(IDLE_REPLAY);
   const [replayPicking, setReplayPicking] = useState(false);
+  /** Candidate start bar while picking (the blue line's bar). Null =
+   *  no line yet (no data, or the user has not tapped a bar). The
+   *  ChartHandle's confirmReplayPick reads the ref mirror so it always
+   *  sees the latest bar even if the handle closure is stale. Both are
+   *  set together (startReplayPicking / movePickLine). */
+  const [replayPickTs, setReplayPickTs] = useState<number | null>(null);
+  const replayPickTsRef = useRef<number | null>(null);
+  /** Start the replay at the current pick line's bar (the 開始重播
+   *  button, desktop + mobile). No-op when there is no pick bar yet.
+   *  Reads the ref mirror so it always sees the latest bar. */
+  const startReplayAtPick = () => {
+    const ts = replayPickTsRef.current;
+    if (ts === null) return;
+    setReplayPicking(false);
+    engineRef.current?.startReplay(ts);
+  };
+  /** Enter picking (TV-style): the blue line starts at the last
+   *  visible bar; the user drags / taps it to another bar, then
+   *  confirms. Used by the handle (mobile) and the desktop ReplayBar
+   *  alike — the bar's onPick must NOT set the flag directly, or the
+   *  line would have no initial bar. */
+  const beginReplayPicking = () => {
+    const ts = engineRef.current?.getLastVisibleBarTs() ?? null;
+    replayPickTsRef.current = ts;
+    setReplayPickTs(ts);
+    setReplayPicking(true);
+  };
   /**
    * Replay pick already resolved by pointerup (see the picking
    * effect below): the following compatibility click must be
@@ -1106,10 +1136,13 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       setObjectListOpen(true);
     },
     startReplayPicking() {
-      setReplayPicking(true);
+      beginReplayPicking();
     },
     cancelReplayPicking() {
       setReplayPicking(false);
+    },
+    confirmReplayPick() {
+      startReplayAtPick();
     },
     playReplay() {
       engineRef.current?.playReplay();
@@ -1160,6 +1193,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       },
       onInitLoad: () => drawingController.restoreDrawings(),
       onSymbolIntervalChange: (prev) => {
+        // A symbol/interval switch ends picking: the pick line's bar
+        // belongs to the old view. The sync effect below removes the
+        // line when the flag clears.
+        setReplayPicking(false);
         // Save the old chart's drawings before wiping them — under
         // the OLD source (prev.source): sourceRef already holds the
         // new source by the time this fires.
@@ -1193,11 +1230,45 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   // but the hover is published through a rAF throttle so it can lag
   // the cursor by a frame, and a 'click' handler alone cannot stop
   // the earlier pointerdown from reaching the drawing controller (a
-  // picking click with a draw tool armed would place a point; in
-  // Eraser mode it would delete a line). Instead the press itself is
-  // swallowed in the capture phase, and the bar is resolved
-  // synchronously from the click coordinates via convertFromPixel
-  // (same pattern as the paste-to-cursor anchor below) +
+  // ---- replay picking line (TV-style, 2026-12-05) --------------------
+  //
+  // The pick line overlay follows Chart state, and ONLY Chart state:
+  // picking && a pick bar → engine.setPickLine(ts); otherwise
+  // setPickLine(null). This single effect is the only place that
+  // creates / removes the pick line, so the overlay always matches
+  // Chart regardless of how picking ends (confirm, cancel, Esc,
+  // symbol/interval change). The engine's resetReplayState also
+  // removes the line, so it never survives into playback.
+  useEffect(() => {
+    if (replayPicking && replayPickTs !== null) {
+      engineRef.current?.setPickLine(replayPickTs);
+    } else {
+      engineRef.current?.setPickLine(null);
+    }
+  }, [replayPicking, replayPickTs]);
+
+  // Tell the engine picking is active so its chart-pan tracker
+  // stands down: a drag during picking moves the pick line, not the
+  // chart (the engine's window-level pan handler fires before
+  // Chart's container-level stopPropagation, so the flag — not the
+  // event — is what stops the pan).
+  useEffect(() => {
+    engineRef.current?.setReplayPickingActive(replayPicking);
+  }, [replayPicking]);
+
+  // TV-style picking (2026-12-05 replay-pick-drag): a blue vertical
+  // line with a handle (the `replayPickLine` overlay, owned by the
+  // sync effect above) shows the candidate start bar over the FULL
+  // chart. The user DRAGS the line (pointerdown near it, then
+  // pointermove) or TAPS/CLICKS a bar to move the line there; nothing
+  // commits until the 開始重播 button (confirmReplayPick) is pressed.
+  // 取消 / Esc exits with no replay.
+  //
+  // Why the press is swallowed in the capture phase: a picking click
+  // with a draw tool armed would place a point; in Eraser mode it
+  // would delete a line. Instead the press itself is swallowed, and
+  // the bar is resolved synchronously from the coordinates via
+  // convertFromPixel (same pattern as the paste-to-cursor anchor) +
   // getDataList. No preventDefault: canceling pointerdown would
   // suppress the compatibility click event this handler relies on.
   // The ReplayBar is a sibling of the container, never inside it,
@@ -1210,11 +1281,38 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   // listener never fires), so a finger tap could never pick a
   // start point. pointerup fires for touch regardless of the
   // suppressed compatibility click, so a tap (pointer travels
-  // < 10px in < 600ms, single pointer) resolves here; the click
-  // listener stays as the fallback (mouse, and any pointerup the
-  // container misses), guarded by replayPickResolvedRef so one
-  // tap cannot start the replay twice. A drag (pan) exceeds the
-  // 10px budget and does not resolve on pointerup.
+  // < 10px in < 600ms, single pointer) moves the line here; the
+  // click listener stays as the fallback (mouse, and any pointerup
+  // the window misses), guarded by replayPickResolvedRef so one
+  // tap cannot move the line twice. A drag (pan) exceeds the 10px
+  // budget and does not move the line on pointerup — but a drag
+  // that STARTED on the line is a line drag (see below), not a pan.
+  //
+  // Line drag: pointerdown within the line's grab zone (24px touch
+  // / 12px mouse, measured from the line's pixel x via
+  // engine.getPickLineX) arms a drag; pointermove on the window
+  // then moves the line to the bar under the pointer (snapped via
+  // convertFromPixel → dataIndex). pointerup ends the drag without
+  // committing. A pointerdown AWAY from the line arms no drag; a
+  // tap there moves the line to the tapped bar on pointerup. A
+  // second pointerdown cancels any in-progress line drag
+  // (multi-touch). pointercancel ends a drag. Panning stays
+  // disabled while picking (the pointerdown is swallowed), so the
+  // line is positioned by drag / tap only.
+  //
+  // The pointerdown swallow alone does NOT stop a mouse drag from
+  // panning the chart: a mouse press also fires a `mousedown`, a
+  // separate event the pointerdown stopPropagation does not cover,
+  // and klinecharts starts its pan on mousedown (measured in the
+  // 2026-12-05 probe: the chart panned 771 -> 15 during a mouse
+  // drag, the pointer ended over empty space past the last bar, and
+  // the line never moved). So `mousedown` is swallowed in the
+  // capture phase too. Touch has no mousedown, which is why the
+  // touch drag worked with pointerdown alone.
+  //
+  // replayPickResolvedRef is reset on EVERY pointerdown (not just
+  // when the effect starts): picking persists across taps now, so a
+  // slow tap after a fast one must still reach the click fallback.
   useEffect(() => {
     if (!replayPicking) return;
     const el = containerRef.current;
@@ -1225,7 +1323,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     let downT = 0;
     let downId: number | null = null;
     let multiTouch = false;
-    const resolvePick = (clientX: number, clientY: number) => {
+    let lineDrag = false;
+    /** Move the pick line to the bar under (clientX, clientY). */
+    const movePickLine = (clientX: number, clientY: number) => {
       const chart = engineRef.current?.getChart();
       if (!chart) return;
       const rect = el.getBoundingClientRect();
@@ -1238,19 +1338,36 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       const idx = p?.dataIndex;
       const list = chart.getDataList();
       if (idx === undefined || idx < 0 || idx >= list.length) return;
-      setReplayPicking(false);
-      engineRef.current?.startReplay(list[idx].timestamp);
+      const ts = list[idx].timestamp;
+      replayPickTsRef.current = ts;
+      setReplayPickTs(ts);
+    };
+    /** Is clientX within the pick line's grab zone? Touch gets a
+     *  generous 24px, mouse 12px. No line → false. */
+    const nearPickLine = (clientX: number, pointerType: string) => {
+      const lineX = engineRef.current?.getPickLineX();
+      if (lineX === null || lineX === undefined) return false;
+      const rect = el.getBoundingClientRect();
+      const threshold = pointerType === 'touch' ? 24 : 12;
+      return Math.abs(clientX - rect.left - lineX) <= threshold;
     };
     const onPointerDown = (e: PointerEvent) => {
+      replayPickResolvedRef.current = false;
       if (downId !== null) {
         multiTouch = true;
+        lineDrag = false;
         return;
       }
       downId = e.pointerId;
       downX = e.clientX;
       downY = e.clientY;
       downT = performance.now();
+      lineDrag = nearPickLine(e.clientX, e.pointerType);
       e.stopPropagation();
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (!lineDrag || downId === null || e.pointerId !== downId) return;
+      movePickLine(e.clientX, e.clientY);
     };
     const onPointerUp = (e: PointerEvent) => {
       if (downId === null || e.pointerId !== downId) return;
@@ -1258,28 +1375,48 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       const dy = e.clientY - downY;
       const dt = performance.now() - downT;
       const wasMulti = multiTouch;
+      const wasDrag = lineDrag;
       downId = null;
       multiTouch = false;
+      lineDrag = false;
+      if (wasDrag) return; // drag ended — the line is already placed.
       if (wasMulti || dx * dx + dy * dy > 100 || dt > 600) return;
       replayPickResolvedRef.current = true;
-      resolvePick(e.clientX, e.clientY);
+      movePickLine(e.clientX, e.clientY);
+    };
+    const onPointerCancel = (e: PointerEvent) => {
+      if (downId === null || e.pointerId !== downId) return;
+      downId = null;
+      multiTouch = false;
+      lineDrag = false;
+    };
+    // Swallow mousedown too (see the comment above): without it a
+    // mouse drag pans the chart even though pointerdown is stopped.
+    const onMouseDown = (e: MouseEvent) => {
+      e.stopPropagation();
     };
     const onClick = (e: MouseEvent) => {
       if (replayPickResolvedRef.current) return;
       e.stopPropagation();
-      resolvePick(e.clientX, e.clientY);
+      movePickLine(e.clientX, e.clientY);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setReplayPicking(false);
     };
     el.addEventListener('pointerdown', onPointerDown, true);
-    el.addEventListener('pointerup', onPointerUp, true);
+    el.addEventListener('mousedown', onMouseDown, true);
     el.addEventListener('click', onClick, true);
+    window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('pointerup', onPointerUp, true);
+    window.addEventListener('pointercancel', onPointerCancel, true);
     window.addEventListener('keydown', onKey);
     return () => {
       el.removeEventListener('pointerdown', onPointerDown, true);
-      el.removeEventListener('pointerup', onPointerUp, true);
+      el.removeEventListener('mousedown', onMouseDown, true);
       el.removeEventListener('click', onClick, true);
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('pointerup', onPointerUp, true);
+      window.removeEventListener('pointercancel', onPointerCancel, true);
       window.removeEventListener('keydown', onKey);
     };
   }, [replayPicking]);
@@ -2408,8 +2545,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         replay={replay}
         picking={replayPicking}
         className="hidden md:flex"
-        onPick={() => setReplayPicking(true)}
+        onPick={beginReplayPicking}
         onCancelPick={() => setReplayPicking(false)}
+        onConfirmPick={startReplayAtPick}
         onPlay={() => engineRef.current?.playReplay()}
         onPause={() => engineRef.current?.pauseReplay()}
         onStep={() => engineRef.current?.stepReplay()}

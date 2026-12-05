@@ -2205,6 +2205,102 @@ export function registerReplayCursorOverlay(): void {
   });
 }
 
+// ---- replay pick line (TV-style picking, 2026-12-05) ---------------
+
+export interface ReplayPickLineExtendData {
+  /** Price the handle sits at: the price at ~16px from the top of the
+   *  candle pane, so the handle is at the top of the chart (like TV).
+   *  A price, not a pixel — converted at draw time. */
+  handleValue: number | null;
+}
+
+let replayPickLineRegistered = false;
+
+/**
+ * Register the custom "replayPickLine" overlay once per page load.
+ * TV-style picking cursor (2026-12-05, Ryan): a blue vertical line at
+ * the candidate start bar + a blue circle handle with a white scissors
+ * glyph at the top, over the FULL chart (no truncation while picking).
+ * The engine owns the single instance (created when picking starts,
+ * moved on drag/tap, removed on confirm/cancel); this template only
+ * draws it. No pill label — there is no confirmed time yet.
+ *
+ * Mirrors registerReplayCursorOverlay (same line, same lock, same
+ * right-click guard); the handle is the new piece. The line spans the
+ * main (candle) pane only, like the replayCursor line.
+ */
+export function registerReplayPickLineOverlay(): void {
+  if (replayPickLineRegistered) return;
+  replayPickLineRegistered = true;
+  registerTextNoHitFigure();
+
+  registerOverlay({
+    name: 'replayPickLine',
+    onRightClick: preventOverlayRightClickDelete,
+    totalStep: 1,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, bounding }) => {
+      if (coordinates.length < 1) return [];
+      const x = coordinates[0].x;
+      // The pick bar panned off-screen: no line, no handle.
+      if (!Number.isFinite(x) || x < 0 || x > bounding.width) return [];
+      // The handle sits at a FIXED row, y=150, in the upper part of
+      // the pane but BELOW the DOM overlays that cover the pane top:
+      // on mobile the chart canvas starts at y=0 and the top bar
+      // (y≈0-50) + legend (y≈50-130) sit on top of it, so a handle
+      // at y=16 is hidden behind the (frosted) top bar — probe
+      // 2026-12-05 showed only a faint sliver of it. y=150 clears
+      // the legend on mobile and on desktop (legend ≈0-80 within
+      // the pane), and stays in the upper quarter of the pane.
+      // It must NOT use the point's pixel y (coordinates[0].y):
+      // the point's value is the price at y=16 when the line is
+      // first shown, but the price range moves (live bars, the user
+      // dragging to another bar) and that price can leave the
+      // visible range — the handle then lands off-screen (probe
+      // 2026-12-05: it vanished after BTC fell ~7,000 during
+      // picking, the line still drew).
+      const cy = 150;
+      return [
+        {
+          type: 'line',
+          attrs: {
+            coordinates: [
+              { x, y: 0 },
+              { x, y: bounding.height },
+            ],
+          },
+          ignoreEvent: true,
+        },
+        {
+          type: 'circle',
+          attrs: { x, y: cy, r: 13 },
+          styles: { color: '#2962ff' },
+          ignoreEvent: true,
+        },
+        {
+          type: 'textNoHit',
+          attrs: {
+            x,
+            y: cy,
+            text: '✂',
+            align: 'center',
+            baseline: 'middle',
+          },
+          styles: {
+            color: '#ffffff',
+            size: 15,
+            family: 'Helvetica Neue',
+            weight: 'normal',
+            backgroundColor: 'transparent',
+          },
+        },
+      ] as never;
+    },
+  });
+}
+
 // ---- line tools batch (Stage F) -----------------------------------------
 
 type LineToolKind = 'segment' | 'straightLine' | 'rayLine' | 'arrow';

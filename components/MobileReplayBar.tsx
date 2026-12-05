@@ -12,9 +12,10 @@
  * Two rows, thumb-friendly (controls h-11 / 44px):
  *   Row 1: replay time `重播：週五 2026-12-04 13:30` + interval
  *     (the capsule bar normally shows it); during picking the
- *     hint `點一下圖表，選重播起點` (no Esc on mobile).
+ *     hint `拖曳藍線或點一下圖表選起點` (no Esc on mobile).
  *   Row 2: 播放/暫停, 下一根, speed, 退出; during picking a
- *     single full-width 取消 button.
+ *     開始重播 confirm button + 取消 (the pick line is dragged /
+ *     tapped into place first).
  * Speeds come from REPLAY_SPEEDS (ReplayBar) so the two bars can
  * never drift apart. The speed <select> is text-base (16px) so
  * iOS does not auto-zoom on focus (same rule as the 2026-12-05
@@ -33,6 +34,8 @@ export interface MobileReplayBarProps {
   picking: boolean;
   interval: Interval;
   onCancelPick: () => void;
+  /** Start the replay at the current pick line's bar (picking). */
+  onConfirmPick: () => void;
   onPlay: () => void;
   onPause: () => void;
   onStep: () => void;
@@ -60,7 +63,7 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
             data-testid="mobile-replay-pick-hint"
             className="min-w-0 flex-1 truncate text-xs font-medium text-[#7cb3ff]"
           >
-            點一下圖表，選重播起點
+            拖曳藍線或點一下圖表選起點
           </span>
         ) : (
           <>
@@ -80,13 +83,22 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
       </div>
       <div className="flex items-center gap-2">
         {picking ? (
-          <button
-            data-testid="mobile-replay-cancel-pick"
-            onClick={p.onCancelPick}
-            className="flex h-11 flex-1 items-center justify-center rounded-lg border border-[#2a2e39] text-sm text-white"
-          >
-            取消
-          </button>
+          <>
+            <button
+              data-testid="mobile-replay-confirm-pick"
+              onClick={p.onConfirmPick}
+              className="flex h-11 flex-1 items-center justify-center rounded-lg bg-[#2962ff] text-sm font-medium text-white"
+            >
+              開始重播
+            </button>
+            <button
+              data-testid="mobile-replay-cancel-pick"
+              onClick={p.onCancelPick}
+              className="flex h-11 flex-1 items-center justify-center rounded-lg border border-[#2a2e39] text-sm text-white"
+            >
+              取消
+            </button>
+          </>
         ) : (
           <>
             <button
