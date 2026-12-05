@@ -76,10 +76,13 @@ import {
   registerPositionOverlays,
   registerPredictionToolsOverlays,
   registerRectangleOverlay,
+  registerReplayCursorOverlay,
   registerCrossLineOverlay,
   registerSimpleTagOverlay,
   registerTextAnnotationOverlay,
+  type ReplayCursorExtendData,
 } from '@/lib/chart-theme';
+import { formatReplayTime } from '@/lib/replay-format';
 import {
   INDICATOR_OPTIONS,
   INTERVAL_MS,
@@ -375,35 +378,106 @@ export function createChartEngine(
       speedMs: replaySpeedMs,
       lastTs: replayLastTs,
     });
-  /** Blue vertical cursor line at the replay point (TV parity,
-   *  2026-12-05 mobile replay): a raw `verticalStraightLine`
-   *  overlay, NOT a drawing — never persisted, never selectable
-   *  (`lock: true`), never in the object list / undo history. The
-   *  id is tracked so the line can be moved (overrideOverlay) or
-   *  removed; a symbol/interval switch removes it via
-   *  resetReplayState, and the init-load restoreDrawings wipe
-   *  (chart.removeOverlay, no filter) would remove it too — so it
-   *  is (re)created AFTER onInitLoad in the init branch, never
-   *  before. */
+  /** TV-style replay marker (2026-12-05 replay-line-tv): a FIXED blue
+   *  vertical line at the replay START bar (`replayCursor`), a blue
+   *  `重播：週五 2026-12-04 20:05` pill on the time axis (the start
+   *  time), and a scissors glyph that follows the crosshair (else the
+   *  last replay bar's close). One custom `replayCursor` overlay
+   *  (registered in lib/chart-theme.ts), NOT a drawing — never
+   *  persisted, never selectable (`lock: true`), never in the object
+   *  list / undo history. Created once after the init load (the
+   *  restoreDrawings wipe removes all overlays, so it is (re)created
+   *  AFTER onInitLoad, never before) and never moved; a symbol /
+   *  interval switch removes it via resetReplayState. */
   let replayCursorOverlayId: string | null = null;
+  /** Close of the last replayed bar (the frontier) — the scissors
+   *  fallback when there is no crosshair. */
+  let replayLastClose: number | null = null;
+  /** Crosshair's price while it is over the main pane, else null. */
+  let replayCrosshairValue: number | null = null;
+  /** Fixed label text for the session (the start bar's time). */
+  let replayLabelText = '';
+  /** Latest crosshair event awaiting the coalesced scissors update. */
+  let pendingReplayCrosshair: unknown = undefined;
+  /** Last scissors pixel y (dedup: skip the overlay update when the
+   *  glyph would land on the same row). */
+  let lastScissorsPixelY: number | null = null;
+  /** Pending rAF for a coalesced scissors update. */
+  let replayScissorsRaf = 0;
   const removeReplayCursorLine = () => {
+    if (replayScissorsRaf !== 0) {
+      cancelAnimationFrame(replayScissorsRaf);
+      replayScissorsRaf = 0;
+    }
+    pendingReplayCrosshair = undefined;
     if (replayCursorOverlayId === null || !chart) return;
     chart.removeOverlay({ id: replayCursorOverlayId });
     replayCursorOverlayId = null;
+    lastScissorsPixelY = null;
   };
-  const syncReplayCursorLine = (value: number) => {
-    if (replayCursor === null || replayLastTs === null || !chart) return;
-    const points = [{ timestamp: replayLastTs, value }];
-    if (replayCursorOverlayId !== null) {
-      // overrideOverlay returns false when the overlay is gone
-      // (e.g. wiped by a restore) — fall through and recreate it.
-      if (chart.overrideOverlay({ id: replayCursorOverlayId, points }))
-        return;
-      replayCursorOverlayId = null;
+  /** Push the current scissors price into the overlay (deduped on the
+   *  pixel row). The price is the crosshair's while it is over the
+   *  main pane, else the last replay bar's close. */
+  const syncReplayScissors = () => {
+    if (replayCursorOverlayId === null || !chart) return;
+    // The controller's last point is null exactly when the mouse is
+    // off the chart (its clear() runs on container mouseleave, which
+    // the onCrosshairChange action never fires for). Consult it here
+    // so a stale crosshair price never survives a leave — e.g. when
+    // the hover was already null over the empty right space and
+    // clear() therefore publishes nothing to the hover subscriber.
+    const offChart = opts.crosshair.getLastPoint() === null;
+    const value =
+      !offChart && replayCrosshairValue !== null
+        ? replayCrosshairValue
+        : replayLastClose;
+    if (value === null || !Number.isFinite(value)) return;
+    const coord = chart.convertToPixel({ value });
+    const c = Array.isArray(coord) ? coord[0] : coord;
+    const y = c?.y;
+    if (typeof y !== 'number' || !Number.isFinite(y)) return;
+    if (y === lastScissorsPixelY) return;
+    lastScissorsPixelY = y;
+    const ext: ReplayCursorExtendData = {
+      labelText: replayLabelText,
+      scissorsValue: value,
+    };
+    chart.overrideOverlay({ id: replayCursorOverlayId, extendData: ext });
+  };
+  /** Keep the replay line's PIXEL x fixed (TV behaviour). Appending a
+   *  bar auto-scrolls the chart: the visible range slides right one
+   *  bar, so the start bar's x drops by one barSpace (the x of a bar
+   *  is totalBarSpace - (dataCount + count - dataIndex - 0.5) *
+   *  barSpace, and the append raises dataCount by 1 while count —
+   *  offset / barSpace — is unchanged). Absorb the new bar into the
+   *  empty right space instead: shrink the offset right distance by
+   *  one barSpace, which drops count by 1 and slides the range back.
+   *  Once the empty space is exhausted (offset < barSpace) the chart
+   *  scrolls normally — TV does the same once its right margin is
+   *  full. Only runs during replay. */
+  const compensateReplayScroll = () => {
+    if (replayCursor === null || !chart) return;
+    const barSpace = chart.getBarSpace().bar;
+    const offset = chart.getOffsetRightDistance();
+    if (barSpace > 0 && offset >= barSpace) {
+      chart.setOffsetRightDistance(offset - barSpace);
     }
+  };
+  /** Create the marker once, anchored to the START bar. */
+  const createReplayCursorLine = (startClose: number) => {
+    if (replayCursor === null || !chart) return;
+    replayLabelText = formatReplayTime(replayCursor);
+    replayLastClose = startClose;
+    replayCrosshairValue = null;
+    lastScissorsPixelY = null;
+    const ext: ReplayCursorExtendData = {
+      labelText: replayLabelText,
+      scissorsValue: startClose,
+    };
     const created = chart.createOverlay({
-      name: 'verticalStraightLine',
-      points,
+      name: 'replayCursor',
+      points: [{ timestamp: replayCursor, value: startClose }],
+      extendData: ext,
       lock: true,
       visible: true,
       groupId: 'ptt-replay-cursor',
@@ -419,6 +493,78 @@ export function createChartEngine(
       },
     });
     replayCursorOverlayId = Array.isArray(created) ? created[0] : created;
+    // Seed the dedup with the created glyph's row so the first
+    // crosshair move does not re-push the same position.
+    if (replayCursorOverlayId !== null) {
+      const coord = chart.convertToPixel({ value: startClose });
+      const c = Array.isArray(coord) ? coord[0] : coord;
+      const y = c?.y;
+      lastScissorsPixelY =
+        typeof y === 'number' && Number.isFinite(y) ? y : null;
+    }
+  };
+  /** Crosshair handler for the scissors (a second `onCrosshairChange`
+   *  subscriber next to the CrosshairController's — `subscribeAction`
+   *  supports several callbacks per action type). rAF-coalesced: the
+   *  crosshair fires at 60-125 Hz and the overlay update is a pane
+   *  redraw, so at most one per frame; the pending event always holds
+   *  the latest crosshair position. */
+  const handleReplayCrosshair = (data?: unknown) => {
+    if (replayCursor === null || !chart) return;
+    pendingReplayCrosshair = data;
+    if (replayScissorsRaf !== 0) return;
+    replayScissorsRaf = requestAnimationFrame(() => {
+      replayScissorsRaf = 0;
+      const cross = pendingReplayCrosshair as
+        | { x?: number; y?: number; paneId?: string }
+        | undefined;
+      pendingReplayCrosshair = undefined;
+      if (replayCursor === null || !chart) return;
+      if (cross?.x === undefined || cross?.y === undefined) {
+        // Crosshair left the chart — fall back to the frontier close.
+        replayCrosshairValue = null;
+        syncReplayScissors();
+        return;
+      }
+      // Only the main pane's crosshair is a price; the volume pane's
+      // y is a volume, not a price.
+      if (cross.paneId !== undefined && cross.paneId !== 'candle_pane') {
+        replayCrosshairValue = null;
+        syncReplayScissors();
+        return;
+      }
+      const point = chart.convertFromPixel(
+        [{ x: cross.x, y: cross.y }],
+        cross.paneId ? { paneId: cross.paneId } : undefined,
+      );
+      const p = Array.isArray(point) ? point[0] : point;
+      if (typeof p?.value === 'number' && Number.isFinite(p.value)) {
+        replayCrosshairValue = p.value;
+        syncReplayScissors();
+      }
+    });
+  };
+  /** The container's onMouseLeave clears the CrosshairController
+   *  directly (components/Chart.tsx) — klinecharts never fires the
+   *  onCrosshairChange action for a leave, so handleReplayCrosshair
+   *  above never learns the mouse left and the scissors would keep
+   *  its last price. The controller publishes a null hover on clear,
+   *  so subscribe to it: a null hover means off-chart, fall back to
+   *  the frontier close. Non-null hovers are ignored — the action
+   *  handler already set the price for those. (syncReplayScissors
+   *  also consults getLastPoint(), which covers the case where the
+   *  hover was already null over the empty right space and clear()
+   *  therefore publishes nothing.) */
+  const handleReplayHover: Parameters<CrosshairController['subscribe']>[0] = (
+    target,
+  ) => {
+    if (replayCursor === null || !chart) return;
+    if (target.kline === null && target.index === null) {
+      if (replayCrosshairValue !== null) {
+        replayCrosshairValue = null;
+        syncReplayScissors();
+      }
+    }
   };
   /** Last time onLastTick was reported (throttle: at most once a second). */
   let lastTickReport = 0;
@@ -462,6 +608,7 @@ export function createChartEngine(
   registerMeasureOverlay();
   registerTextAnnotationOverlay();
   registerSimpleTagOverlay();
+  registerReplayCursorOverlay();
   registerGeometryOverlays();
   registerPositionOverlays();
 
@@ -504,6 +651,12 @@ export function createChartEngine(
     'onCrosshairChange',
     opts.crosshair.handleCrosshairChange,
   );
+  // The replay scissors follows the crosshair (a second subscriber;
+  // subscribeAction supports several callbacks per action type).
+  chart.subscribeAction('onCrosshairChange', handleReplayCrosshair);
+  // The controller's null-hover publish is the only mouseleave signal
+  // (see handleReplayHover); unsubscribed in disposeEngine.
+  const unsubscribeReplayHover = opts.crosshair.subscribe(handleReplayHover);
 
   // Debug handle for browser-console inspection
   // (e.g. __pttChart.getOverlays(), __pttChart.getVisibleRange()).
@@ -1482,10 +1635,11 @@ export function createChartEngine(
           opts.onLastKline(klines[klines.length - 1]);
           callback(klines, { backward: false, forward: hasMore });
           opts.onInitLoad();
-          // (Re)create the blue cursor line AFTER the init-load
-          // restoreDrawings wipe (see syncReplayCursorLine).
+          // (Re)create the TV-style replay marker AFTER the init-load
+          // restoreDrawings wipe (see createReplayCursorLine): fixed
+          // at the START bar, with the start-time label + scissors.
           if (replayCursor !== null && replayLastTs !== null) {
-            syncReplayCursorLine(klines[klines.length - 1].close);
+            createReplayCursorLine(klines[klines.length - 1].close);
           }
         } else if (type === 'forward') {
           callback(klines, { forward: hasMore });
@@ -1579,6 +1733,9 @@ export function createChartEngine(
     replayBuffer = [];
     replayEnded = false;
     replayFetching = false;
+    replayLastClose = null;
+    replayCrosshairValue = null;
+    replayLabelText = '';
     removeReplayCursorLine();
   };
   const reloadData = () => {
@@ -1643,10 +1800,15 @@ export function createChartEngine(
       return false;
     }
     replayLastTs = bar.timestamp;
+    replayLastClose = bar.close;
     liveCallback?.(bar);
+    // Absorb the new bar into the empty right space so the line's
+    // pixel x stays fixed (see compensateReplayScroll).
+    compensateReplayScroll();
     opts.onLastKline(bar);
-    // Move the blue cursor line to the new bar.
-    syncReplayCursorLine(bar.close);
+    // The line stays fixed at the start bar; only the scissors
+    // fallback (the frontier close) moves with the new bar.
+    syncReplayScissors();
     if (replayBuffer.length < 50) void fetchReplayPage();
     return true;
   };
@@ -1898,11 +2060,13 @@ export function createChartEngine(
     }
     axisDrag = null;
     resizeObserver?.disconnect();
+    unsubscribeReplayHover();
     opts.crosshair.dispose();
     chart?.unsubscribeAction(
       'onCrosshairChange',
       opts.crosshair.handleCrosshairChange,
     );
+    chart?.unsubscribeAction('onCrosshairChange', handleReplayCrosshair);
     // Stop any replay playback; bump the generation so in-flight
     // replay fetches drop their results instead of touching state.
     clearReplayTimer();

@@ -2051,6 +2051,160 @@ export function registerSimpleTagOverlay(): void {
   });
 }
 
+/** Data the `replayCursor` template reads from `extendData`. */
+export interface ReplayCursorExtendData {
+  /** Blue pill label on the time axis, e.g. `重播：週五 2026-12-04 20:05`
+   *  (the replay START bar — fixed for the session). */
+  labelText: string;
+  /** Price the scissors sits at: the crosshair's price while it is
+   *  over the main pane, else the last replay bar's close. A price,
+   *  not a pixel — converted at draw time so it stays right on
+   *  pan / zoom / axis rescale. */
+  scissorsValue: number | null;
+}
+
+let replayCursorRegistered = false;
+
+/** Measure a label's pixel width with the exact font its figure uses
+ *  (klinecharts `createFont`: `normal 12px Helvetica Neue`). Cached
+ *  per text — the replay label is one fixed string per session. */
+let replayLabelMeasureCtx: CanvasRenderingContext2D | null = null;
+const replayLabelWidthCache = new Map<string, number>();
+function measureReplayLabelWidth(text: string): number {
+  const cached = replayLabelWidthCache.get(text);
+  if (cached !== undefined) return cached;
+  if (replayLabelMeasureCtx === null) {
+    replayLabelMeasureCtx = document
+      .createElement('canvas')
+      .getContext('2d');
+  }
+  let w = text.length * 12;
+  if (replayLabelMeasureCtx !== null) {
+    replayLabelMeasureCtx.font = 'normal 12px Helvetica Neue';
+    w = replayLabelMeasureCtx.measureText(text).width;
+  }
+  replayLabelWidthCache.set(text, w);
+  return w;
+}
+
+/**
+ * Register the custom "replayCursor" overlay once per page load.
+ * TV-style replay marker (2026-12-05, Ryan): a fixed blue vertical
+ * line at the replay START bar + a blue `重播：週五 2026-12-04 20:05`
+ * pill on the time axis + a scissors glyph that follows the
+ * crosshair (else the last replay bar's close). The engine owns the
+ * single instance (created after the init load, removed on exit);
+ * this template only draws it.
+ *
+ * Why custom, not the built-in `verticalStraightLine`: the built-in
+ * has no way to draw a persistent time-axis label or a scissors
+ * marker. Its default x-axis figure only renders while the overlay
+ * is clicked/selected (bundle: `OverlayXAxisView.getDefaultFigures`
+ * gates on `overlay.id === clickOverlayInfo.overlay?.id`), and it
+ * shows the raw time, not the TV `重播：…` pill — which is why the
+ * live check saw no time tag on the old line. A custom template owns
+ * all three pieces. `needDefault*Figure` are all false (no control
+ * dot, no default axis tags); the line is `lock: true` on create, so
+ * (per the Overlay type) it will not respond to events at all.
+ */
+export function registerReplayCursorOverlay(): void {
+  if (replayCursorRegistered) return;
+  replayCursorRegistered = true;
+  registerTextNoHitFigure();
+
+  registerOverlay({
+    name: 'replayCursor',
+    onRightClick: preventOverlayRightClickDelete,
+    totalStep: 1,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, bounding, overlay, yAxis }) => {
+      if (coordinates.length < 1) return [];
+      const x = coordinates[0].x;
+      // The start bar panned off-screen: no line, no scissors — a
+      // scissors with no line would look broken.
+      if (!Number.isFinite(x) || x < 0 || x > bounding.width) return [];
+      const ext = (overlay.extendData ?? {}) as ReplayCursorExtendData;
+      const figures: Array<Record<string, unknown>> = [
+        {
+          type: 'line',
+          attrs: {
+            coordinates: [
+              { x, y: 0 },
+              { x, y: bounding.height },
+            ],
+          },
+          ignoreEvent: true,
+        },
+      ];
+      const sv = ext.scissorsValue;
+      if (typeof sv === 'number' && Number.isFinite(sv) && yAxis !== null) {
+        const y = yAxis.convertToPixel(sv);
+        if (Number.isFinite(y) && y >= 0 && y <= bounding.height) {
+          figures.push({
+            type: 'textNoHit',
+            attrs: {
+              x,
+              y,
+              text: '✂',
+              align: 'center',
+              baseline: 'middle',
+            },
+            styles: {
+              color: '#ffffff',
+              size: 16,
+              family: 'Helvetica Neue',
+              weight: 'normal',
+              backgroundColor: 'transparent',
+            },
+          });
+        }
+      }
+      return figures as never;
+    },
+    createXAxisFigures: ({ coordinates, bounding, overlay }) => {
+      if (coordinates.length < 1) return [];
+      const x = coordinates[0].x;
+      if (!Number.isFinite(x) || x < 0 || x > bounding.width) return [];
+      const ext = (overlay.extendData ?? {}) as ReplayCursorExtendData;
+      const labelText = ext.labelText;
+      if (typeof labelText !== 'string' || labelText.length === 0)
+        return [];
+      // Centre the pill on the line, clamped so it never runs off the
+      // axis edge (the label is ~170px wide on a 390px phone).
+      const half = (measureReplayLabelWidth(labelText) + 6 + 6) / 2;
+      const cx =
+        bounding.width <= half * 2
+          ? bounding.width / 2
+          : Math.min(Math.max(x, half), bounding.width - half);
+      return {
+        type: 'text',
+        attrs: {
+          x: cx,
+          y: bounding.height / 2,
+          text: labelText,
+          align: 'center',
+          baseline: 'middle',
+        },
+        styles: {
+          color: '#ffffff',
+          size: 12,
+          family: 'Helvetica Neue',
+          weight: 'normal',
+          backgroundColor: '#2962ff',
+          borderRadius: 3,
+          paddingLeft: 6,
+          paddingRight: 6,
+          paddingTop: 2,
+          paddingBottom: 2,
+        },
+        ignoreEvent: true,
+      } as never;
+    },
+  });
+}
+
 // ---- line tools batch (Stage F) -----------------------------------------
 
 type LineToolKind = 'segment' | 'straightLine' | 'rayLine' | 'arrow';

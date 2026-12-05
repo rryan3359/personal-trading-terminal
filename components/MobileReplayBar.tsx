@@ -26,6 +26,7 @@ import type { Interval } from '@/lib/types';
 import { INTERVAL_LABELS } from '@/lib/types';
 import type { ReplayState } from '@/lib/chart-engine';
 import { REPLAY_SPEEDS } from '@/components/ReplayBar';
+import { formatReplayTime } from '@/lib/replay-format';
 
 export interface MobileReplayBarProps {
   replay: ReplayState;
@@ -37,18 +38,6 @@ export interface MobileReplayBarProps {
   onStep: () => void;
   onSpeed: (ms: number) => void;
   onExit: () => void;
-}
-
-const WEEKDAYS = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
-
-/** `重播：週五 2026-12-04 13:30` (TV format, browser local time —
- *  same as the chart's time axis). */
-export function formatReplayTime(ts: number): string {
-  const d = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `重播：${WEEKDAYS[d.getDay()]} ${d.getFullYear()}-${pad(
-    d.getMonth() + 1,
-  )}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 const controlBtn =
