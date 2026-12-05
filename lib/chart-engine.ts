@@ -375,6 +375,51 @@ export function createChartEngine(
       speedMs: replaySpeedMs,
       lastTs: replayLastTs,
     });
+  /** Blue vertical cursor line at the replay point (TV parity,
+   *  2026-12-05 mobile replay): a raw `verticalStraightLine`
+   *  overlay, NOT a drawing — never persisted, never selectable
+   *  (`lock: true`), never in the object list / undo history. The
+   *  id is tracked so the line can be moved (overrideOverlay) or
+   *  removed; a symbol/interval switch removes it via
+   *  resetReplayState, and the init-load restoreDrawings wipe
+   *  (chart.removeOverlay, no filter) would remove it too — so it
+   *  is (re)created AFTER onInitLoad in the init branch, never
+   *  before. */
+  let replayCursorOverlayId: string | null = null;
+  const removeReplayCursorLine = () => {
+    if (replayCursorOverlayId === null || !chart) return;
+    chart.removeOverlay({ id: replayCursorOverlayId });
+    replayCursorOverlayId = null;
+  };
+  const syncReplayCursorLine = (value: number) => {
+    if (replayCursor === null || replayLastTs === null || !chart) return;
+    const points = [{ timestamp: replayLastTs, value }];
+    if (replayCursorOverlayId !== null) {
+      // overrideOverlay returns false when the overlay is gone
+      // (e.g. wiped by a restore) — fall through and recreate it.
+      if (chart.overrideOverlay({ id: replayCursorOverlayId, points }))
+        return;
+      replayCursorOverlayId = null;
+    }
+    const created = chart.createOverlay({
+      name: 'verticalStraightLine',
+      points,
+      lock: true,
+      visible: true,
+      groupId: 'ptt-replay-cursor',
+      styles: {
+        line: { color: '#2962ff', size: 1 },
+        point: {
+          color: 'transparent',
+          borderColor: 'transparent',
+          radius: 0,
+          activeColor: 'transparent',
+          activeBorderColor: 'transparent',
+        },
+      },
+    });
+    replayCursorOverlayId = Array.isArray(created) ? created[0] : created;
+  };
   /** Last time onLastTick was reported (throttle: at most once a second). */
   let lastTickReport = 0;
   /** Last applied symbol/interval/source (first setSymbolInterval call only records it). */
@@ -1437,6 +1482,11 @@ export function createChartEngine(
           opts.onLastKline(klines[klines.length - 1]);
           callback(klines, { backward: false, forward: hasMore });
           opts.onInitLoad();
+          // (Re)create the blue cursor line AFTER the init-load
+          // restoreDrawings wipe (see syncReplayCursorLine).
+          if (replayCursor !== null && replayLastTs !== null) {
+            syncReplayCursorLine(klines[klines.length - 1].close);
+          }
         } else if (type === 'forward') {
           callback(klines, { forward: hasMore });
         } else {
@@ -1529,6 +1579,7 @@ export function createChartEngine(
     replayBuffer = [];
     replayEnded = false;
     replayFetching = false;
+    removeReplayCursorLine();
   };
   const reloadData = () => {
     if (!chart) return;
@@ -1594,6 +1645,8 @@ export function createChartEngine(
     replayLastTs = bar.timestamp;
     liveCallback?.(bar);
     opts.onLastKline(bar);
+    // Move the blue cursor line to the new bar.
+    syncReplayCursorLine(bar.close);
     if (replayBuffer.length < 50) void fetchReplayPage();
     return true;
   };

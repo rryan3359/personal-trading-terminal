@@ -59,6 +59,9 @@ import MobileBottomNav, {
 import MobileMiniQuoteBar from '@/components/MobileMiniQuoteBar';
 import MobileMenuPage from '@/components/MobileMenuPage';
 import MobileWatchlistPage from '@/components/MobileWatchlistPage';
+import MobileReplayBar from '@/components/MobileReplayBar';
+import { IDLE_REPLAY } from '@/components/ReplayBar';
+import type { ReplayState } from '@/lib/chart-engine';
 import {
   activeList as getActiveList,
   addEntry,
@@ -238,6 +241,17 @@ export default function Home() {
    *  page, Ryan 2026-12-04). Desktop is unaffected — it always
    *  renders the chart regardless of `mobileTab`. */
   const [mobileTab, setMobileTab] = useState<MobileTab>('watchlist');
+  /**
+   * Mobile K-line replay UI state (2026-12-05, Ryan: TV desktop
+   * parity). Mirrors the Chart-owned engine state via
+   * onReplayStateChange / onReplayPickingChange; the page renders
+   * the mobile replay bar in the bottom slot from these. NOT
+   * persisted — replay is a session mode, and a reload lands on
+   * the watchlist with the chart live.
+   */
+  const [mobileReplay, setMobileReplay] =
+    useState<ReplayState>(IDLE_REPLAY);
+  const [mobileReplayPicking, setMobileReplayPicking] = useState(false);
   /** Mobile chart minimise/expand transition (2026-12-05, Ryan:
    *  TV-style collapse animation). `tabAnim` is the in-flight
    *  out-phase; `mobileTab` only commits when it finishes, so the
@@ -684,6 +698,33 @@ export default function Home() {
     };
   }, []);
 
+  /**
+   * Minimising pauses replay (2026-12-05 mobile replay): bars must
+   * not advance unseen while the chart is hidden. The cursor is
+   * preserved — returning via the mini bar shows the replay bar
+   * paused, and the user presses 播放 to resume. Picking is NOT
+   * cancelled here (it survives the round trip; the hint bar
+   * reappears on return). The pause is idempotent: pausing flips
+   * playing to false, which re-runs this effect as a no-op.
+   *
+   * Transition-gated, not tab-gated (2026-12-05 probe fix): the
+   * first version paused whenever `mobileTab !== 'chart'`, which
+   * is ALWAYS true on desktop (mobileTab never leaves 'watchlist'
+   * there) — so starting desktop replay instantly paused itself
+   * (timer created then cleared 3ms later, play never advanced).
+   * The pause now only fires on a real leave of the chart tab
+   * (prev 'chart' -> anything else), which never happens on
+   * desktop, so desktop replay is unaffected.
+   */
+  const prevMobileTabRef = useRef<MobileTab>(mobileTab);
+  useEffect(() => {
+    const prev = prevMobileTabRef.current;
+    prevMobileTabRef.current = mobileTab;
+    if (prev === 'chart' && mobileTab !== 'chart' && mobileReplay.playing) {
+      chartRef.current?.pauseReplay();
+    }
+  }, [mobileTab, mobileReplay.playing]);
+
   /** Mobile watchlist row tap: select + switch back to the chart tab. */
   const selectSymbolAndShowChart = useCallback(
     (next: string) => {
@@ -1004,6 +1045,8 @@ export default function Home() {
                 mobileWatchlistOpen ||
                 drawingSheetOpen
               }
+              onReplayStateChange={setMobileReplay}
+              onReplayPickingChange={setMobileReplayPicking}
             />
             {/* Mobile (<md): TV-style top bar over the chart —
                 left [icon symbol | green dot interval badge],
@@ -1123,6 +1166,27 @@ export default function Home() {
       <div
         className={`shrink-0 ${mobileTab !== 'chart' ? 'max-md:hidden' : ''}${chartAnimClass}`}
       >
+      {/* Mobile K-line replay (2026-12-05, Ryan: TV desktop parity):
+          while replay is picking or active, the replay bar REPLACES
+          the capsule bar in this slot (same position, same height
+          class). The capsule's swipe would switch symbol/interval,
+          which exits replay by engine design, so it has no useful
+          job while replay is on; the capsule bar returns unchanged
+          when replay exits. */}
+      {mobileTab === 'chart' &&
+      (mobileReplay.active || mobileReplayPicking) ? (
+        <MobileReplayBar
+          replay={mobileReplay}
+          picking={mobileReplayPicking}
+          interval={interval}
+          onCancelPick={() => chartRef.current?.cancelReplayPicking()}
+          onPlay={() => chartRef.current?.playReplay()}
+          onPause={() => chartRef.current?.pauseReplay()}
+          onStep={() => chartRef.current?.stepReplay()}
+          onSpeed={(ms) => chartRef.current?.setReplaySpeed(ms)}
+          onExit={() => chartRef.current?.stopReplay()}
+        />
+      ) : (
       <MobileBottomBar
         symbol={symbol}
         interval={interval}
@@ -1150,6 +1214,7 @@ export default function Home() {
         chartType={chartType}
         onChartTypeChange={setChartType}
         onOpenObjectList={() => chartRef.current?.openObjectList()}
+        onStartReplay={() => chartRef.current?.startReplayPicking()}
         onUndo={() => chartRef.current?.undo()}
         canUndo={canUndo}
         onRedo={() => chartRef.current?.redo()}
@@ -1161,6 +1226,7 @@ export default function Home() {
         sheet={mobileSheet}
         onSheetChange={setMobileSheet}
       />
+      )}
       </div>
       {/* Mobile (<md): floating mini quote bar + bottom nav — only on
           the watchlist / menu tabs, NEVER on the chart tab

@@ -36,9 +36,9 @@
  *   Bottom sheets — indicators list and the 分析中心 (was 更多):
  *   a TV-style grid (版面設定 / 管理 ICT / 圖表設定 / 新 / 儲存
  *   / 開啟, then a 工具 section). Cells that map to an existing
- *   feature open it; unbuilt ones (比較 / 快訊 / K線重播 / 版面
- *   設定 / 管理 ICT / 新） show a 尚未支援 toast instead of
- *   faking the feature. 儲存／開啟 use the localStorage layouts
+ *   feature open it; unbuilt ones (比較 / 快訊 / 版面設定 /
+ *   管理 ICT / 新） show a 尚未支援 toast instead of faking
+ *   the feature. 儲存／開啟 use the localStorage layouts
  *   in lib/store.ts (ptt:layouts); no broker button anywhere,
  *   no TV logo anywhere.
  * Swipe — round 1 (native non-passive touch + preventDefault +
@@ -198,6 +198,12 @@ export interface MobileCapsulesProps {
   onChartTypeChange: (type: ChartType) => void;
   /** Open the chart's object list panel. */
   onOpenObjectList: () => void;
+  /**
+   * Start K-line replay picking (2026-12-05, Ryan: TV desktop
+   * parity): the 分析中心 K線重播 cell calls this; the page
+   * forwards it to the chart (ChartHandle.startReplayPicking).
+   */
+  onStartReplay: () => void;
   /** Undo the last drawing change (moved here from the removed
    *  mobile rail, Ryan 2026-11-26). */
   onUndo: () => void;
@@ -1502,6 +1508,7 @@ export default function MobileBottomBar({
   chartType,
   onChartTypeChange,
   onOpenObjectList,
+  onStartReplay,
   onUndo,
   canUndo,
   onRedo,
@@ -2759,7 +2766,10 @@ export default function MobileBottomBar({
                   label="K線重播"
                   testId="analysis-replay"
                   icon={<AnalysisIcon kind="replay" />}
-                  onClick={() => showToast('尚未支援')}
+                  onClick={() => {
+                    onStartReplay();
+                    closeSheet();
+                  }}
                 />
                 <AnalysisCell
                   label="圖表類型"

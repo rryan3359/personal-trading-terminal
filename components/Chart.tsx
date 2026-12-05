@@ -176,6 +176,25 @@ export interface ChartHandle {
   resetView: () => void;
   /** Open the object list panel. */
   openObjectList: () => void;
+  /**
+   * Mobile K-line replay (2026-12-05): enter replay start picking
+   * (the 分析中心 K線重播 cell calls this via the page). The
+   * picking flow itself is the existing one (tap a bar to choose
+   * the start point); this only arms it.
+   */
+  startReplayPicking: () => void;
+  /** Leave picking without starting a replay. */
+  cancelReplayPicking: () => void;
+  /**
+   * Replay playback controls (thin wrappers over the engine;
+   * no-ops when replay is off, same as the desktop ReplayBar's
+   * callbacks).
+   */
+  playReplay: () => void;
+  pauseReplay: () => void;
+  stepReplay: () => void;
+  setReplaySpeed: (ms: number) => void;
+  stopReplay: () => void;
 }
 
 export interface ChartProps {
@@ -285,6 +304,15 @@ export interface ChartProps {
    * so the once-created hotkeys always read the latest value.
    */
   pageOverlayOpen?: boolean;
+  /**
+   * Mobile K-line replay (2026-12-05): the page owns the mobile
+   * replay bar (rendered in the bottom slot), so Chart forwards
+   * the engine's replay state and the picking flag out through
+   * these callbacks. Optional for older callers; mirrored into
+   * refs because the engine is created once.
+   */
+  onReplayStateChange?: (s: ReplayState) => void;
+  onReplayPickingChange?: (picking: boolean) => void;
 }
 
 /**
@@ -351,6 +379,8 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     onCycleSymbol,
     onCycleInterval,
     pageOverlayOpen = false,
+    onReplayStateChange,
+    onReplayPickingChange,
   },
   ref,
 ) {
@@ -389,6 +419,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const onCycleSymbolRef = useRef(onCycleSymbol);
   const onCycleIntervalRef = useRef(onCycleInterval);
   const pageOverlayOpenRef = useRef(pageOverlayOpen);
+  const onReplayStateChangeRef = useRef(onReplayStateChange);
+  const onReplayPickingChangeRef = useRef(onReplayPickingChange);
+  onReplayStateChangeRef.current = onReplayStateChange;
+  onReplayPickingChangeRef.current = onReplayPickingChange;
   symbolRef.current = symbol;
   intervalRef.current = interval;
   sourceRef.current = source;
@@ -603,6 +637,18 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   /** K-line replay state (IDLE_REPLAY when replay is off). */
   const [replay, setReplay] = useState<ReplayState>(IDLE_REPLAY);
   const [replayPicking, setReplayPicking] = useState(false);
+  /**
+   * Replay pick already resolved by pointerup (see the picking
+   * effect below): the following compatibility click must be
+   * ignored, or a tap would start the replay twice.
+   */
+  const replayPickResolvedRef = useRef(false);
+  // Mobile replay bar (page-owned): forward the picking flag out
+  // to the page. (The engine state goes out via
+  // onReplayStateChangeRef in the engine options below.)
+  useEffect(() => {
+    onReplayPickingChangeRef.current?.(replayPicking);
+  }, [replayPicking]);
   /**
    * G-12: user-visible save failure (corrupt store / failed write).
    * Shown once per failure in the same banner style as loadError,
@@ -1059,6 +1105,27 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       drawingController.refreshObjectList();
       setObjectListOpen(true);
     },
+    startReplayPicking() {
+      setReplayPicking(true);
+    },
+    cancelReplayPicking() {
+      setReplayPicking(false);
+    },
+    playReplay() {
+      engineRef.current?.playReplay();
+    },
+    pauseReplay() {
+      engineRef.current?.pauseReplay();
+    },
+    stepReplay() {
+      engineRef.current?.stepReplay();
+    },
+    setReplaySpeed(ms: number) {
+      engineRef.current?.setReplaySpeed(ms);
+    },
+    stopReplay() {
+      engineRef.current?.stopReplay();
+    },
   }));
 
   // ---- chart engine (Phase 3 Step 8) ------------------------------
@@ -1087,7 +1154,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       onConnectionStatus: (status) => onConnectionStatusRef.current?.(status),
       onLoadError: setLoadError,
       onLastKline: setLastKline,
-      onReplayState: setReplay,
+      onReplayState: (s) => {
+        setReplay(s);
+        onReplayStateChangeRef.current?.(s);
+      },
       onInitLoad: () => drawingController.restoreDrawings(),
       onSymbolIntervalChange: (prev) => {
         // Save the old chart's drawings before wiping them — under
@@ -1132,21 +1202,36 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   // suppress the compatibility click event this handler relies on.
   // The ReplayBar is a sibling of the container, never inside it,
   // so its buttons never reach these listeners.
+  //
+  // Touch taps need a pointerup path as well (2026-12-05 mobile
+  // replay probe): klinecharts handles the touch itself and no
+  // compatibility click reaches the container (measured B10,
+  // clicksDelta 0; the tap moves the crosshair but the click
+  // listener never fires), so a finger tap could never pick a
+  // start point. pointerup fires for touch regardless of the
+  // suppressed compatibility click, so a tap (pointer travels
+  // < 10px in < 600ms, single pointer) resolves here; the click
+  // listener stays as the fallback (mouse, and any pointerup the
+  // container misses), guarded by replayPickResolvedRef so one
+  // tap cannot start the replay twice. A drag (pan) exceeds the
+  // 10px budget and does not resolve on pointerup.
   useEffect(() => {
     if (!replayPicking) return;
     const el = containerRef.current;
     if (!el) return;
-    const onPointerDown = (e: PointerEvent) => {
-      e.stopPropagation();
-    };
-    const onClick = (e: MouseEvent) => {
+    replayPickResolvedRef.current = false;
+    let downX = 0;
+    let downY = 0;
+    let downT = 0;
+    let downId: number | null = null;
+    let multiTouch = false;
+    const resolvePick = (clientX: number, clientY: number) => {
       const chart = engineRef.current?.getChart();
       if (!chart) return;
-      e.stopPropagation();
       const rect = el.getBoundingClientRect();
       const last = crosshairRef.current?.getLastPoint() ?? null;
       const raw = chart.convertFromPixel(
-        [{ x: e.clientX - rect.left, y: e.clientY - rect.top }],
+        [{ x: clientX - rect.left, y: clientY - rect.top }],
         last?.paneId ? { paneId: last.paneId } : undefined,
       );
       const p = Array.isArray(raw) ? raw[0] : raw;
@@ -1156,14 +1241,44 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       setReplayPicking(false);
       engineRef.current?.startReplay(list[idx].timestamp);
     };
+    const onPointerDown = (e: PointerEvent) => {
+      if (downId !== null) {
+        multiTouch = true;
+        return;
+      }
+      downId = e.pointerId;
+      downX = e.clientX;
+      downY = e.clientY;
+      downT = performance.now();
+      e.stopPropagation();
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (downId === null || e.pointerId !== downId) return;
+      const dx = e.clientX - downX;
+      const dy = e.clientY - downY;
+      const dt = performance.now() - downT;
+      const wasMulti = multiTouch;
+      downId = null;
+      multiTouch = false;
+      if (wasMulti || dx * dx + dy * dy > 100 || dt > 600) return;
+      replayPickResolvedRef.current = true;
+      resolvePick(e.clientX, e.clientY);
+    };
+    const onClick = (e: MouseEvent) => {
+      if (replayPickResolvedRef.current) return;
+      e.stopPropagation();
+      resolvePick(e.clientX, e.clientY);
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setReplayPicking(false);
     };
     el.addEventListener('pointerdown', onPointerDown, true);
+    el.addEventListener('pointerup', onPointerUp, true);
     el.addEventListener('click', onClick, true);
     window.addEventListener('keydown', onKey);
     return () => {
       el.removeEventListener('pointerdown', onPointerDown, true);
+      el.removeEventListener('pointerup', onPointerUp, true);
       el.removeEventListener('click', onClick, true);
       window.removeEventListener('keydown', onKey);
     };
@@ -2292,6 +2407,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       <ReplayBar
         replay={replay}
         picking={replayPicking}
+        className="hidden md:flex"
         onPick={() => setReplayPicking(true)}
         onCancelPick={() => setReplayPicking(false)}
         onPlay={() => engineRef.current?.playReplay()}
