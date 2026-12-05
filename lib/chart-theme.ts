@@ -2581,6 +2581,98 @@ function rangeToolFigures(
 }
 
 /**
+ * rayLine single control point (2026-12-05, Ryan: half size, left
+ * point only). The library's default points draw one big dot per
+ * coordinate (theme overlay.point radius 10) and cannot be limited
+ * to p0, so rayLine turns them off and draws its own handle at p0
+ * only: white ring r=6 + line-coloured centre r=5 (half the 10/2
+ * default), plus a transparent r=13 hit circle with the
+ * `overlay_figure_point_0` key — the same visible-dot + hit-circle
+ * pattern as the rectangle / position Step 2 points, so the small
+ * visual dot keeps a phone-friendly 13px grab radius. The visible
+ * dots carry ignoreEvent so they can never steal a press from their
+ * own hit circle. Colour comes from the overlay's own line style
+ * (geomLineStyle), so changing the line colour re-colours the dot;
+ * the white ring stays.
+ *
+ * Drag routing (bundle-verified): figures returned by
+ * createPointFigures get events with figureType 'other', so a press
+ * on the hit circle runs eventPressedOtherMove, which moves ALL
+ * points from the press-start snapshot — not the single-point
+ * eventPressedPointMove the default points get. The controller
+ * marks the drag (markRayLineDragStart, from the pressed figure's
+ * key) and lineToolFigures restores p1 to its last-rendered value
+ * while the mark is set, turning the whole-ray move back into a
+ * p0-only drag; the move-end compensation in the controller
+ * corrects the press-snap offset the same way the rectangle one
+ * does. Visibility follows the rectangle rule: always on coarse
+ * pointers, hover/selected-only on desktop; while the ray is being
+ * drawn (one coordinate) the p0 dot is always shown.
+ */
+const rayLineLastRender = new Map<
+  string,
+  Array<{ timestamp: number | undefined; value: number | undefined }>
+>();
+
+let rayLineDraggingId: string | null = null;
+let rayLineDraggingPoint: number | null = null;
+
+export function markRayLineDragStart(
+  id: string,
+  pointIndex: number | null,
+): void {
+  rayLineDraggingId = id;
+  rayLineDraggingPoint = pointIndex;
+}
+
+export function markRayLineDragEnd(id: string): number | null {
+  if (rayLineDraggingId === id) {
+    const pointIndex = rayLineDraggingPoint;
+    rayLineDraggingId = null;
+    rayLineDraggingPoint = null;
+    return pointIndex;
+  }
+  return null;
+}
+
+/** The rayLine p0 handle figures (visible dot + transparent hit
+ *  circle), or [] when the handle is hidden right now. */
+function rayLinePointFigures(
+  chart: Chart,
+  overlay: Overlay,
+  coordinates: Array<{ x: number; y: number }>,
+): Array<Record<string, unknown>> {
+  if (coordinates.length === 0) return [];
+  const showPoints =
+    coordinates.length < 2 ||
+    isCoarsePointer() ||
+    lineStatsVisible(chart, overlay, 'hover');
+  if (!showPoints) return [];
+  const p0 = coordinates[0];
+  const color = geomLineStyle(overlay).color;
+  return [
+    {
+      type: 'circle',
+      attrs: { x: p0.x, y: p0.y, r: 6 },
+      styles: { color: '#ffffff' },
+      ignoreEvent: true,
+    },
+    {
+      type: 'circle',
+      attrs: { x: p0.x, y: p0.y, r: 5 },
+      styles: { color },
+      ignoreEvent: true,
+    },
+    {
+      key: 'overlay_figure_point_0',
+      type: 'circle',
+      attrs: { x: p0.x, y: p0.y, r: 13 },
+      styles: { color: 'rgba(0,0,0,0)' },
+    },
+  ];
+}
+
+/**
  * Shared point figures for the line tools (segment / straightLine /
  * rayLine / arrow): the base line in the overlay's own line style,
  * optional end markers, optional midpoint dot, optional stats label.
@@ -2601,7 +2693,33 @@ function lineToolFigures(
   },
   kind: LineToolKind,
 ): Array<Record<string, unknown>> {
-  if (coordinates.length < 2) return [];
+  // rayLine: while the ray is being drawn (one coordinate) the p0
+  // handle is drawn on its own — the shared line below needs two.
+  if (coordinates.length < 2) {
+    if (kind === 'rayLine') {
+      return rayLinePointFigures(chart, overlay, coordinates);
+    }
+    return [];
+  }
+  // rayLine Step 0 restore: while the p0 handle is dragged, the
+  // library moves ALL points (custom figures route through
+  // eventPressedOtherMove); restore p1 to its last-rendered value
+  // so only p0 moves. Same pattern as the rectangle Step 0.
+  if (kind === 'rayLine') {
+    const pts = overlay.points;
+    if (
+      rayLineDraggingId === overlay.id &&
+      rayLineDraggingPoint === 0 &&
+      pts.length >= 2
+    ) {
+      const lastRender = rayLineLastRender.get(overlay.id);
+      const prev = lastRender?.[1];
+      if (prev !== undefined) {
+        pts[1].timestamp = prev.timestamp;
+        pts[1].value = prev.value;
+      }
+    }
+  }
   const [p0, p1] = coordinates;
   if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 2) return [];
   const line = geomLineStyle(overlay);
@@ -2670,6 +2788,20 @@ function lineToolFigures(
       figures.push(...darkStatsBoxFigures(textLines, boxX, boxY));
     }
   }
+  // rayLine: the single p0 handle goes LAST so its hit circle wins
+  // the library's reverse-order hit test over the line itself.
+  // Cache the rendered points for the next frame's Step 0 restore
+  // (written on every render, drag or not).
+  if (kind === 'rayLine') {
+    figures.push(...rayLinePointFigures(chart, overlay, coordinates));
+    rayLineLastRender.set(
+      overlay.id,
+      overlay.points.map((pt) => ({
+        timestamp: pt.timestamp,
+        value: pt.value,
+      })),
+    );
+  }
   return figures;
 }
 
@@ -2709,11 +2841,15 @@ export function registerLineToolsOverlays(): void {
     createPointFigures: (params) =>
       lineToolFigures(params, 'straightLine') as never,
   });
+  // rayLine (2026-12-05, Ryan: half-size, left point only): the
+  // library's default points draw one big dot per coordinate and
+  // cannot be limited to p0, so the defaults are off here and
+  // lineToolFigures draws its own small p0 handle instead.
   registerOverlay({
     name: 'rayLine',
     onRightClick: preventOverlayRightClickDelete,
     totalStep: 3,
-    needDefaultPointFigure: true,
+    needDefaultPointFigure: false,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
     createPointFigures: (params) =>

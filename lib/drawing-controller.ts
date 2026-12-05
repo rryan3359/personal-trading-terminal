@@ -84,6 +84,8 @@ import {
   markPositionDragStart,
   markRayDragEnd,
   markRayDragStart,
+  markRayLineDragEnd,
+  markRayLineDragStart,
   markRectangleDragEnd,
   markRectangleDragStart,
   measureStatsLines,
@@ -1454,6 +1456,76 @@ export function createDrawingController(
   };
 
   /**
+   * rayLine release-error compensation for a p0-handle drag. Same
+   * press-snap error as the rectangle compensation — the custom
+   * handle routes through eventPressedOtherMove, whose anchor is
+   * the magnet-snapped press point — but a rayLine handle drag is
+   * not a rigid translate, so the whole-points compensation would
+   * be wrong for it: it would move p1 along with p0. The intended
+   * final geometry, rebuilt from the pre-drag snapshot + the RAW
+   * press -> release delta (value only — timestamps are never
+   * snapped, so the x translation is already exact, the Item 4
+   * rule): the dragged point takes the live timestamp and the
+   * snapshot value + dValue; the other point stays exactly at the
+   * snapshot. Returns true when a correction was applied.
+   * Silently returns false (today's behaviour) whenever any input
+   * is missing or non-numeric. Only called when the P3 release
+   * snap did not run (releaseSnapped is false) — when it did, the
+   * p0 value is already the snapped OHLC and this rebuild would
+   * undo it.
+   */
+  const applyRayLinePointDragCompensation = (
+    chart: Chart,
+    overlay: Overlay,
+    snapshot: SavedOverlay[] | null,
+    pressRaw: { x: number; y: number },
+    releaseRaw: { x: number; y: number },
+    pointIndex: number,
+  ): boolean => {
+    if (snapshot === null) return false;
+    const before = snapshot.find((o) => o.id === overlay.id);
+    if (!before) return false;
+    const live = chart.getOverlays({ id: overlay.id })[0];
+    if (!live) return false;
+    const pressVal = pixelToValue(chart, pressRaw);
+    const releaseVal = pixelToValue(chart, releaseRaw);
+    if (pressVal === null || releaseVal === null) return false;
+    const dValue = releaseVal - pressVal;
+    const beforePts = before.points;
+    if (beforePts.length < 2) return false;
+    const livePt = live.points[pointIndex];
+    if (typeof livePt?.timestamp !== 'number') return false;
+    const liveTs = livePt.timestamp;
+    const dragged = beforePts[pointIndex];
+    if (
+      dragged === undefined ||
+      dragged.timestamp === undefined ||
+      dragged.value === undefined
+    ) {
+      return false;
+    }
+    const corrected = beforePts.map((p) => ({ ...p }));
+    const c = corrected[pointIndex];
+    if (c === undefined) return false;
+    c.timestamp = liveTs;
+    if (typeof c.value === 'number') c.value = c.value + dValue;
+    const livePts = live.points;
+    const differs =
+      corrected.length !== livePts.length ||
+      corrected.some(
+        (p, i) =>
+          p.timestamp !== livePts[i]?.timestamp ||
+          p.value !== livePts[i]?.value,
+      );
+    if (!differs) return false;
+    chart.overrideOverlay({
+      id: overlay.id,
+      points: corrected as Array<{ timestamp: number; value: number }>,
+    });
+    return true;
+  };
+
+  /**
    * P3 (2026-12-02): absolute point-figure release snap (ray
    * anchor / direction and any other default 'point' figure drag:
    * the library sets the point straight to the cursor, so the
@@ -2724,26 +2796,30 @@ export function createDrawingController(
           }
         }
         // Item 4: record the raw press point for a whole-overlay
-        // drag and for a rectangle control-point drag. Anchor drags
-        // set the point straight to the raw move point and are
-        // already exact; non-rectangle control-point drags use the
-        // library's default points (eventPressedPointMove is
-        // absolute, so they are exact too). Rectangle control-point
-        // drags are NOT exact: the custom points (Step 2) route
-        // through eventPressedOtherMove, which moves every point by
-        // (current pointer - magnet-snapped press anchor), so the
-        // dragged point lands off by the press snap offset — the
-        // move-end compensation below removes it. A rectangle's
-        // figure callback owns the translation, but the snap offset
-        // is a library-level error the callback cannot see (it has
-        // no pointer), so it is corrected here, not there. e.x/e.y
-        // are pane coordinates, the same system convertFromPixel
-        // expects. Only after modeOk above: a refused drag gets no
-        // record, matching "no snapshot -> no history push".
+        // drag and for a rectangle / rayLine control-point drag.
+        // Anchor drags set the point straight to the raw move point
+        // and are already exact; non-rectangle, non-rayLine
+        // control-point drags use the library's default points
+        // (eventPressedPointMove is absolute, so they are exact
+        // too). Rectangle / rayLine control-point drags are NOT
+        // exact: the custom points (Step 2 / the rayLine p0
+        // handle) route through eventPressedOtherMove, which moves
+        // every point by (current pointer - magnet-snapped press
+        // anchor), so the dragged point lands off by the press snap
+        // offset — the move-end compensation below removes it. A
+        // rectangle's figure callback owns the translation, but the
+        // snap offset is a library-level error the callback cannot
+        // see (it has no pointer), so it is corrected here, not
+        // there. e.x/e.y are pane coordinates, the same system
+        // convertFromPixel expects. Only after modeOk above: a
+        // refused drag gets no record, matching "no snapshot -> no
+        // history push".
         // Position drags use their own session (positionDragRef)
         // instead and never record here.
         if (
-          (!isControlPoint || saved.name === 'rectangle') &&
+          (!isControlPoint ||
+            saved.name === 'rectangle' ||
+            saved.name === 'rayLine') &&
           typeof e.x === 'number' &&
           typeof e.y === 'number'
         ) {
@@ -2846,6 +2922,21 @@ export function createDrawingController(
             pointIndex = rectPointIndexFromPixels;
           }
           markRectangleDragStart(e.overlay.id, pointIndex, e.overlay.points);
+        }
+        // rayLine: same mark (its single p0 handle is a custom
+        // point figure, so the figure callback needs it to tell a
+        // handle drag apart from a body drag / dialog edit).
+        if (saved.name === 'rayLine') {
+          const key = e.figure?.key;
+          let pointIndex: number | null = null;
+          if (
+            typeof key === 'string' &&
+            key.startsWith('overlay_figure_point_')
+          ) {
+            const n = Number(key.slice('overlay_figure_point_'.length));
+            pointIndex = Number.isInteger(n) ? n : null;
+          }
+          markRayLineDragStart(e.overlay.id, pointIndex);
         }
         // Horizontal ray: same mark, so the drag hook can tell a
         // point drag (direction follows the anchor) apart from a
@@ -3181,6 +3272,12 @@ export function createDrawingController(
           saved.name === 'rectangle'
             ? markRectangleDragEnd(e.overlay.id)
             : null;
+        // rayLine: same mark-clearing, for the release compensation
+        // below.
+        const rayDragPointIndex =
+          saved.name === 'rayLine'
+            ? markRayLineDragEnd(e.overlay.id)
+            : null;
         // Horizontal ray: same mark-clearing, first, so a later
         // dialog edit on this overlay is never mistaken for a drag.
         if (saved.name === 'horizontalRayLine') {
@@ -3349,6 +3446,18 @@ export function createDrawingController(
               pressRaw,
               { x: e.x, y: e.y },
               rectDragPointIndex,
+            );
+          } else if (
+            saved.name === 'rayLine' &&
+            rayDragPointIndex !== null
+          ) {
+            applyRayLinePointDragCompensation(
+              e.chart,
+              e.overlay,
+              snapshot,
+              pressRaw,
+              { x: e.x, y: e.y },
+              rayDragPointIndex,
             );
           } else {
             applyDragReleaseCompensation(
