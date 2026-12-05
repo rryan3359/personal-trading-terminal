@@ -431,6 +431,50 @@ export function createChartEngine(
    *  distance, which setOffsetRightDistance accepts (no clamping
    *  under the bar_count scroll-limit role). Null = no session. */
   let replayPreOffset: number | null = null;
+  /** Pending post-exit view restore (2026-12-05 replay-exit-offset-fix2).
+   *  resetReplayState restores the pre-replay right offset
+   *  synchronously, but the live reload that follows re-applies the
+   *  library's stored offset inside _addData('init') — and on the
+   *  live site that restore proved unreliable (2026-12-05 15:53
+   *  verification: first exit restored only after ~3s, second never
+   *  restored in 18s, although the local probe could not reproduce
+   *  it under slow fetch / WS-via-proxy / rapid pause-exit / two
+   *  sessions / 1500px / 29-overlay storm — the app-side write
+   *  sequence traced clean, so the clobber is a live-only writer
+   *  the probe cannot see). So the restore is ALSO applied here,
+   *  after the init load's data + drawings are in place, as the
+   *  last offset write of the exit sequence, with a read-back
+   *  check. Set only by resetReplayState's restore branch;
+   *  cleared once applied or when a new replay starts. Never
+   *  applied while a replay is active (the seeded offset owns the
+   *  view then). */
+  let pendingExitRestore: number | null = null;
+  /** Apply pendingExitRestore as the last offset write after an init
+   *  load (see above). No-op when nothing is pending, while a
+   *  replay is active, or before the chart exists. The read-back
+   *  re-apply covers a clobber landing between the write and the
+   *  read; the read-back uses the derived count (realTo - dataCount
+   *  - 0.5) because getOffsetRightDistance clamps negatives to 0
+   *  and cannot verify a negative — mobile — target. */
+  const applyPendingExitRestore = () => {
+    if (pendingExitRestore === null || replayCursor !== null || !chart) return;
+    const target = pendingExitRestore;
+    pendingExitRestore = null;
+    chart.setOffsetRightDistance(target);
+    // Read-back: getOffsetRightDistance() clamps negatives to 0, so
+    // it cannot verify a negative (mobile) target — compare the
+    // derived count instead (realTo - dataCount - 0.5, the same
+    // derivation startReplay uses to save a negative offset).
+    // One repair pass if it still differs by more than a bar.
+    const barSpace = chart.getBarSpace().bar;
+    if (barSpace > 0) {
+      const range = chart.getVisibleRange();
+      const derived = range.realTo - chart.getDataList().length - 0.5;
+      if (Math.abs(derived - target / barSpace) > 1) {
+        chart.setOffsetRightDistance(target);
+      }
+    }
+  };
   /** Replay picking is active (Chart owns the flag): the blue pick
    *  line is showing and the user is dragging / tapping it into
    *  place. While set, the engine's chart-pan tracker must not start
@@ -1913,6 +1957,10 @@ export function createChartEngine(
           if (replayCursor !== null && replayLastTs !== null) {
             createReplayCursorLine(klines[klines.length - 1].close);
           }
+          // fix2: exit restore, last write (see pendingExitRestore).
+          // No-op unless a replay just exited (replayCursor null +
+          // flag set) — the replay's own init load is unaffected.
+          applyPendingExitRestore();
         } else if (type === 'forward') {
           callback(klines, { forward: hasMore });
         } else {
@@ -1930,6 +1978,10 @@ export function createChartEngine(
           );
         }
         callback([], { backward: false, forward: false });
+        // fix2: even a failed exit reload must not leave a stale
+        // pending restore behind (the next load would otherwise
+        // apply an offset saved for a dead session).
+        applyPendingExitRestore();
       }
     },
     subscribeBar: ({ callback }) => {
@@ -2015,6 +2067,11 @@ export function createChartEngine(
     // saved.
     if (replayCursor !== null && replayPreOffset !== null && chart) {
       chart.setOffsetRightDistance(replayPreOffset);
+      // fix2: remember it for the post-init re-apply (see
+      // pendingExitRestore) — the live reload's _addData('init')
+      // re-applies the library's stored offset, which proved able
+      // to clobber this synchronous restore on the live site.
+      pendingExitRestore = replayPreOffset;
       replayPreOffset = null;
     }
     replayCursor = null;
@@ -2184,6 +2241,11 @@ export function createChartEngine(
           : 0;
     }
     replayCursor = ts;
+    // fix2: a previous session's pending restore (if any) must not
+    // survive into this session — the seeded offset owns the view
+    // now, and applyPendingExitRestore is guarded by replayCursor
+    // anyway; clearing here keeps the flag's meaning exact.
+    pendingExitRestore = null;
     emitReplay();
     reloadData();
   };
