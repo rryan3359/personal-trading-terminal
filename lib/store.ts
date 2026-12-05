@@ -40,6 +40,13 @@ export const STORAGE_KEYS = {
   lastSource: 'ptt:last-source',
   magnet: 'ptt:magnet',
   lastOverlayStyle: 'ptt:last-overlay-style',
+  /** Per-tool remembered drawing settings, keyed by DrawingTool
+   *  name (2026-12-05 drawing-tool-memory, Ryan: each tool
+   *  remembers its last settings). The legacy global key above
+   *  is only the rollback path for a downgrade — it is written
+   *  on every save but never read for a new drawing, so one
+   *  tool's style can never leak into another tool. */
+  lastOverlayStyleByTool: 'ptt:last-overlay-style-by-tool',
   /** Last-used position settings (account / risk / leverage / lot /
    *  qty precision + zone colours / text size / stats options), reused
    *  for the next new long/short position. */
@@ -298,6 +305,94 @@ export const DEFAULT_OVERLAY_TEXT: OverlayText = {
   alignV: 'middle',
   alignH: 'center',
 };
+
+/** Font style of a text annotation (content excluded — content is
+ *  each annotation's own text, not a setting). */
+export interface LastTextStyle {
+  color: string;
+  /** Font size in px. */
+  size: number;
+  bold: boolean;
+  italic: boolean;
+}
+
+/** Per-tool remembered settings (2026-12-05 drawing-tool-memory):
+ *  line/fill style for every tool, plus text style for text tools.
+ *  Stored under `ptt:last-overlay-style-by-tool`, keyed by
+ *  DrawingTool name. */
+export interface ToolMemory {
+  style: LastOverlayStyle;
+  text?: LastTextStyle;
+}
+
+/**
+ * This tool's remembered settings. Style fallback chain: the
+ * tool's own entry -> the built-in default. There is deliberately
+ * NO fallback to the legacy global last style: that value is
+ * another tool's last style, and reading it here would leak one
+ * tool's settings into a different tool's next drawing (probe
+ * 2026-12-05: a rectangle drawn after a red segment came out red).
+ * A tool never edited starts from the default, exactly as the
+ * task specifies ("沒有才用預設"). The legacy global key is still
+ * written by saveLastOverlayStyleForTool as the rollback path for
+ * a downgrade, never read by this getter.
+ * Text falls back to the default text style when the tool has no
+ * entry.
+ */
+export function getToolMemory(tool: string): ToolMemory {
+  const all = loadJSON<Record<string, Partial<ToolMemory>>>(
+    STORAGE_KEYS.lastOverlayStyleByTool,
+    {},
+  );
+  const entry = all[tool] ?? {};
+  const style: LastOverlayStyle = {
+    ...DEFAULT_OVERLAY_STYLE,
+    ...(entry.style ?? {}),
+  };
+  const savedText = entry.text;
+  const text: LastTextStyle | undefined =
+    savedText !== undefined
+      ? {
+          color: savedText.color ?? DEFAULT_OVERLAY_TEXT.color,
+          size:
+            typeof savedText.size === 'number'
+              ? savedText.size
+              : DEFAULT_OVERLAY_TEXT.size,
+          bold: savedText.bold ?? DEFAULT_OVERLAY_TEXT.bold,
+          italic: savedText.italic ?? DEFAULT_OVERLAY_TEXT.italic,
+        }
+      : undefined;
+  return text === undefined ? { style } : { style, text };
+}
+
+/** Remember this tool's line/fill style. Also refreshes the legacy
+ *  global key (rollback path for a downgrade — it is no longer read
+ *  by getToolMemory, so it can never leak across tools). */
+export function saveLastOverlayStyleForTool(
+  tool: string,
+  style: LastOverlayStyle,
+): void {
+  const all = loadJSON<Record<string, Partial<ToolMemory>>>(
+    STORAGE_KEYS.lastOverlayStyleByTool,
+    {},
+  );
+  all[tool] = { ...(all[tool] ?? {}), style: { ...style } };
+  saveJSON(STORAGE_KEYS.lastOverlayStyleByTool, all);
+  saveLastOverlayStyle(style);
+}
+
+/** Remember this tool's text style (textAnnotation). */
+export function saveLastTextStyleForTool(
+  tool: string,
+  text: LastTextStyle,
+): void {
+  const all = loadJSON<Record<string, Partial<ToolMemory>>>(
+    STORAGE_KEYS.lastOverlayStyleByTool,
+    {},
+  );
+  all[tool] = { ...(all[tool] ?? {}), text: { ...text } };
+  saveJSON(STORAGE_KEYS.lastOverlayStyleByTool, all);
+}
 
 /** Line/border style of one drawing. */
 export interface OverlayStylePatch {

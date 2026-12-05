@@ -146,9 +146,9 @@ import {
 } from '@/lib/drawing-zoom';
 import {
   drawingsKey,
-  getLastOverlayStyle,
   getLastPositionInputs,
   getMagnetMode,
+  getToolMemory,
   loadDrawingsStore,
   saveDrawingsStore,
   type SavedOverlay,
@@ -889,7 +889,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       onToolDone: () => onToolDoneRef.current(),
       getMagnetMode,
       isModifierHeld: () => modifierRef.current,
-      getLastOverlayStyle,
+      // Per-tool remembered settings (2026-12-05
+      // drawing-tool-memory): each tool reuses its own last style.
+      getToolMemory,
       getLastPositionInputs,
       // Position v2: the cursor's { timestamp, value } from the
       // crosshair's last point (paste-to-cursor anchor); null when

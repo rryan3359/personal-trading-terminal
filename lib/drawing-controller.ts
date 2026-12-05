@@ -170,13 +170,14 @@ import {
   loadDrawingsStore,
   newOverlayId,
   saveDrawingsStore,
-  saveLastOverlayStyle,
+  saveLastOverlayStyleForTool,
   saveLastPositionInputs,
-  type LastOverlayStyle,
+  saveLastTextStyleForTool,
   type MagnetMode,
   type OverlayStylePatch,
   type OverlayText,
   type SavedOverlay,
+  type ToolMemory,
 } from '@/lib/store';
 import {
   INTERVAL_LABELS,
@@ -455,7 +456,19 @@ export interface DrawingControllerDeps {
   onToolDone: () => void;
   getMagnetMode: () => MagnetMode;
   isModifierHeld: () => boolean;
-  getLastOverlayStyle: () => LastOverlayStyle;
+  /**
+   * Per-tool remembered settings (2026-12-05 drawing-tool-memory):
+   * this tool's last-used line/fill style (+ text style for text
+   * tools), falling back to the built-in default — deliberately
+   * NOT to the legacy global last style (that value is another
+   * tool's last style and would leak across tools). Replaces the
+   * old global-only getLastOverlayStyle dep — every read site is
+   * per-tool now, so a style edited on one tool can never leak
+   * into another tool's next drawing. `tool` is a DrawingTool name
+   * (typed string here because saved/selected overlay names are
+   * plain strings).
+   */
+  getToolMemory: (tool: string) => ToolMemory;
   /** Last-used position settings (account / risk / leverage / ...). */
   getLastPositionInputs: () => PositionSettings;
   /**
@@ -2052,7 +2065,10 @@ export function createDrawingController(
   };
 
   const overlayCreate = (saved: SavedOverlay): OverlayCreate => {
-    const style = saved.styles ?? deps.getLastOverlayStyle();
+    // A saved drawing without styles adopts THIS tool's remembered
+    // style (not the global last style — a rectangle's fill must
+    // not leak into the next line).
+    const style = saved.styles ?? deps.getToolMemory(saved.name).style;
     const ext: Record<string, unknown> = { ...(saved.extendData ?? {}) };
     // Legacy v2 fields never go back into extendData.
     delete ext.scope;
@@ -2075,7 +2091,7 @@ export function createDrawingController(
       ext.fillOpacity =
         typeof ext.fillOpacity === 'number'
           ? ext.fillOpacity
-          : deps.getLastOverlayStyle().fillOpacity;
+          : deps.getToolMemory(saved.name).style.fillOpacity;
       ext.rectBorder = ext.rectBorder !== false;
       ext.rectMiddleLine = ext.rectMiddleLine === true;
       ext.rectFill = ext.rectFill === true;
@@ -2084,7 +2100,7 @@ export function createDrawingController(
       ext.fillOpacity =
         typeof ext.fillOpacity === 'number'
           ? ext.fillOpacity
-          : deps.getLastOverlayStyle().fillOpacity;
+          : deps.getToolMemory(saved.name).style.fillOpacity;
       ext.fill = ext.fill === true;
     }
     if (isFib) {
@@ -3785,13 +3801,18 @@ export function createDrawingController(
     // A default template for this tool type wins over the last-used
     // style: TV applies the default template to new drawings. A
     // default whose template was deleted falls back silently.
+    // Otherwise this tool's OWN remembered style applies (2026-12-05
+    // drawing-tool-memory): a style edited on another tool never
+    // leaks in — the fallback inside getToolMemory is the tool's
+    // own entry, then the built-in default. No legacy-global
+    // fallback (that value is another tool's last style).
     const defaultName = deps.persistence.loadTemplateDefaults()[tool];
     const defaultStyle = defaultName
       ? deps.persistence
           .loadTemplates()
           [tool]?.find((t) => t.name === defaultName)?.style
       : undefined;
-    const style = defaultStyle ?? deps.getLastOverlayStyle();
+    const style = defaultStyle ?? deps.getToolMemory(tool).style;
     const draft: SavedOverlay = {
       id: '',
       name: tool,
@@ -4217,7 +4238,10 @@ export function createDrawingController(
       patch.opacity !== undefined ||
       patch.fillColor !== undefined
     ) {
-      saveLastOverlayStyle({
+      // Remember the style under THIS tool (2026-12-05
+      // drawing-tool-memory): the next drawing of the same tool
+      // reuses it, other tools keep their own.
+      saveLastOverlayStyleForTool(cur.name, {
         color: next.color,
         size: next.size,
         style: next.style,
@@ -4229,7 +4253,7 @@ export function createDrawingController(
         fillColor:
           patch.fillColor !== undefined
             ? (next.fillColor ?? undefined)
-            : deps.getLastOverlayStyle().fillColor,
+            : deps.getToolMemory(cur.name).style.fillColor,
       });
     }
     syncTextAnnotation(cur.id);
@@ -5195,10 +5219,14 @@ export function createDrawingController(
     if (!cur || cur.id !== id) return;
     const bars = deps.getChart()?.getDataList() ?? [];
     const draft = dialogDraftFromSelected(cur);
-    // A fresh standalone text annotation has no text yet: pre-fill the
-    // default so the 文字 tab's inputs are enabled immediately.
+    // A fresh standalone text annotation has no text yet: pre-fill
+    // the default so the 文字 tab's inputs are enabled immediately.
+    // The pre-fill is this tool's remembered text style (2026-12-05
+    // drawing-tool-memory): size / colour / bold / italic from the
+    // last confirmed text annotation — never content.
     if (cur.name === TEXT_ANNOTATION_NAME && draft.text === null) {
-      draft.text = { ...DEFAULT_OVERLAY_TEXT };
+      const remembered = deps.getToolMemory(TEXT_ANNOTATION_NAME).text;
+      draft.text = { ...DEFAULT_OVERLAY_TEXT, ...(remembered ?? {}) };
     }
     // Position tools open on the Inputs tab (TV behaviour): it is the
     // first tab and holds the account / risk / leverage fields.
@@ -5481,7 +5509,10 @@ export function createDrawingController(
       });
       applyGlobalState();
     }
-    saveLastOverlayStyle({
+    // Remember the style under THIS tool (2026-12-05
+    // drawing-tool-memory): the next drawing of the same tool
+    // reuses it, other tools keep their own.
+    saveLastOverlayStyleForTool(o.name, {
       color: draft.color,
       size: draft.size,
       style: draft.style,
@@ -5491,8 +5522,19 @@ export function createDrawingController(
       // drop the stored one.
       fillColor: hasFillColor(o.name)
         ? (draft.fillColor ?? undefined)
-        : deps.getLastOverlayStyle().fillColor,
+        : deps.getToolMemory(o.name).style.fillColor,
     });
+    if (o.name === TEXT_ANNOTATION_NAME && draft.text) {
+      // A text annotation's confirmed font style becomes the
+      // default for the next new text annotation (content is
+      // never remembered — each annotation types its own).
+      saveLastTextStyleForTool(o.name, {
+        color: draft.text.color,
+        size: draft.text.size,
+        bold: draft.text.bold,
+        italic: draft.text.italic,
+      });
+    }
     if (isPositionTool(o.name)) {
       // The confirmed inputs become the defaults for the next new
       // position (same pattern as the last overlay style).
