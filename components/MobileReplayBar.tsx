@@ -13,7 +13,8 @@
  *   Row 1: replay time `重播：週五 2026-12-04 13:30` + interval
  *     (the capsule bar normally shows it); during picking the
  *     hint `拖曳藍線或點一下圖表選起點` (no Esc on mobile).
- *   Row 2: 播放/暫停, 下一根, speed, 退出; during picking a
+ *   Row 2 (music-player, 2026-12-05 replay-music-player): 上一首,
+ *     播放/暫停, 下一首, speed, 退出; during picking a
  *     開始重播 confirm button + 取消 (the pick line is dragged /
  *     tapped into place first).
  * Speeds come from REPLAY_SPEEDS (ReplayBar) so the two bars can
@@ -38,7 +39,11 @@ export interface MobileReplayBarProps {
   onConfirmPick: () => void;
   onPlay: () => void;
   onPause: () => void;
+  /** Next bar (music-player 下一首）. */
   onStep: () => void;
+  /** Previous bar (music-player 上一首） — engine no-ops at the
+   *  start bar; the button is disabled there via canStepBack. */
+  onStepBack: () => void;
   onSpeed: (ms: number) => void;
   onExit: () => void;
 }
@@ -102,6 +107,14 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
         ) : (
           <>
             <button
+              data-testid="mobile-replay-step-back"
+              onClick={p.onStepBack}
+              disabled={!replay.canStepBack}
+              className={controlBtn}
+            >
+              上一首
+            </button>
+            <button
               data-testid="mobile-replay-play-pause"
               onClick={replay.playing ? p.onPause : p.onPlay}
               disabled={replay.atEnd}
@@ -115,7 +128,7 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
               disabled={replay.atEnd}
               className={controlBtn}
             >
-              下一根
+              下一首
             </button>
             <select
               data-testid="mobile-replay-speed"

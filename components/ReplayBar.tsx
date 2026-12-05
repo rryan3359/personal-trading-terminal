@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef, useState } from 'react';
 import type { ReplayState } from '@/lib/chart-engine';
 import { formatReplayTime } from '@/lib/replay-format';
 
@@ -9,28 +10,37 @@ export const IDLE_REPLAY: ReplayState = {
   atEnd: false,
   speedMs: 1000,
   lastTs: null,
+  canStepBack: false,
 };
 
 /** Replay speeds, shared with the mobile replay bar
- *  (MobileReplayBar) so the two bars can never drift apart. */
+ *  (MobileReplayBar) so the two bars can never drift apart.
+ *  TV's speed menu (2026-12-05 replay-music-player, video frame
+ *  45): 10x / 5x / 3x / 1x / 0.5x / 0.3x / 0.1x. ms = the interval
+ *  between bars at that speed (1x = 1000ms per bar). */
 export const REPLAY_SPEEDS = [
   { label: '10x', ms: 100 },
   { label: '5x', ms: 200 },
-  { label: '2x', ms: 500 },
+  { label: '3x', ms: 333 },
   { label: '1x', ms: 1000 },
   { label: '0.5x', ms: 2000 },
+  { label: '0.3x', ms: 3333 },
+  { label: '0.1x', ms: 10000 },
 ];
 
 export interface ReplayBarProps {
   replay: ReplayState;
   picking: boolean;
-  onPick: () => void;
   onCancelPick: () => void;
   /** Start the replay at the current pick line's bar (picking). */
   onConfirmPick: () => void;
   onPlay: () => void;
   onPause: () => void;
+  /** Next bar (music-player 下一首）. */
   onStep: () => void;
+  /** Previous bar (music-player 上一首） — engine no-ops at the
+   *  start bar; the button is disabled there via canStepBack. */
+  onStepBack: () => void;
   onSpeed: (ms: number) => void;
   onExit: () => void;
   /**
@@ -49,38 +59,66 @@ const confirmBtn =
   'whitespace-nowrap rounded bg-[#2962ff] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#1e53e5]';
 
 /**
- * Desktop replay bar — TV-style (2026-12-05 replay-pick-drag): while
- * picking or playing it is a floating bottom-center overlay, above
- * the time axis / RangeBar (`bottom-8` clears the ~22px time axis),
- * with the CURRENT replay time. Same controls as before
- * (play/pause, step, speed, exit). During picking it shows the hint
- * + a 開始重播 confirm button (the pick line is dragged / tapped
- * into place first). The idle 重播 button stays top-center (the
- * entry point, like TV's top toolbar).
+ * Desktop replay bar — music-player style (2026-12-05
+ * replay-music-player): a floating bottom-center overlay, above
+ * the time axis / RangeBar (`bottom-8` clears the ~22px time
+ * axis), with the CURRENT replay time. Controls, in order:
+ * 上一首 / 播放/暫停 / 下一首 / speed (a `1x` button opening a
+ * popup menu, TV-style) / time / 退出. During picking it shows
+ * the hint + a 開始重播 confirm button (the pick line is dragged /
+ * tapped into place first). While idle it renders nothing — the
+ * entry point is the top Toolbar's 重播 button (same batch), not
+ * this overlay.
+ *
+ * The speed menu is `absolute` inside a `relative` wrapper around
+ * the speed button (opening upward, TV frame 45) — NOT `fixed`:
+ * this bar's parent carries `-translate-x-1/2`, which would make
+ * a `fixed` menu position itself against the bar instead of the
+ * viewport. Outside-click close uses a window pointerdown listener
+ * for the same reason (no fixed backdrop).
+ *
+ * No jump-to-date and no report/summary (Ryan: do not copy those).
  */
 export default function ReplayBar(p: ReplayBarProps) {
   const { replay } = p;
-  const inUse = replay.active || p.picking;
+  const [speedOpen, setSpeedOpen] = useState(false);
+  const speedWrapRef = useRef<HTMLSpanElement | null>(null);
+  const closeSpeedMenu = () => setSpeedOpen(false);
+  useEffect(() => {
+    if (!speedOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeSpeedMenu();
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        speedWrapRef.current &&
+        !speedWrapRef.current.contains(e.target as Node)
+      ) {
+        closeSpeedMenu();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [speedOpen]);
+
+  if (!replay.active && !p.picking) return null;
+
   // Current replay time (same format as the mobile bar). During
   // picking there is no replay yet, so the picking row shows the
   // hint instead.
   const timeLabel =
     replay.lastTs !== null ? formatReplayTime(replay.lastTs) : '重播';
+  const speedLabel =
+    REPLAY_SPEEDS.find((s) => s.ms === replay.speedMs)?.label ?? '1x';
   return (
     <div
       data-testid="replay-bar"
-      className={`absolute left-1/2 z-20 -translate-x-1/2 items-center gap-1 rounded border border-white/10 bg-neutral-900/90 px-1 py-0.5 ${p.className ?? 'flex'} ${inUse ? 'bottom-8' : 'top-2'}`}
+      className={`absolute bottom-8 left-1/2 z-20 -translate-x-1/2 items-center gap-1 rounded border border-white/10 bg-neutral-900/90 px-1 py-0.5 ${p.className ?? 'flex'}`}
     >
-      {!replay.active && !p.picking && (
-        <button
-          type="button"
-          data-testid="replay-open"
-          className={btn}
-          onClick={p.onPick}
-        >
-          重播
-        </button>
-      )}
       {p.picking && (
         <>
           <span
@@ -109,12 +147,16 @@ export default function ReplayBar(p: ReplayBarProps) {
       )}
       {replay.active && (
         <>
-          <span
-            data-testid="replay-time"
-            className="whitespace-nowrap px-2 text-xs tabular-nums text-sky-300"
+          <button
+            type="button"
+            data-testid="replay-step-back"
+            title="上一首（上一根 K 線）"
+            className={btn}
+            disabled={!replay.canStepBack}
+            onClick={p.onStepBack}
           >
-            {timeLabel}
-          </span>
+            上一首
+          </button>
           <button
             type="button"
             data-testid="replay-play-pause"
@@ -127,25 +169,55 @@ export default function ReplayBar(p: ReplayBarProps) {
           <button
             type="button"
             data-testid="replay-step"
+            title="下一首（下一根 K 線）"
             className={btn}
             disabled={replay.atEnd}
             onClick={p.onStep}
           >
-            下一根
+            下一首
           </button>
-          <select
-            data-testid="replay-speed"
-            aria-label="重播速度"
-            className="rounded bg-neutral-800 px-1 py-1 text-xs text-neutral-200"
-            value={replay.speedMs}
-            onChange={(e) => p.onSpeed(Number(e.target.value))}
+          <span ref={speedWrapRef} className="relative">
+            <button
+              type="button"
+              data-testid="replay-speed"
+              aria-label="重播速度"
+              aria-expanded={speedOpen}
+              className={btn}
+              onClick={() => setSpeedOpen((o) => !o)}
+            >
+              {speedLabel} ▾
+            </button>
+            {speedOpen && (
+              <div
+                data-testid="replay-speed-menu"
+                className="absolute bottom-full left-0 z-50 mb-1 w-28 rounded-md border border-white/10 bg-neutral-900/95 py-1 shadow-lg backdrop-blur-xl"
+              >
+                {REPLAY_SPEEDS.map((s) => (
+                  <button
+                    key={s.ms}
+                    type="button"
+                    data-testid={`replay-speed-${s.label}`}
+                    onClick={() => {
+                      p.onSpeed(s.ms);
+                      closeSpeedMenu();
+                    }}
+                    className="flex h-8 w-full items-center gap-2 px-3 text-left text-xs text-neutral-200 hover:bg-white/10"
+                  >
+                    <span className="w-3 shrink-0 text-sky-400">
+                      {s.ms === replay.speedMs ? '✓' : ''}
+                    </span>
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </span>
+          <span
+            data-testid="replay-time"
+            className="whitespace-nowrap px-2 text-xs tabular-nums text-sky-300"
           >
-            {REPLAY_SPEEDS.map((s) => (
-              <option key={s.ms} value={s.ms}>
-                {s.label}
-              </option>
-            ))}
-          </select>
+            {timeLabel}
+          </span>
           <button
             type="button"
             data-testid="replay-exit"

@@ -47,6 +47,14 @@ export interface ToolbarProps {
   onRedo: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  /** K-line replay entry (2026-12-05 replay-music-player): TV puts
+   *  `|◀◀ 重播` in the top bar, after 快訊 and before undo/redo;
+   *  our bar has no 快訊， so the button sits right before
+   *  undo/redo. Toggle: idle → enter picking; picking → cancel;
+   *  active → exit replay. */
+  onReplayToggle: () => void;
+  /** Replay mode, for the button's active (blue) state. */
+  replayMode: 'idle' | 'picking' | 'active';
   /** Open the chart appearance (chart settings) dialog. */
   onOpenAppearanceSettings: () => void;
   /** Log out: clear the session cookie and return to /login. */
@@ -97,6 +105,22 @@ function RedoIcon() {
     >
       <path d="M12 5l5 5-5 5" />
       <path d="M17 10H7a4 4 0 0 0 0 8h3" />
+    </svg>
+  );
+}
+
+/** Rewind-to-start (`|◀◀`), TV's replay entry icon. */
+function RewindIcon() {
+  return (
+    <svg
+      width={16}
+      height={16}
+      viewBox="0 0 20 20"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <rect x="2.5" y="4" width="1.8" height="12" rx="0.9" />
+      <path d="M16.5 4.8v10.4a1 1 0 0 1-1.5.87L9 12.9V7.1l6-3.17a1 1 0 0 1 1.5.87Z" />
     </svg>
   );
 }
@@ -176,6 +200,8 @@ export default function Toolbar({
   onRedo,
   canUndo,
   canRedo,
+  onReplayToggle,
+  replayMode,
   onOpenAppearanceSettings,
   onLogout,
 }: ToolbarProps) {
@@ -451,6 +477,34 @@ export default function Toolbar({
             </div>
           </>
         )}
+      </div>
+
+      <span className="h-5 w-px shrink-0 bg-tv-border" aria-hidden="true" />
+
+      {/* K-line replay entry (2026-12-05 replay-music-player): TV
+          puts it right before undo/redo. Blue while picking or
+          playing; a toggle (enter / cancel / exit). */}
+      <div className="flex shrink-0 items-center gap-0.5">
+        <button
+          onClick={onReplayToggle}
+          title={
+            replayMode === 'idle'
+              ? '重播'
+              : replayMode === 'picking'
+                ? '取消重播選取'
+                : '退出重播'
+          }
+          aria-label="重播"
+          data-testid="toolbar-replay"
+          className={`flex h-7 shrink-0 items-center gap-1 rounded px-2 py-1 text-xs ${
+            replayMode === 'idle'
+              ? 'text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong'
+              : 'bg-tv-accent-soft font-medium text-tv-accent hover:bg-tv-hover'
+          }`}
+        >
+          <RewindIcon />
+          重播
+        </button>
       </div>
 
       <span className="h-5 w-px shrink-0 bg-tv-border" aria-hidden="true" />

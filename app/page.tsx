@@ -970,6 +970,22 @@ export default function Home() {
         onRedo={() => chartRef.current?.redo()}
         canUndo={canUndo}
         canRedo={canRedo}
+        onReplayToggle={() => {
+          if (mobileReplayPicking) {
+            chartRef.current?.cancelReplayPicking();
+          } else if (mobileReplay.active) {
+            chartRef.current?.stopReplay();
+          } else {
+            chartRef.current?.startReplayPicking();
+          }
+        }}
+        replayMode={
+          mobileReplayPicking
+            ? 'picking'
+            : mobileReplay.active
+              ? 'active'
+              : 'idle'
+        }
         onOpenAppearanceSettings={() => setAppearanceDialogOpen(true)}
         onLogout={handleLogout}
       />
@@ -1184,6 +1200,7 @@ export default function Home() {
           onPlay={() => chartRef.current?.playReplay()}
           onPause={() => chartRef.current?.pauseReplay()}
           onStep={() => chartRef.current?.stepReplay()}
+          onStepBack={() => chartRef.current?.stepBackReplay()}
           onSpeed={(ms) => chartRef.current?.setReplaySpeed(ms)}
           onExit={() => chartRef.current?.stopReplay()}
         />

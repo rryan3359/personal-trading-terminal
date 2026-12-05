@@ -196,6 +196,9 @@ export interface ChartHandle {
   playReplay: () => void;
   pauseReplay: () => void;
   stepReplay: () => void;
+  /** Step BACK one bar (music-player 上一首）. No-op at the start
+   *  bar; pauses playback. */
+  stepBackReplay: () => void;
   setReplaySpeed: (ms: number) => void;
   stopReplay: () => void;
 }
@@ -658,9 +661,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   };
   /** Enter picking (TV-style): the blue line starts at the last
    *  visible bar; the user drags / taps it to another bar, then
-   *  confirms. Used by the handle (mobile) and the desktop ReplayBar
-   *  alike — the bar's onPick must NOT set the flag directly, or the
-   *  line would have no initial bar. */
+   *  confirms. Used by the handle (mobile) and the top Toolbar's
+   *  replay button alike — callers must go through this (not set
+   *  the flag directly), or the line would have no initial bar. */
   const beginReplayPicking = () => {
     const ts = engineRef.current?.getLastVisibleBarTs() ?? null;
     replayPickTsRef.current = ts;
@@ -1153,6 +1156,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     stepReplay() {
       engineRef.current?.stepReplay();
     },
+    stepBackReplay() {
+      engineRef.current?.stepBackReplay();
+    },
     setReplaySpeed(ms: number) {
       engineRef.current?.setReplaySpeed(ms);
     },
@@ -1342,13 +1348,15 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       replayPickTsRef.current = ts;
       setReplayPickTs(ts);
     };
-    /** Is clientX within the pick line's grab zone? Touch gets a
-     *  generous 24px, mouse 12px. No line → false. */
+    /** Is clientX within the pick line's grab zone? The handle is
+     *  an r=18 circle (2026-12-05 replay-music-player), so the zone
+     *  covers it plus a margin: touch 30px, mouse 20px. No line →
+     *  false. */
     const nearPickLine = (clientX: number, pointerType: string) => {
       const lineX = engineRef.current?.getPickLineX();
       if (lineX === null || lineX === undefined) return false;
       const rect = el.getBoundingClientRect();
-      const threshold = pointerType === 'touch' ? 24 : 12;
+      const threshold = pointerType === 'touch' ? 30 : 20;
       return Math.abs(clientX - rect.left - lineX) <= threshold;
     };
     const onPointerDown = (e: PointerEvent) => {
@@ -2539,18 +2547,20 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         labelColor={appearance.axisTextColor}
         indicatorTick={indicatorTick}
       />
-      {/* K-line replay controls (top centre): pick a start bar, play /
-          step through the bars after it, or exit back to live data. */}
+      {/* K-line replay controls (bottom centre while picking /
+          playing — the entry point is the top Toolbar's 重播
+          button since 2026-12-05 replay-music-player, so the
+          bar renders nothing while idle). */}
       <ReplayBar
         replay={replay}
         picking={replayPicking}
         className="hidden md:flex"
-        onPick={beginReplayPicking}
         onCancelPick={() => setReplayPicking(false)}
         onConfirmPick={startReplayAtPick}
         onPlay={() => engineRef.current?.playReplay()}
         onPause={() => engineRef.current?.pauseReplay()}
         onStep={() => engineRef.current?.stepReplay()}
+        onStepBack={() => engineRef.current?.stepBackReplay()}
         onSpeed={(ms) => engineRef.current?.setReplaySpeed(ms)}
         onExit={() => engineRef.current?.stopReplay()}
       />

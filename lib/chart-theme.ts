@@ -2273,9 +2273,14 @@ export function registerReplayPickLineOverlay(): void {
           },
           ignoreEvent: true,
         },
+        // Scissors handle (2026-12-05 replay-music-player): r=18
+        // (36px — a drawing-tool control point, not a 13px dot),
+        // so the user grabs the SCISSORS itself and drags the
+        // line. The grab zone in Chart.tsx (nearPickLine) is sized
+        // to match (touch 30px / mouse 20px around the line's x).
         {
           type: 'circle',
-          attrs: { x, y: cy, r: 13 },
+          attrs: { x, y: cy, r: 18 },
           styles: { color: '#2962ff' },
           ignoreEvent: true,
         },
@@ -2290,7 +2295,7 @@ export function registerReplayPickLineOverlay(): void {
           },
           styles: {
             color: '#ffffff',
-            size: 15,
+            size: 20,
             family: 'Helvetica Neue',
             weight: 'normal',
             backgroundColor: 'transparent',

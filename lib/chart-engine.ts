@@ -105,6 +105,9 @@ export interface ReplayState {
   atEnd: boolean;
   speedMs: number;
   lastTs: number | null;
+  /** A previous bar exists in this replay session (false at the
+   *  start bar — 上一首 has nothing to step back to). */
+  canStepBack: boolean;
 }
 
 export interface ChartEngineOptions {
@@ -179,6 +182,9 @@ export interface ChartEngine {
   playReplay: () => void;
   pauseReplay: () => void;
   stepReplay: () => void;
+  /** Step BACK one bar (music-player 上一首）: re-truncate the chart
+   *  to the previous bar. No-op at the start bar. Pauses playback. */
+  stepBackReplay: () => void;
   setReplaySpeed: (ms: number) => void;
   stopReplay: () => void;
   /** Replay picking cursor (TV-style): show / move / hide the blue
@@ -347,6 +353,7 @@ const NULL_ENGINE: ChartEngine = {
   playReplay: () => {},
   pauseReplay: () => {},
   stepReplay: () => {},
+  stepBackReplay: () => {},
   setReplaySpeed: () => {},
   stopReplay: () => {},
   setPickLine: () => {},
@@ -384,6 +391,26 @@ export function createChartEngine(
   let replayTimer: ReturnType<typeof setInterval> | null = null;
   let replaySpeedMs = 1000;
   let replayGen = 0;
+  /** Step-back stash (2026-12-05 replay-music-player): the chart's
+   *  own data minus its last bar, plus the removed bar. klinecharts
+   *  v10 has no API to remove a bar, so step-back re-runs the init
+   *  load and the getBars fast-path below serves this stash instead
+   *  of fetching. Consumed exactly once, synchronously, in getBars;
+   *  cleared by resetReplayState. */
+  let replayStepBackStash: {
+    list: KLineData[];
+    removed: KLineData;
+  } | null = null;
+  /** Right-space budget for replay (2026-12-05 replay-music-player):
+   *  compensateReplayScroll absorbs each appended bar by shrinking
+   *  the offset, but the init load only leaves ~80px (8 bars) of
+   *  right space — after ~8 net forward steps the offset hits 0 and
+   *  the "fixed" start line starts drifting left one barSpace per
+   *  step (probe D4: 771 -> 761 after 10 net steps). Seed a large
+   *  right margin once per replay session (half the chart width, so
+   *  the start bar sits mid-chart like TV) so the line stays fixed
+   *  for dozens of bars. Reset by resetReplayState. */
+  let replayOffsetSeeded = false;
   /** Replay picking is active (Chart owns the flag): the blue pick
    *  line is showing and the user is dragging / tapping it into
    *  place. While set, the engine's chart-pan tracker must not start
@@ -406,6 +433,10 @@ export function createChartEngine(
       atEnd: replayEnded && replayBuffer.length === 0,
       speedMs: replaySpeedMs,
       lastTs: replayLastTs,
+      canStepBack:
+        replayCursor !== null &&
+        replayLastTs !== null &&
+        replayLastTs !== replayCursor,
     });
   /** TV-style replay marker (2026-12-05 replay-line-tv): a FIXED blue
    *  vertical line at the replay START bar (`replayCursor`), a blue
@@ -603,6 +634,24 @@ export function createChartEngine(
     if (barSpace > 0 && offset >= barSpace) {
       chart.setOffsetRightDistance(offset - barSpace);
     }
+  };
+  /** Seed the replay right-space budget once per session (see
+   *  replayOffsetSeeded): put the start bar ~mid-chart so dozens
+   *  of appended bars fit in the empty right space before
+   *  compensateReplayScroll runs out of offset. Rounded to a whole
+   *  number of bars so the offset/count stays integral (the
+   *  library rounds the visible range, and a fractional count can
+   *  land a bar half a space off). Only runs on the fresh replay
+   *  init load — the step-back fast-path never reaches here, and
+   *  resetReplayState clears the flag. */
+  const seedReplayOffset = () => {
+    if (replayCursor === null || replayOffsetSeeded || !chart) return;
+    const size = chart.getSize();
+    const barSpace = chart.getBarSpace().bar;
+    if (!size || size.width <= 0 || barSpace <= 0) return;
+    replayOffsetSeeded = true;
+    const bars = Math.max(1, Math.round(size.width * 0.5 / barSpace));
+    chart.setOffsetRightDistance(bars * barSpace);
   };
   /** Create the marker once, anchored to the START bar. */
   const createReplayCursorLine = (startClose: number) => {
@@ -1717,6 +1766,52 @@ export function createChartEngine(
       // through resetData, which clears _loading and issues the new
       // generation's init load synchronously; verified against the
       // installed klinecharts 10.1.1 bundle, StoreImp.resetData).
+      // ---- step-back fast path (2026-12-05 replay-music-player) ----
+      // stepBackReplay stashed the chart's own data minus its last
+      // bar; serve it directly (no network) and re-truncate the
+      // chart to the previous bar. Fully synchronous (no await
+      // before the return), so rapid repeated taps each see the
+      // updated data. Deliberately skips the rest of the init
+      // branch: no onInitLoad (no drawing restore — the replay
+      // cursor overlay must survive), no fetchReplayPage (the
+      // buffer stays valid, with the removed bar unshifted to its
+      // front), no createReplayCursorLine (the overlay already
+      // exists — re-creating it would leak a duplicate).
+      // Offset: removing one bar shifts every remaining bar one
+      // barSpace to the right (verified against the installed
+      // klinecharts 10.1.1 bundle: resetData does NOT reset the
+      // offset, and _addData('init') re-sets it to its current
+      // value), so grow the offset by one barSpace to hold the
+      // start line's pixel x — the mirror of
+      // compensateReplayScroll, which shrinks it when a bar is
+      // appended.
+      if (type === 'init' && replayStepBackStash !== null) {
+        const stash = replayStepBackStash;
+        replayStepBackStash = null;
+        if (replayCursor === null || stash.list.length === 0) {
+          // Replay ended between the stash and the load (a symbol
+          // switch clears the stash in resetReplayState, so this
+          // is defensive only): fall through to the normal fetch.
+        } else {
+          const list = stash.list;
+          replayLastTs = list[list.length - 1].timestamp;
+          replayLastClose = list[list.length - 1].close;
+          replayBuffer.unshift(stash.removed);
+          callback(list, { backward: false, forward: true });
+          if (chart) {
+            const barSpace = chart.getBarSpace().bar;
+            if (barSpace > 0) {
+              chart.setOffsetRightDistance(
+                chart.getOffsetRightDistance() + barSpace,
+              );
+            }
+          }
+          syncReplayScissors();
+          opts.onLastKline(list[list.length - 1]);
+          emitReplay();
+          return;
+        }
+      }
       const epoch = loadEpoch;
       // During replay the chart is frozen at the replay cursor: never
       // load newer bars past it (a 'backward' load would append live
@@ -1785,6 +1880,12 @@ export function createChartEngine(
           opts.onLoadError(null);
           opts.onLastKline(klines[klines.length - 1]);
           callback(klines, { backward: false, forward: hasMore });
+          // Fresh replay start: seed the right-space budget (see
+          // seedReplayOffset) so the fixed start line survives
+          // dozens of appended bars instead of ~8. Runs before
+          // onInitLoad / createReplayCursorLine so the marker is
+          // created at its final position.
+          if (replayCursor !== null) seedReplayOffset();
           opts.onInitLoad();
           // (Re)create the TV-style replay marker AFTER the init-load
           // restoreDrawings wipe (see createReplayCursorLine): fixed
@@ -1887,6 +1988,8 @@ export function createChartEngine(
     replayLastClose = null;
     replayCrosshairValue = null;
     replayLabelText = '';
+    replayStepBackStash = null;
+    replayOffsetSeeded = false;
     removeReplayCursorLine();
     removePickLine();
   };
@@ -1987,6 +2090,29 @@ export function createChartEngine(
     clearReplayTimer();
     stepOnce();
     emitReplay();
+  };
+  /** Step BACK one bar (music-player 上一首， 2026-12-05
+   *  replay-music-player). Pauses playback (the timer would
+   *  otherwise step forward again on the next tick), then re-runs
+   *  the init load with the chart's own data minus its last bar —
+   *  see the getBars fast-path. No-op when replay is off, at the
+   *  start bar (nothing earlier in this session), or when the
+   *  chart has fewer than two bars. The removed bar goes back to
+   *  the FRONT of the forward buffer (in the fast-path), so the
+   *  next step-forward replays exactly the bar that was removed. */
+  const stepBackReplay = () => {
+    if (replayCursor === null || replayLastTs === null) return;
+    if (replayLastTs === replayCursor) return;
+    if (!chart) return;
+    const list = chart.getDataList();
+    if (list.length < 2) return;
+    const removed = list[list.length - 1];
+    // The chart's last bar must be the frontier; if it is not,
+    // the chart and the engine have drifted — do not guess.
+    if (removed.timestamp !== replayLastTs) return;
+    clearReplayTimer();
+    replayStepBackStash = { list: list.slice(0, -1), removed };
+    reloadData();
   };
   const setReplaySpeed = (ms: number) => {
     replaySpeedMs = ms;
@@ -2243,6 +2369,7 @@ export function createChartEngine(
     playReplay,
     pauseReplay,
     stepReplay,
+    stepBackReplay,
     setReplaySpeed,
     stopReplay,
     setPickLine,
