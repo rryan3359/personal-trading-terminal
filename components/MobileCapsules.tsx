@@ -77,7 +77,7 @@
  * document.body. Nothing here renders on desktop.
  */
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
   INDICATOR_OPTIONS,
@@ -90,6 +90,7 @@ import {
   type Interval,
 } from '@/lib/types';
 import type { SavedLayout } from '@/lib/store';
+import type { WatchlistEntry } from '@/lib/watchlists';
 import CryptoIcon from '@/components/CryptoIcon';
 import { baseAssetOf } from '@/lib/crypto-icons';
 import { normalizeStockTicker } from '@/components/Watchlist';
@@ -173,6 +174,12 @@ export interface MobileCapsulesProps {
   /** TW/US tickers on the stock watchlist (shown in the symbol list;
    *  tap one to switch the chart to that stock via Yahoo). */
   stockWatchlist: string[];
+  /** Capsule swipe scope (2026-12-05, Ryan: swiping symbols on the
+   *  chart stays inside the category the watchlist pill row is
+   *  on): the active list's entries in the active category, in
+   *  list order. The symbol-zone swipe + wheel cycle only these;
+   *  the centre tap symbol list below still shows everything. */
+  swipeEntries: WatchlistEntry[];
   onSelectSymbol: (symbol: string) => void;
   /** Tap a stock row in the symbol list: switch the chart to it. */
   onSelectStock: (ticker: string) => void;
@@ -1482,6 +1489,7 @@ export default function MobileBottomBar({
   interval,
   watchlist,
   stockWatchlist,
+  swipeEntries,
   onSelectSymbol,
   onSelectStock,
   activeSource,
@@ -1518,17 +1526,35 @@ export default function MobileBottomBar({
   const symbolMountedRef = useRef(false);
   const intervalMountedRef = useRef(false);
 
+  /** Symbol-zone swipe scope (2026-12-05): the wheel is
+   *  string-based, so the scoped entries travel as keys
+   *  `source:symbol` (a symbol never contains ':'). `currentKey`
+   *  is the chart's current entry in the same form. */
+  const swipeKeys = useMemo(
+    () => swipeEntries.map((e) => `${e.source}:${e.symbol}`),
+    [swipeEntries],
+  );
+  const currentKey = `${activeSource ?? 'binance'}:${symbol}`;
+  const selectEntryKey = (key: string) => {
+    const sep = key.indexOf(':');
+    if (sep < 0) return;
+    const src = key.slice(0, sep);
+    const sym = key.slice(sep + 1);
+    if (src === 'yahoo') onSelectStock(sym);
+    else onSelectSymbol(sym);
+  };
+
   const cycleSymbol = (dir: 1 | -1) => {
-    if (watchlist.length === 0) return;
-    const i = watchlist.indexOf(symbol);
+    if (swipeKeys.length === 0) return;
+    const i = swipeKeys.indexOf(currentKey);
     const next =
-      watchlist[
-        (((i < 0 ? 0 : i) + dir) % watchlist.length + watchlist.length) %
-        watchlist.length
+      swipeKeys[
+        (((i < 0 ? 0 : i) + dir) % swipeKeys.length + swipeKeys.length) %
+        swipeKeys.length
       ];
-    if (next !== symbol) {
+    if (next !== currentKey) {
       symbolDirRef.current = dir === 1 ? 'up' : 'down';
-      onSelectSymbol(next);
+      selectEntryKey(next);
     }
   };
   // Favourite intervals (Ryan 2026-11-27): swiping the interval
@@ -1675,6 +1701,9 @@ export default function MobileBottomBar({
     dy: number,
   ): { previewId: string; step: number } | null => {
     if (Math.abs(dy) <= TAP_MAX_MOVE) return null;
+    // Empty scoped category: no magnifier, no commit — swiping
+    // in an empty category does nothing.
+    if (zone === 'symbol' && swipeKeys.length === 0) return null;
     const step =
       dy <= -SWIPE_MIN_DY
         ? 1 + Math.floor((-dy - SWIPE_MIN_DY) / MAG_STEP_PX)
@@ -1683,7 +1712,7 @@ export default function MobileBottomBar({
           : 0;
     const previewId =
       zone === 'symbol'
-        ? cycleValue(watchlist, symbol, step)
+        ? cycleValue(swipeKeys, currentKey, step)
         : cycleValue(swipeIntervals, interval, step);
     return { previewId, step };
   };
@@ -1812,8 +1841,8 @@ export default function MobileBottomBar({
       const card = gearCardRef.current;
       if (card !== null) {
         const items =
-          zone === 'symbol' ? watchlist : swipeIntervals;
-        const currentId = zone === 'symbol' ? symbol : interval;
+          zone === 'symbol' ? swipeKeys : swipeIntervals;
+        const currentId = zone === 'symbol' ? currentKey : interval;
         let drag = gearDragRef.current;
         if (drag === null || drag.zone !== zone) {
           // Anchor from geometry (robust even if the mount
@@ -1881,7 +1910,7 @@ export default function MobileBottomBar({
         }
         // Absolute row of the middle copy, so the highlight
         // lands on the copy the mount effect centres.
-        const items = zone === 'symbol' ? watchlist : swipeIntervals;
+        const items = zone === 'symbol' ? swipeKeys : swipeIntervals;
         const m = {
           zone,
           previewId: next.previewId,
@@ -1914,7 +1943,7 @@ export default function MobileBottomBar({
     },
     card: HTMLDivElement,
   ) => {
-    const items = drag.zone === 'symbol' ? watchlist : swipeIntervals;
+    const items = drag.zone === 'symbol' ? swipeKeys : swipeIntervals;
     const n = items.length;
     if (n === 0) return;
     const maxScroll = Math.max(0, card.scrollHeight - card.clientHeight);
@@ -2042,7 +2071,7 @@ export default function MobileBottomBar({
     // across the wrap goes the short way.
     gearDragRef.current = null;
     if (card !== null && drag !== null) {
-      const n = drag.zone === 'symbol' ? watchlist.length : swipeIntervals.length;
+      const n = drag.zone === 'symbol' ? swipeKeys.length : swipeIntervals.length;
       const maxScroll = Math.max(0, card.scrollHeight - card.clientHeight);
       const vSnap =
         drag.midBase + ROW_PX * Math.round((drag.v - drag.midBase) / ROW_PX);
@@ -2090,9 +2119,9 @@ export default function MobileBottomBar({
       return true;
     }
     const m = magRef.current;
-    if (m && m.zone === 'symbol' && m.previewId !== symbol) {
+    if (m && m.zone === 'symbol' && m.previewId !== currentKey) {
       symbolDirRef.current = m.step >= 0 ? 'up' : 'down';
-      onSelectSymbol(m.previewId);
+      selectEntryKey(m.previewId);
       return true;
     }
     return false;
@@ -2112,8 +2141,9 @@ export default function MobileBottomBar({
   };
 
   // The list the swipe walks, with the preview row highlighted.
-  // Symbol zone: the watchlist (icon + code rows); interval
-  // zone: the favourite intervals (plain label rows).
+  // Symbol zone: the scoped category entries (icon + code rows —
+  // stocks/index get the letter-circle fallback, crypto the coin
+  // icon); interval zone: the favourite intervals (plain rows).
   const gearView =
     magnifier === null
       ? null
@@ -2124,21 +2154,25 @@ export default function MobileBottomBar({
           // item (absRow itself is unbounded — it counts wraps).
           previewAbs:
             (magnifier.zone === 'symbol'
-              ? watchlist.length
+              ? swipeKeys.length
               : swipeIntervals.length) +
             mod(
               magnifier.absRow,
               magnifier.zone === 'symbol'
-                ? watchlist.length
+                ? swipeKeys.length
                 : swipeIntervals.length,
             ),
           items:
             magnifier.zone === 'symbol'
-              ? watchlist.map((s) => ({
-                  id: s,
-                  label: s,
-                  icon: s.charAt(0),
-                  iconBase: baseAssetOf(s),
+              ? swipeEntries.map((e) => ({
+                  id: `${e.source}:${e.symbol}`,
+                  label: e.symbol,
+                  // '^' is stripped so ^TWII shows "T", not "^".
+                  icon: e.symbol.replace(/^\^/, '').charAt(0),
+                  iconBase:
+                    e.source === 'binance'
+                      ? baseAssetOf(e.symbol)
+                      : undefined,
                 }))
               : swipeIntervals.map((iv) => ({
                   id: iv,

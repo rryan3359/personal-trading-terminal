@@ -69,6 +69,11 @@ export interface MobileWatchlistPageProps {
     from: number,
     to: number,
   ) => void;
+  /** Category filter, owned by page.tsx (2026-12-05): the capsule
+   *  swipe scopes to this category, so the page cannot own it
+   *  alone. NOT persisted — resets to 加密貨幣 on load. */
+  category: GroupId;
+  onCategoryChange: (group: GroupId) => void;
   /** Collapse transition (2026-12-05): true while the page is
    *  animating out before an expand back to the chart — the root
    *  plays tab-out and stops taking taps. Otherwise the root plays
@@ -105,6 +110,8 @@ export default function MobileWatchlistPage({
   onRenameList,
   onDeleteList,
   onReorder,
+  category,
+  onCategoryChange,
   leaving = false,
 }: MobileWatchlistPageProps) {
   const split = useMemo(
@@ -118,10 +125,8 @@ export default function MobileWatchlistPage({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [sheet, setSheet] = useState<SheetKind>(null);
   const [editMode, setEditMode] = useState(false);
-  /** Category filter for the pill row (2026-12-05, Ryan: 預設 pill
-   *  → 加密貨幣 / 台股 / 美股）. Always one category on screen;
-   *  NOT persisted — like mobileTab, it resets to 加密貨幣 on load. */
-  const [category, setCategory] = useState<GroupId>('crypto');
+  /** Category filter: owned by page.tsx (see the props comment) —
+   *  always one category on screen. */
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(
@@ -417,7 +422,7 @@ export default function MobileWatchlistPage({
               type="button"
               data-testid={`mobile-watchlist-cat-${group}`}
               aria-current={isActive ? 'true' : undefined}
-              onClick={() => setCategory(group)}
+              onClick={() => onCategoryChange(group)}
               className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium ${
                 isActive
                   ? 'bg-white text-black'
@@ -668,13 +673,13 @@ export default function MobileWatchlistPage({
           onAddCrypto(activeList.id, s);
           // Show the added symbol: switch the filter to its category
           // so it isn't filtered out of the current page.
-          setCategory(groupOfEntry({ source: 'binance', symbol: s }));
+          onCategoryChange(groupOfEntry({ source: 'binance', symbol: s }));
           onPickSymbol(s);
         }}
         onRemoveCrypto={(s) => onRemoveCrypto(activeList.id, s)}
         onAddStock={(t) => {
           onAddStock(activeList.id, t);
-          setCategory(groupOfEntry({ source: 'yahoo', symbol: t }));
+          onCategoryChange(groupOfEntry({ source: 'yahoo', symbol: t }));
         }}
         onRemoveStock={(t) => onRemoveStock(activeList.id, t)}
         onSelectStock={onPickStock}

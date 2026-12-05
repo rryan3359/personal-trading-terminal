@@ -63,6 +63,7 @@ import {
   activeList as getActiveList,
   addEntry,
   defaultList as getDefaultList,
+  groupOfEntry,
   loadWatchlists,
   newListId,
   removeEntry,
@@ -73,6 +74,7 @@ import {
   type WatchlistsStore,
 } from '@/lib/watchlists';
 import type { ChartHandle } from '@/components/Chart';
+import type { GroupId } from '@/components/WatchlistRows';
 import {
   DEFAULT_APPEARANCE,
   type AppearanceSettings,
@@ -111,6 +113,10 @@ const DEFAULT_INTERVAL: Interval = '15m';
 const TAB_MINIMIZE_OUT_MS = 300;
 const TAB_EXPAND_OUT_MS = 200;
 const TAB_CHART_ENTER_MS = 300;
+/** watchlist <-> menu out-phase (2026-12-05): matches `tab-out`
+ *  200 ms — the outgoing page fades/slides out, then the tab
+ *  commits and the incoming page mounts with `tab-in`. */
+const TAB_SWITCH_OUT_MS = 200;
 
 export default function Home() {
   const [symbol, setSymbol] = useState(DEFAULT_SYMBOL);
@@ -168,6 +174,27 @@ export default function Home() {
   );
   /** Mobile full page source: the ACTIVE list. */
   const activeWatchlist = getActiveList(watchlists);
+  /** Mobile watchlist category filter (2026-12-05, Ryan: the chart
+   *  symbol swipe stays inside the category the pill row is on).
+   *  Owned by the page so the bottom capsule's swipe can use it;
+   *  NOT persisted — resets to 加密貨幣 on load, like mobileTab.
+   *  Lifting also keeps the pill selected across tab switches
+   *  (the watchlist page unmounts when leaving it, so a local
+   *  state there reset on every return). */
+  const [watchlistCategory, setWatchlistCategory] =
+    useState<GroupId>('crypto');
+  /** Capsule swipe scope (2026-12-05, Ryan: swiping symbols on
+   *  the chart stays inside the category the pill row is on): the
+   *  active list's entries in the active category, in list order.
+   *  The capsule cycles only these — never a TW/US symbol while
+   *  the pill is on 加密貨幣, and vice versa. */
+  const swipeEntries = useMemo(
+    () =>
+      activeWatchlist.entries.filter(
+        (e) => groupOfEntry(e) === watchlistCategory,
+      ),
+    [activeWatchlist, watchlistCategory],
+  );
   const [activeTool, setActiveTool] = useState<DrawingTool | null>(null);
   const [drawContinuous, setDrawContinuous] = useState(false);
   /** Stage D (parity pass): Zoom-in tool armed (TV magnifier).
@@ -219,7 +246,7 @@ export default function Home() {
    *  expand commit. All three are mobile-only: the switch animates
    *  only below 768px and never under prefers-reduced-motion. */
   const [tabAnim, setTabAnim] = useState<
-    null | 'minimizing' | 'expanding'
+    null | 'minimizing' | 'expanding' | 'switching'
   >(null);
   const [chartEnter, setChartEnter] = useState(false);
   const tabAnimTimerRef = useRef<number | null>(null);
@@ -571,8 +598,11 @@ export default function Home() {
    *  shrinks/fades on minimise, page + mini bar fade on expand),
    *  then the tab commits and the in-animation plays (page mount
    *  tab-in + mini bar pop-in on minimise, chart-expand on expand).
-   *  watchlist <-> menu stays instant. A new tap cancels the
-   *  in-flight transition cleanly (timer cleared, state reset). */
+   *  watchlist <-> menu is staged the same way (2026-12-05, Ryan:
+   *  the menu animates too): the outgoing page plays tab-out for
+   *  200 ms, then the tab commits and the incoming page mounts
+   *  with tab-in. A new tap cancels the in-flight transition
+   *  cleanly (timer cleared, state reset). */
   const switchMobileTab = useCallback(
     (tab: MobileTab) => {
       if (tabAnimTimerRef.current !== null) {
@@ -627,10 +657,18 @@ export default function Home() {
           }, TAB_CHART_ENTER_MS + 20);
         }, TAB_EXPAND_OUT_MS);
       } else {
-        // watchlist <-> menu: instant, no animation.
-        setTabAnim(null);
-        setMobileTab(tab);
+        // watchlist <-> menu: staged — the outgoing page fades /
+        // slides out (tab-out, 200 ms), then the tab commits and
+        // the incoming page mounts with tab-in. The mini bar +
+        // nav stay mounted across this switch (both tabs are
+        // non-chart), so they need no animation here.
+        setTabAnim('switching');
         closeOverlays();
+        tabAnimTimerRef.current = window.setTimeout(() => {
+          tabAnimTimerRef.current = null;
+          setMobileTab(tab);
+          setTabAnim(null);
+        }, TAB_SWITCH_OUT_MS);
       }
     },
     [mobileTab],
@@ -1059,7 +1097,9 @@ export default function Home() {
           onRenameList={renameList}
           onDeleteList={deleteList}
           onReorder={reorderList}
-          leaving={tabAnim === 'expanding'}
+          category={watchlistCategory}
+          onCategoryChange={setWatchlistCategory}
+          leaving={tabAnim === 'expanding' || tabAnim === 'switching'}
         />
       )}
       {/* Mobile (<md) menu tab: settings / logout / about.
@@ -1068,7 +1108,7 @@ export default function Home() {
         <MobileMenuPage
           onOpenAppearanceSettings={() => setAppearanceDialogOpen(true)}
           onLogout={handleLogout}
-          leaving={tabAnim === 'expanding'}
+          leaving={tabAnim === 'expanding' || tabAnim === 'switching'}
         />
       )}
       {/* Mobile (<md): bottom bar below the chart row — swipeable
@@ -1088,6 +1128,7 @@ export default function Home() {
         interval={interval}
         watchlist={watchlist}
         stockWatchlist={stockWatchlist}
+        swipeEntries={swipeEntries}
         onSelectSymbol={selectSymbol}
         onSelectStock={selectStock}
         activeSource={source}
