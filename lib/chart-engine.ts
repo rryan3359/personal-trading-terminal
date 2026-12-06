@@ -431,6 +431,26 @@ export function createChartEngine(
    *  distance, which setOffsetRightDistance accepts (no clamping
    *  under the bar_count scroll-limit role). Null = no session. */
   let replayPreOffset: number | null = null;
+  /** Live data cached at replay start (2026-12-06
+   *  replay-exit-offset-fix3): the full live list (a copy) the chart
+   *  had before the replay init load truncated it. stopReplay serves
+   *  it synchronously through the getBars fast-path below, so the
+   *  chart shows live data + the restored offset immediately instead
+   *  of waiting seconds for the /api/klines init fetch — the paused
+   *  exit showed the replay price for ~5s while that fetch was in
+   *  flight (2026-12-05 17:50 verification), even though the offset
+   *  itself was already restored. A background refresh (reloadData
+   *  on a timer) then fetches the freshest bars, since bars may have
+   *  formed during the session. Stamped with the view it belongs to:
+   *  the fast-path only serves it when the symbol / interval /
+   *  source still match (a mid-replay switch must not get the old
+   *  symbol's bars). Null = nothing cached. */
+  let replayExitStash: {
+    list: KLineData[];
+    symbol: string;
+    interval: string;
+    source: string;
+  } | null = null;
   /** Pending post-exit view restore (2026-12-05 replay-exit-offset-fix2).
    *  resetReplayState restores the pre-replay right offset
    *  synchronously, but the live reload that follows re-applies the
@@ -1612,6 +1632,59 @@ export function createChartEngine(
           return;
         }
       }
+      // ---- exit-restore fast path (2026-12-06
+      // replay-exit-offset-fix3) ----
+      // stopReplay stashed the pre-replay live data; serve it
+      // synchronously so the chart shows live data + the restored
+      // offset immediately, instead of waiting seconds for the
+      // /api/klines init fetch (the paused-state exit showed the
+      // replay price for ~5s while that fetch was in flight).
+      // Consumed exactly once. Deliberately skips onInitLoad (no
+      // drawing wipe — overlays survive the data swap, like the
+      // step-back path); the header is updated here, and a
+      // background refresh (reloadData on a timer) fetches the
+      // freshest bars, with the existing pendingExitRestore
+      // re-applying the offset on that load. Guarded by
+      // replayCursor === null (an exit, not a replay load) and by
+      // the stash's symbol / interval / source stamp.
+      if (type === 'init' && replayExitStash !== null && replayCursor === null) {
+        const stash = replayExitStash;
+        replayExitStash = null;
+        const sameView =
+          stash.symbol === opts.getSymbol() &&
+          stash.interval === opts.getInterval() &&
+          stash.source === opts.getSource();
+        if (sameView && stash.list.length > 0) {
+          const list = stash.list;
+          initOk = true;
+          opts.onLoadError(null);
+          opts.onLastKline(list[list.length - 1]);
+          callback(list, {
+            backward: false,
+            forward: list.length >= HISTORY_LIMIT,
+          });
+          // Offset: the sync restore in resetReplayState already
+          // set it, and _addData('init') re-sets it to its current
+          // value — but re-assert it explicitly so the view is the
+          // live offset even if a writer landed between. Do NOT
+          // clear pendingExitRestore: the background refresh below
+          // re-applies it on its init load.
+          if (chart && pendingExitRestore !== null) {
+            chart.setOffsetRightDistance(pendingExitRestore);
+          }
+          // Background refresh: fetch the freshest bars (bars may
+          // have formed during the replay). Deferred a tick so it
+          // does not re-enter setDataLoader while this load is
+          // still being processed. Guarded: a new replay or
+          // dispose cancels it.
+          setTimeout(() => {
+            if (!disposed && replayCursor === null) reloadData();
+          }, 0);
+          return;
+        }
+        // Mismatched / empty stash: discard, fall through to the
+        // normal fetch.
+      }
       const epoch = loadEpoch;
       // During replay the chart is frozen at the replay cursor: never
       // load newer bars past it (a 'backward' load would append live
@@ -1951,6 +2024,22 @@ export function createChartEngine(
   };
   const startReplay = (ts: number) => {
     if (!chart) return;
+    // fix3: cache the live data before the replay init load
+    // truncates it (see replayExitStash). Only on a fresh start —
+    // if a session was somehow active the chart holds replay data,
+    // not live data. A copy: the chart's list is replaced by the
+    // init load, so the cached array is never mutated by replay.
+    if (replayCursor === null) {
+      const live = chart.getDataList();
+      if (live.length > 0) {
+        replayExitStash = {
+          list: live.slice(),
+          symbol: opts.getSymbol(),
+          interval: opts.getInterval(),
+          source: opts.getSource(),
+        };
+      }
+    }
     resetReplayState();
     // Save the live view's right offset BEFORE the replay init load
     // seeds it to half the chart width (see replayPreOffset).
