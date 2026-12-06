@@ -1521,6 +1521,30 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       const m = modeRef.current;
       return m === 'Drawing' || m === 'ContextMenu' || m === 'Editing';
     };
+    /** Library-level scroll lock (fix3, 2026-12-06): while a scrub drag
+     *  is active the chart MUST NOT pan. The mousedown/pointerdown
+     *  swallow below is event-order dependent — the library's
+     *  mousedown listener sits on the same element as Chart's, so if
+     *  it runs first the library starts its pan (attaches its root
+     *  mousemove) before the swallow can stop it, and the drag both
+     *  pans the chart AND scrubs: the pan shifts the data under the
+     *  pointer, so the resolved ts is wrong (live 2026-12-06 16:02:
+     *  a 150px LEFT drag resolved to a LATER bar 00:45, re-anchored
+     *  the session forward via startReplay, header stayed on the old
+     *  bar and step-back went disabled). Locally the swallow wins
+     *  (pointerdown precedes mousedown, target is the canvas), so
+     *  15+ local drag variants never reproduced it. setScrollEnabled
+     *  is order-proof: StoreImp.scroll() returns immediately while
+     *  it is false, so no pan can happen during a scrub drag
+     *  regardless of which listener ran first. Scoped to the drag
+     *  only — re-enabled on release / cancel / effect cleanup. */
+    const setScroll = (on: boolean) => {
+      try {
+        engineRef.current?.getChart()?.setScrollEnabled(on);
+      } catch {
+        /* chart disposed mid-drag: nothing to restore */
+      }
+    };
     const onPointerDown = (e: PointerEvent) => {
       if (downId !== null) {
         multiTouch = true;
@@ -1535,6 +1559,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       wasPlaying = engineRef.current?.isReplayPlaying() ?? false;
       if (wasPlaying) engineRef.current?.pauseReplay();
       engineRef.current?.setReplayScrubActive(true);
+      setScroll(false);
       e.stopPropagation();
     };
     const onPointerMove = (e: PointerEvent) => {
@@ -1555,6 +1580,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       scrubDrag = false;
       scrubTs = null;
       engineRef.current?.setReplayScrubActive(false);
+      setScroll(true);
       if (!wasDrag) return; // tap near the line: no scrub.
       if (wasMulti || target === null) {
         engineRef.current?.cancelReplayScrubPreview();
@@ -1581,20 +1607,27 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       scrubDrag = false;
       scrubTs = null;
       engineRef.current?.setReplayScrubActive(false);
+      setScroll(true);
       engineRef.current?.cancelReplayScrubPreview();
       if (resume) engineRef.current?.playReplay();
     };
     // Swallow mousedown too (same reason as picking): without it the
     // library starts its pan on mousedown even though pointerdown is
     // stopped. Only when this press is a scrub (or would be one) —
-    // a press elsewhere must still pan.
+    // a press elsewhere must still pan. The scroll lock above is the
+    // order-proof guard; this stopPropagation is kept as well, and
+    // the lock is (re-)applied here in case pointerdown was missed.
     const onMouseDown = (e: MouseEvent) => {
       if (scrubDrag) {
+        setScroll(false);
         e.stopPropagation();
         return;
       }
       if (modeOwnsPress()) return;
-      if (nearCursorLine(e.clientX, 'mouse')) e.stopPropagation();
+      if (nearCursorLine(e.clientX, 'mouse')) {
+        setScroll(false);
+        e.stopPropagation();
+      }
     };
     el.addEventListener('pointerdown', onPointerDown, true);
     el.addEventListener('mousedown', onMouseDown, true);
@@ -1608,6 +1641,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       window.removeEventListener('pointerup', onPointerUp, true);
       window.removeEventListener('pointercancel', onPointerCancel, true);
       engineRef.current?.setReplayScrubActive(false);
+      setScroll(true);
     };
   }, [replay.active, replayPicking, modeRef]);
 
