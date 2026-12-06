@@ -16,7 +16,7 @@
  *      Any other Google account is rejected with `not_allowed`.
  *   5. Issue the SAME session cookie as POST /api/auth
  *      (`ptt_session = ${expiry}.${HMAC-SHA256(SESSION_SECRET, expiry)}`,
- *      httpOnly, Secure, SameSite=Strict, Path=/, 30 days) and redirect
+ *      httpOnly, Secure, SameSite=Lax, Path=/, 30 days) and redirect
  *      to /. The gate in proxy.ts verifies this exact format, so Google
  *      sign-in and password sign-in are interchangeable from its point
  *      of view. The Google access token is used once here and never
@@ -123,7 +123,7 @@ export async function GET(request: NextRequest) {
   res.cookies.set(COOKIE_NAME, `${expiry}.${sig}`, {
     httpOnly: true,
     secure: true,
-    sameSite: 'strict',
+    sameSite: 'lax',
     path: '/',
     maxAge: SESSION_TTL_SECONDS,
   });
