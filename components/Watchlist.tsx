@@ -9,8 +9,7 @@
  * three columns 商品 / 最新價 / 漲跌% for every row. Click a row to
  * switch the chart; × removes it (always visible, like mobile). The
  * `+` button in the header opens the add-symbol dialog
- * (AddSymbolDialog); the stock quick-add input at the bottom stays
- * as the typed-entry fallback.
+ * (AddSymbolDialog), the only way to add a symbol.
  *
  * The category filter is owned by page.tsx (`watchlistCategory`) and
  * SHARED with the mobile full page — one state, both surfaces — so
@@ -19,7 +18,7 @@
  * resets to 加密貨幣 on load. 指數 pill appears only when the list
  * has index entries; if the current category's pill is gone (last
  * index entry removed), the panel falls back to 加密貨幣.
- * Adding a symbol (dialog or quick-add) switches the filter to that
+ * Adding a symbol (dialog) switches the filter to that
  * symbol's category, so the added row is never hidden by the filter
  * (same as the mobile page).
  *
@@ -31,7 +30,7 @@
  * The polling lives in lib/watchlist-quotes.ts and the row rendering
  * in components/WatchlistRows.tsx, shared with the mobile full page;
  * this component only keeps the panel chrome (header / pill row /
- * drawer / collapse / quick-add / dialog).
+ * drawer / collapse / dialog).
  *
  * Mobile (<md): a slide-over drawer from the right, opened from the
  * toolbar (☰ 自選）. The same component serves desktop + mobile, so
@@ -42,8 +41,6 @@ import { useMemo, useState } from 'react';
 import type { SymbolInfo } from '@/lib/symbols';
 import {
   classifyTicker,
-  isStockTickerFormat,
-  normalizeStockTicker,
   type StockGroup,
 } from '@/lib/stock-tickers';
 import { useWatchlistQuotes } from '@/lib/watchlist-quotes';
@@ -111,44 +108,16 @@ export default function Watchlist({
   category,
   onCategoryChange,
 }: WatchlistProps) {
-  const [stockInput, setStockInput] = useState('');
-  const [stockError, setStockError] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
   const { prices, stockQuotes } = useWatchlistQuotes(
     symbols,
     stockSymbols,
   );
 
-  /** Quick-add fallback (the old stock-tab text input): normalize
-   *  first (so 2330.TW is accepted, as before), then validate the
-   *  canonical form. The ticker is stored canonical (bare,
-   *  uppercased) and selected immediately, like the dialog's add flow.
-   *  Also switches the filter to the added ticker's category, so the
-   *  new row is never hidden behind the current pill (mobile does
-   *  the same on dialog add). */
-  const submitStock = () => {
-    const ticker = normalizeStockTicker(stockInput);
-    if (!ticker) return;
-    const group = classifyTicker(ticker);
-    if (!isStockTickerFormat(ticker) || group === null) {
-      setStockError('代號格式不正確（例：NVDA、2330、^TWII）');
-      return;
-    }
-    if (
-      stockSymbols.some((t) => normalizeStockTicker(t) === ticker)
-    ) {
-      setStockError(`${ticker} 已經在清單裡`);
-      return;
-    }
-    setStockError('');
-    setStockInput('');
-    onAddStock(ticker);
-    onCategoryChange(group);
-    onSelectStock(ticker);
-  };
 
   /** Dialog add: switch the filter to the added symbol's category,
-   *  same reason as submitStock (mobile page does the same). */
+   *  so the new row is never hidden behind the current pill
+   *  (mobile page does the same). */
   const handleAddCrypto = (s: string) => {
     onAdd(s);
     onCategoryChange('crypto');
@@ -339,7 +308,7 @@ export default function Watchlist({
       <div className="min-h-0 flex-1 overflow-y-auto">
         {isEmpty && (
           <p className="p-3 text-xs leading-relaxed text-tv-muted">
-            自選清單是空的。點右上角 ＋ 新增商品，或在下方快速加入股票代號。
+            自選清單是空的。點右上角 ＋ 新增商品。
           </p>
         )}
         {!isEmpty && groupItems.length === 0 && (
@@ -348,34 +317,6 @@ export default function Watchlist({
           </p>
         )}
         {renderCategoryRows()}
-      </div>
-      {/* Stock quick-add fallback (the old stock-tab text input):
-          typed entry stays available without opening the dialog. */}
-      <div className="shrink-0 border-t border-tv-border p-2">
-        <div className="flex gap-1.5">
-          <input
-            value={stockInput}
-            onChange={(e) => {
-              setStockInput(e.target.value);
-              setStockError('');
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') submitStock();
-            }}
-            placeholder="快速加入股票代號，如 2330、^TWII"
-            autoComplete="off"
-            className="min-w-0 flex-1 rounded bg-tv-panel px-2 py-1.5 text-base text-tv-text outline-none placeholder:text-tv-dim focus:ring-1 focus:ring-tv-accent"
-          />
-          <button
-            onClick={submitStock}
-            className="shrink-0 rounded bg-tv-accent px-2.5 text-xs font-medium text-tv-text-strong hover:bg-tv-accent-hover"
-          >
-            新增
-          </button>
-        </div>
-        {stockError && (
-          <p className="mt-1 text-[11px] text-tv-down">{stockError}</p>
-        )}
       </div>
       <p className="shrink-0 border-t border-tv-border px-3 py-2 text-[11px] leading-relaxed text-tv-dim">
         資料來源：Binance（現貨）· Yahoo Finance（台股／美股／指數）
