@@ -1,86 +1,51 @@
-'use client';
-
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
-
 /**
- * /login — single-password entry page for the site access gate.
- * POSTs JSON { password } to /api/auth. On success the session cookie
- * is set and we go to the terminal; on failure a generic error is shown
- * and the field is cleared. The password never appears in the URL or
- * in any log. No environment variables are referenced here.
+ * /login — site access gate entry page (server component).
+ *
+ * Reads the Google sign-in error code from the URL (?error=...) and
+ * whether Google sign-in is configured (all three env vars present),
+ * and passes both to the client form. Unknown error codes are ignored
+ * (nothing is reflected back to the page). The password form itself
+ * lives in components/LoginForm.tsx and is unchanged.
+ *
+ * Reading searchParams makes this page render at request time, which
+ * is correct for a login page. No environment variables reach the
+ * browser — only the boolean `googleEnabled` is passed down.
  */
-export default function LoginPage() {
-  const router = useRouter();
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
 
-  async function onSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (busy || password.length === 0) return;
-    setBusy(true);
-    setError('');
-    try {
-      const res = await fetch('/api/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      });
-      if (res.ok) {
-        router.replace('/');
-        router.refresh();
-      } else {
-        setError(
-          res.status === 429
-            ? '嘗試次數過多，請稍後再試。'
-            : '密碼錯誤，請再試一次。',
-        );
-        setPassword('');
-      }
-    } catch {
-      setError('連線失敗，請再試一次。');
-      setPassword('');
-    } finally {
-      setBusy(false);
-    }
-  }
+import LoginForm from '@/components/LoginForm';
 
+// The page reads searchParams (the Google error code), which cannot be
+// prerendered into the static shell. A login page is a blocking route
+// by nature, so opt out of instant navigation validation for it (see
+// node_modules/next/dist/docs/01-app/02-guides/
+// authentication-with-cache-components.md, "Migrating an existing app").
+export const instant = false;
+
+const ERROR_MESSAGES: Record<string, string> = {
+  not_allowed: '此 Google 帳號無權存取本站。',
+  google_error: 'Google 登入失敗，請再試一次。',
+  expired: '登入逾時，請再試一次。',
+  cancelled: '已取消 Google 登入。',
+  not_configured: 'Google 登入尚未設定，請改用密碼登入。',
+};
+
+export default async function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
+  const params = await searchParams;
+  const rawError = params.error;
+  const errorCode = Array.isArray(rawError) ? rawError[0] : rawError;
+  const googleEnabled = Boolean(
+    process.env.GOOGLE_CLIENT_ID &&
+      process.env.GOOGLE_CLIENT_SECRET &&
+      process.env.ALLOWED_GOOGLE_EMAIL,
+  );
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-[#000000] px-4">
-      <form
-        onSubmit={onSubmit}
-        className="w-full max-w-xs rounded-lg border border-[#2a2e39] bg-[#000000] p-6"
-      >
-        <h1 className="mb-1 text-lg font-semibold text-[#d1d4dc]">
-          Trading Terminal
-        </h1>
-        <p className="mb-4 text-sm text-[#848e9c]">請輸入密碼繼續</p>
-        <label htmlFor="password" className="mb-1 block text-sm text-[#848e9c]">
-          密碼
-        </label>
-        <input
-          id="password"
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          autoComplete="current-password"
-          autoFocus
-          className="mb-3 w-full rounded border border-[#2a2e39] bg-[#000000] px-3 py-2 text-[#d1d4dc] outline-none focus:border-[#f0b90b]"
-        />
-        {error && (
-          <p role="alert" className="mb-3 text-sm text-[#f6465d]">
-            {error}
-          </p>
-        )}
-        <button
-          type="submit"
-          disabled={busy || password.length === 0}
-          className="w-full rounded bg-[#f0b90b] py-2 font-medium text-[#0b0e11] disabled:opacity-50"
-        >
-          {busy ? '驗證中…' : '登入'}
-        </button>
-      </form>
-    </main>
+    <LoginForm
+      googleEnabled={googleEnabled}
+      error={errorCode ? ERROR_MESSAGES[errorCode] : undefined}
+    />
   );
 }

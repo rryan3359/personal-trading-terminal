@@ -2,8 +2,8 @@
  * proxy.ts — site access gate (single-password, HMAC cookie session).
  *
  * Runs before every matched request:
- *   - /login, /api/auth, /api/logout and /robots.txt are public
- *     through-routes.
+ *   - /login, /api/auth, /api/auth/google, /api/auth/google/callback,
+ *     /api/logout and /robots.txt are public through-routes.
  *   - Authenticated requests (valid session cookie) pass through.
  *   - Unauthenticated /api/* requests get 401 JSON.
  *   - Unauthenticated page requests redirect to /login.
@@ -42,9 +42,9 @@ import type { NextRequest } from 'next/server';
 
 export const config = {
   // Every page and every /api/* route; only the static-asset paths Ryan
-  // listed are excluded. /login, /api/auth, /api/logout and /robots.txt
-  // are let through in the function body instead, so they stay covered
-  // by X-Robots-Tag.
+  // listed are excluded. /login, /api/auth (+ /api/auth/google and its
+  // callback), /api/logout and /robots.txt are let through in the
+  // function body instead, so they stay covered by X-Robots-Tag.
   matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
 };
 
@@ -94,11 +94,14 @@ export function proxy(request: NextRequest) {
     return withNoIndex(NextResponse.next());
   }
 
-  // Public through-routes: the login endpoint, the logout endpoint
-  // (logout while logged out is a harmless no-op, not a 401) and
-  // robots.txt.
+  // Public through-routes: the login endpoint, the Google sign-in
+  // start + callback (they run before any session exists), the logout
+  // endpoint (logout while logged out is a harmless no-op, not a 401)
+  // and robots.txt.
   if (
     pathname === '/api/auth' ||
+    pathname === '/api/auth/google' ||
+    pathname === '/api/auth/google/callback' ||
     pathname === '/api/logout' ||
     pathname === '/robots.txt'
   ) {
