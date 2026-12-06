@@ -1,11 +1,14 @@
 /**
- * components/WatchlistRows.tsx — shared watchlist row + group rendering.
+ * components/WatchlistRows.tsx — shared watchlist row rendering.
  *
  * Extracted verbatim from Watchlist.tsx (2026-12-03 redesign) so the
  * desktop panel and the mobile full page render identical rows. The
  * desktop path passes no extras, so its output is unchanged; the
  * mobile page passes `leading` (edit-mode drag handle), `rowStyle`
  * (drag translate) and `removeAlwaysVisible` (edit-mode ×).
+ * Group headers were removed 2026-12-05 (Ryan: desktop like mobile
+ * — the category pill row names the category, so the header is
+ * redundant on both surfaces).
  */
 
 'use client';
@@ -45,8 +48,6 @@ function quoteFor(symbol: string, info?: SymbolInfo): string | null {
 }
 
 export type GroupId = 'crypto' | StockGroup;
-
-export const GROUP_ORDER: GroupId[] = ['crypto', 'tw', 'us', 'index'];
 
 export const GROUP_LABELS: Record<GroupId, string> = {
   crypto: '加密貨幣',
@@ -238,35 +239,6 @@ export function WatchlistStockRow({
         ×
       </button>
     </div>
-  );
-}
-
-export function WatchlistGroupHeader({
-  group,
-  count,
-  collapsed,
-  onToggle,
-}: {
-  group: GroupId;
-  count: number;
-  collapsed: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-[11px] font-medium text-tv-text-2 hover:bg-tv-hover"
-    >
-      <span
-        aria-hidden
-        className={`inline-block text-[10px] transition-transform ${collapsed ? '' : 'rotate-90'}`}
-      >
-        ›
-      </span>
-      {GROUP_LABELS[group]}
-      <span className="text-tv-dim">({count})</span>
-    </button>
   );
 }
 

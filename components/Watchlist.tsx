@@ -1,14 +1,27 @@
 'use client';
 
 /**
- * Watchlist.tsx — right watchlist panel (redesigned 2026-12-03, fig 1).
+ * Watchlist.tsx — right watchlist panel (redesigned 2026-12-03, fig 1;
+ * restyled 2026-12-05 to match the mobile page, Ryan).
  *
- * One grouped list instead of the old crypto/stock tabs, with group
- * headers (加密貨幣 / 台股 / 美股 / 指數） and the three columns
- * 商品 / 最新價 / 漲跌% for every row. Click a row to switch
- * the chart; × removes it. The `+` button in the header opens the
- * add-symbol dialog (AddSymbolDialog); the stock quick-add input at
- * the bottom stays as the typed-entry fallback.
+ * One list with a category pill row (加密貨幣 / 台股 / 美股 / 指數）
+ * filtering it in place — a filter, not separate lists — and the
+ * three columns 商品 / 最新價 / 漲跌% for every row. Click a row to
+ * switch the chart; × removes it (always visible, like mobile). The
+ * `+` button in the header opens the add-symbol dialog
+ * (AddSymbolDialog); the stock quick-add input at the bottom stays
+ * as the typed-entry fallback.
+ *
+ * The category filter is owned by page.tsx (`watchlistCategory`) and
+ * SHARED with the mobile full page — one state, both surfaces — so
+ * the pill selected on mobile is the pill selected here, and the
+ * chart capsule swipe scopes to the same category. NOT persisted —
+ * resets to 加密貨幣 on load. 指數 pill appears only when the list
+ * has index entries; if the current category's pill is gone (last
+ * index entry removed), the panel falls back to 加密貨幣.
+ * Adding a symbol (dialog or quick-add) switches the filter to that
+ * symbol's category, so the added row is never hidden by the filter
+ * (same as the mobile page).
  *
  * Crypto rows: live Binance 24h ticker (GET /api/tickers, 5s poll),
  * unchanged. Stock/index rows: Yahoo daily quotes (GET /api/klines
@@ -17,12 +30,12 @@
  * quote lands, last-known kept on failure. Quotes are display-only.
  * The polling lives in lib/watchlist-quotes.ts and the row rendering
  * in components/WatchlistRows.tsx, shared with the mobile full page;
- * this component only keeps the panel chrome (header / drawer /
- * collapse / quick-add / dialog).
+ * this component only keeps the panel chrome (header / pill row /
+ * drawer / collapse / quick-add / dialog).
  *
  * Mobile (<md): a slide-over drawer from the right, opened from the
  * toolbar (☰ 自選）. The same component serves desktop + mobile, so
- * the redesign covers both.
+ * the restyle covers both.
  */
 
 import { useMemo, useState } from 'react';
@@ -35,11 +48,10 @@ import {
 } from '@/lib/stock-tickers';
 import { useWatchlistQuotes } from '@/lib/watchlist-quotes';
 import {
-  GROUP_ORDER,
+  GROUP_LABELS,
   isStockRowActive,
   WatchlistColumnHeader,
   WatchlistCryptoRow,
-  WatchlistGroupHeader,
   WatchlistStockRow,
   type GroupId,
 } from '@/components/WatchlistRows';
@@ -73,6 +85,11 @@ export interface WatchlistProps {
   collapsed?: boolean;
   /** Desktop only: toggle the collapsed rail. */
   onToggleCollapse?: () => void;
+  /** Category filter, owned by page.tsx and shared with the mobile
+   *  full page (see the header comment) — one state, both surfaces.
+   *  Required: the panel has no category state of its own. */
+  category: GroupId;
+  onCategoryChange: (group: GroupId) => void;
 }
 
 export default function Watchlist({
@@ -91,14 +108,12 @@ export default function Watchlist({
   onCloseMobile,
   collapsed = false,
   onToggleCollapse,
+  category,
+  onCategoryChange,
 }: WatchlistProps) {
   const [stockInput, setStockInput] = useState('');
   const [stockError, setStockError] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
-  /** Collapsed group sections (default: all expanded). */
-  const [collapsedGroups, setCollapsedGroups] = useState<
-    Partial<Record<GroupId, boolean>>
-  >({});
   const { prices, stockQuotes } = useWatchlistQuotes(
     symbols,
     stockSymbols,
@@ -107,11 +122,15 @@ export default function Watchlist({
   /** Quick-add fallback (the old stock-tab text input): normalize
    *  first (so 2330.TW is accepted, as before), then validate the
    *  canonical form. The ticker is stored canonical (bare,
-   *  uppercased) and selected immediately, like the dialog's add flow. */
+   *  uppercased) and selected immediately, like the dialog's add flow.
+   *  Also switches the filter to the added ticker's category, so the
+   *  new row is never hidden behind the current pill (mobile does
+   *  the same on dialog add). */
   const submitStock = () => {
     const ticker = normalizeStockTicker(stockInput);
     if (!ticker) return;
-    if (!isStockTickerFormat(ticker) || classifyTicker(ticker) === null) {
+    const group = classifyTicker(ticker);
+    if (!isStockTickerFormat(ticker) || group === null) {
       setStockError('代號格式不正確（例：NVDA、2330、^TWII）');
       return;
     }
@@ -124,11 +143,20 @@ export default function Watchlist({
     setStockError('');
     setStockInput('');
     onAddStock(ticker);
+    onCategoryChange(group);
     onSelectStock(ticker);
   };
 
-  const toggleGroup = (group: GroupId) => {
-    setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }));
+  /** Dialog add: switch the filter to the added symbol's category,
+   *  same reason as submitStock (mobile page does the same). */
+  const handleAddCrypto = (s: string) => {
+    onAdd(s);
+    onCategoryChange('crypto');
+  };
+  const handleAddStock = (t: string) => {
+    onAddStock(t);
+    const group = classifyTicker(t);
+    if (group !== null) onCategoryChange(group);
   };
 
   const stockByGroup = useMemo(() => {
@@ -140,48 +168,56 @@ export default function Watchlist({
     return out;
   }, [stockSymbols]);
 
+  /** Pills shown: the three fixed categories, plus 指數 only when
+   *  the list has index entries (same rule as the mobile page). If
+   *  the current category's pill is gone (last index entry removed),
+   *  fall back to 加密貨幣 so the panel never renders nothing. Any
+   *  other category is kept even when empty — the user explicitly
+   *  chose it. */
+  const hasIndex = stockByGroup.index.length > 0;
+  const visibleCategories: GroupId[] = hasIndex
+    ? ['crypto', 'tw', 'us', 'index']
+    : ['crypto', 'tw', 'us'];
+  const effectiveCategory: GroupId = visibleCategories.includes(category)
+    ? category
+    : 'crypto';
+  /** The one category on screen, in list order. */
+  const groupItems =
+    effectiveCategory === 'crypto'
+      ? symbols
+      : stockByGroup[effectiveCategory];
+
   const isEmpty = symbols.length === 0 && stockSymbols.length === 0;
 
-  const renderGroup = (group: GroupId, items: string[]) => {
-    if (items.length === 0) return null;
-    const collapsedGroup = collapsedGroups[group] === true;
-    return (
-      <div key={group}>
-        <WatchlistGroupHeader
-          group={group}
-          count={items.length}
-          collapsed={collapsedGroup}
-          onToggle={() => toggleGroup(group)}
-        />
-        {!collapsedGroup && (
-          <>
-            {group === 'crypto'
-              ? items.map((s) => (
-                  <WatchlistCryptoRow
-                    key={s}
-                    symbol={s}
-                    active={s === activeSymbol}
-                    tick={prices[s]}
-                    symbolList={symbolList}
-                    onSelect={onSelect}
-                    onRemove={onRemove}
-                  />
-                ))
-              : items.map((t) => (
-                  <WatchlistStockRow
-                    key={t}
-                    ticker={t}
-                    active={isStockRowActive(t, activeSource, activeSymbol)}
-                    quote={stockQuotes[t]}
-                    onSelect={onSelectStock}
-                    onRemove={onRemoveStock}
-                  />
-                ))}
-          </>
-        )}
-      </div>
-    );
-  };
+  /** Rows for the effective category, without a group header — the
+   *  pill row already names the category (same as the mobile page).
+   *  × is always visible, like mobile (the shared row hides it until
+   *  hover unless removeAlwaysVisible is set). */
+  const renderCategoryRows = () =>
+    effectiveCategory === 'crypto'
+      ? groupItems.map((s) => (
+          <WatchlistCryptoRow
+            key={s}
+            symbol={s}
+            active={s === activeSymbol}
+            tick={prices[s]}
+            symbolList={symbolList}
+            onSelect={onSelect}
+            onRemove={onRemove}
+            removeAlwaysVisible
+          />
+        ))
+      : groupItems.map((t) => (
+          <WatchlistStockRow
+            key={t}
+            ticker={t}
+            active={isStockRowActive(t, activeSource, activeSymbol)}
+            quote={stockQuotes[t]}
+            onSelect={onSelectStock}
+            onRemove={onRemoveStock}
+            removeAlwaysVisible
+          />
+        ));
 
   return (
     <>
@@ -270,6 +306,34 @@ export default function Watchlist({
           ×
         </button>
       </div>
+      {/* Category pill row (2026-12-05, Ryan: desktop like mobile):
+          tap a pill to show only that category of the list — a
+          filter, not separate lists. Active = white pill. 指數
+          appears only when the list has index entries. */}
+      <div
+        data-testid="watchlist-category-pills"
+        className="flex shrink-0 gap-2 overflow-x-auto border-b border-tv-border px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {visibleCategories.map((group) => {
+          const isActive = group === effectiveCategory;
+          return (
+            <button
+              key={group}
+              type="button"
+              data-testid={`watchlist-cat-${group}`}
+              aria-current={isActive ? 'true' : undefined}
+              onClick={() => onCategoryChange(group)}
+              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium ${
+                isActive
+                  ? 'bg-white text-black'
+                  : 'bg-tv-panel text-tv-text-2 hover:text-tv-text-strong'
+              }`}
+            >
+              {GROUP_LABELS[group]}
+            </button>
+          );
+        })}
+      </div>
       {/* Column headers (fig 1): 商品 / 最新價 / 漲跌%. */}
       <WatchlistColumnHeader />
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -278,12 +342,12 @@ export default function Watchlist({
             自選清單是空的。點右上角 ＋ 新增商品，或在下方快速加入股票代號。
           </p>
         )}
-        {GROUP_ORDER.map((group) =>
-          renderGroup(
-            group,
-            group === 'crypto' ? symbols : stockByGroup[group],
-          ),
+        {!isEmpty && groupItems.length === 0 && (
+          <p className="p-3 text-xs leading-relaxed text-tv-muted">
+            {GROUP_LABELS[effectiveCategory]}還沒有商品。
+          </p>
         )}
+        {renderCategoryRows()}
       </div>
       {/* Stock quick-add fallback (the old stock-tab text input):
           typed entry stays available without opening the dialog. */}
@@ -328,9 +392,9 @@ export default function Watchlist({
         symbolList={symbolList ?? null}
         cryptoSymbols={symbols}
         stockSymbols={stockSymbols}
-        onAddCrypto={onAdd}
+        onAddCrypto={handleAddCrypto}
         onRemoveCrypto={onRemove}
-        onAddStock={onAddStock}
+        onAddStock={handleAddStock}
         onRemoveStock={onRemoveStock}
         onSelectStock={onSelectStock}
       />

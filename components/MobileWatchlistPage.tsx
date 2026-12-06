@@ -300,8 +300,8 @@ export default function MobileWatchlistPage({
 
   /** Rows for one category, without a group header — the pill row
    *  already names the category, so the header (label + count +
-   *  collapse) is redundant on this page. The desktop panel keeps
-   *  its group headers. */
+   *  collapse) is redundant on this page. The desktop panel works
+   *  the same way since 2026-12-05. */
   const renderGroupRows = (group: GroupId) => {
     const items = buckets[group];
     return (

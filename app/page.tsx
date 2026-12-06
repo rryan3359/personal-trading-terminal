@@ -1124,6 +1124,8 @@ export default function Home() {
           onCloseMobile={() => setMobileWatchlistOpen(false)}
           collapsed={watchlistCollapsed}
           onToggleCollapse={() => setWatchlistCollapsed((v) => !v)}
+          category={watchlistCategory}
+          onCategoryChange={setWatchlistCategory}
         />
       </div>
       {/* Mobile (<md) watchlist tab: the full-page watchlist. The
