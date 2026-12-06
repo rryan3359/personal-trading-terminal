@@ -195,6 +195,23 @@ export interface ChartEngine {
   /** Tell the engine picking is active so its chart-pan tracker
    *  stands down (a drag during picking moves the pick line). */
   setReplayPickingActive: (active: boolean) => void;
+  /** Replay cursor scrub (TV-style, 2026-12-06): the blue cursor line
+   *  is draggable during an active replay. getReplayCursorX is the
+   *  line's pixel x (grab-zone hit-test); setReplayScrubActive stands
+   *  the pan tracker down while a scrub drag is in flight;
+   *  previewReplayScrub moves ONLY the line (drag feedback);
+   *  cancelReplayScrubPreview puts it back on the start bar;
+   *  commitReplayScrub restarts the replay at the dragged bar and
+   *  resumes playback iff it was playing; getLiveLatestTs is the
+   *  newest live bar (forward-drag clamp); isReplayPlaying is the
+   *  timer state (drag-start snapshot, no stale closure). */
+  getReplayCursorX: () => number | null;
+  setReplayScrubActive: (active: boolean) => void;
+  previewReplayScrub: (ts: number) => void;
+  cancelReplayScrubPreview: () => void;
+  commitReplayScrub: (ts: number, resume: boolean) => void;
+  getLiveLatestTs: () => number | null;
+  isReplayPlaying: () => boolean;
   dispose: () => void;
 }
 
@@ -360,6 +377,13 @@ const NULL_ENGINE: ChartEngine = {
   getLastVisibleBarTs: () => null,
   getPickLineX: () => null,
   setReplayPickingActive: () => {},
+  getReplayCursorX: () => null,
+  setReplayScrubActive: () => {},
+  previewReplayScrub: () => {},
+  cancelReplayScrubPreview: () => {},
+  commitReplayScrub: () => {},
+  getLiveLatestTs: () => null,
+  isReplayPlaying: () => false,
   dispose: () => {},
 };
 
@@ -509,6 +533,17 @@ export function createChartEngine(
   let replayPickingActive = false;
   const setReplayPickingActive = (active: boolean) => {
     replayPickingActive = active;
+  };
+  /** Replay scrub is active (Chart owns the flag): the user is dragging
+   *  the blue cursor line to re-anchor the replay. While set, the
+   *  engine's chart-pan tracker must not start (or continue) a pan —
+   *  same rule as replayPickingActive: a drag on the line is a LINE
+   *  drag, not a chart pan. Without this, dragging the line pans the
+   *  chart instead (probe 2026-12-06: offset 460 -> 610 on a 150px
+   *  left drag) while the line never moves. */
+  let replayScrubActive = false;
+  const setReplayScrubActive = (active: boolean) => {
+    replayScrubActive = active;
   };
   const emitReplay = () =>
     opts.onReplayState?.({
@@ -671,6 +706,79 @@ export function createChartEngine(
       return null;
     }
   };
+  /** Container-relative pixel x of the replay cursor line (for Chart's
+   *  scrub hit-test). Mirrors getPickLineX: the line is anchored at
+   *  the start bar (`replayCursor`); the value is the frontier close
+   *  (any in-range price works — only the x is used). Null when no
+   *  replay is active. */
+  const getReplayCursorX = (): number | null => {
+    if (!chart || replayCursor === null || replayLastClose === null)
+      return null;
+    try {
+      const coord = chart.convertToPixel({
+        timestamp: replayCursor,
+        value: replayLastClose,
+      });
+      const c = Array.isArray(coord) ? coord[0] : coord;
+      const x = c?.x;
+      return typeof x === 'number' && Number.isFinite(x) ? x : null;
+    } catch {
+      return null;
+    }
+  };
+  /** Move ONLY the cursor line to `ts` (scrub drag preview): the
+   *  overlay point is overridden, the session state (replayCursor /
+   *  replayLastTs / buffer) is untouched — the commit happens on
+   *  pointerup via commitReplayScrub. No-op when no replay is active
+   *  or the overlay is gone. The time-axis pill keeps the session's
+   *  start time during the drag; the commit re-creates the overlay
+   *  (and the label) at the new start. */
+  const previewReplayScrub = (ts: number) => {
+    if (
+      replayCursor === null ||
+      replayCursorOverlayId === null ||
+      !chart
+    )
+      return;
+    const list = chart.getDataList();
+    const value =
+      replayLastClose ??
+      (list.length > 0 ? list[list.length - 1].close : 0);
+    chart.overrideOverlay({
+      id: replayCursorOverlayId,
+      points: [{ timestamp: ts, value }],
+    });
+  };
+  /** Put the cursor line back on the start bar (scrub cancelled). */
+  const cancelReplayScrubPreview = () => {
+    if (replayCursor === null) return;
+    previewReplayScrub(replayCursor);
+  };
+  /** Commit a scrub drag: restart the replay at the dragged bar and
+   *  resume playback iff it was playing before the drag. No-op when
+   *  no replay is active. A drag that went nowhere (same bar — e.g. a
+   *  pure vertical drag) skips the restart but still resumes: without
+   *  this the replay would stay paused after a vertical drag that
+   *  started while playing. Reuses startReplay, so the fix2/fix3 exit
+   *  machinery (live offset round-trip, exit stash) behaves exactly
+   *  like a fresh start. */
+  const commitReplayScrub = (ts: number, resume: boolean) => {
+    if (replayCursor === null) return;
+    if (ts !== replayCursor) startReplay(ts);
+    if (resume) playReplay();
+  };
+  /** Latest live bar's timestamp, from the fix3 exit stash (the live
+   *  data cached at replay start). A forward scrub drag is clamped
+   *  to it: the replay cannot start past the newest live bar the
+   *  session knows. Null when nothing was cached. */
+  const getLiveLatestTs = (): number | null => {
+    const list = replayExitStash?.list;
+    if (!list || list.length === 0) return null;
+    return list[list.length - 1].timestamp;
+  };
+  /** Is the replay timer running (drag-start snapshot — the engine
+   *  owns the timer, so Chart never reads a stale closure). */
+  const isReplayPlaying = (): boolean => replayTimer !== null;
   /** Push the current scissors price into the overlay (deduped on the
    *  pixel row). The price is the crosshair's while it is over the
    *  main pane, else the last replay bar's close. */
@@ -1362,9 +1470,10 @@ export function createChartEngine(
   };
   const onChartPanPointerDown = (e: MouseEvent | TouchEvent) => {
     if (disposed || !chart) return;
-    // Replay picking owns the gesture: a drag moves the pick line,
-    // not the chart (see replayPickingActive above).
-    if (replayPickingActive) return;
+    // Replay picking / scrub owns the gesture: a drag moves the pick
+    // line (picking) or the cursor line (scrub), not the chart (see
+    // replayPickingActive / replayScrubActive above).
+    if (replayPickingActive || replayScrubActive) return;
     // A tool is armed / a menu or dialog is open: the press belongs
     // to that flow, not to a chart pan.
     const mode0 = opts.getInteractionMode();
@@ -1417,9 +1526,9 @@ export function createChartEngine(
   };
   const onChartPanPointerMove = (e: MouseEvent | TouchEvent) => {
     if (!chartPan || disposed || !chart) return;
-    // Picking started mid-pan (e.g. the button was hit while a drag
-    // was in flight): hand the gesture to the pick line.
-    if (replayPickingActive) {
+    // Picking / scrub started mid-pan (e.g. the button was hit while a
+    // drag was in flight): hand the gesture to the pick / cursor line.
+    if (replayPickingActive || replayScrubActive) {
       cancelChartPan();
       return;
     }
@@ -2318,6 +2427,13 @@ export function createChartEngine(
     getLastVisibleBarTs,
     getPickLineX,
     setReplayPickingActive,
+    getReplayCursorX,
+    setReplayScrubActive,
+    previewReplayScrub,
+    cancelReplayScrubPreview,
+    commitReplayScrub,
+    getLiveLatestTs,
+    isReplayPlaying,
     dispose: disposeEngine,
   };
 }

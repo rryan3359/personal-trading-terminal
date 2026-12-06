@@ -72,6 +72,7 @@ import OverlaySettingsDialog, {
 } from '@/components/OverlaySettingsDialog';
 import {
   DRAWING_TOOLS,
+  INTERVAL_MS,
   type ChartType,
   type DrawingTool,
   type RangeId,
@@ -1432,6 +1433,167 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       window.removeEventListener('keydown', onKey);
     };
   }, [replayPicking]);
+
+  // ---- replay cursor scrub (TV-style, 2026-12-06) ------------------
+  //
+  // During an ACTIVE replay the blue cursor line (replayCursor overlay,
+  // anchored at the start bar) is draggable horizontally: dragging it
+  // re-anchors the replay — the line follows the pointer during the
+  // drag (engine.previewReplayScrub) and on release the session
+  // restarts at the dragged bar (engine.commitReplayScrub) and resumes
+  // playback iff it was playing (the ▶ auto-advance is untouched:
+  // after the commit the timer keeps stepping from the new start).
+  // Ryan 2026-12-06 14:08: the line "卡住了只能上下移動不能左右" —
+  // there was no scrub handler at all: a drag panned the chart
+  // (probe: offset 460 -> 610 on a 150px left drag) while the ✂ only
+  // followed the crosshair price vertically.
+  //
+  // Mirror of the picking effect above (same grab zone, same
+  // pointerdown / window-pointermove / pointerup shape, same
+  // mousedown swallow for the library pan), with three differences:
+  // (1) it only arms when the press is ON the line — a press elsewhere
+  // still pans the chart, so pointerdown / mousedown are swallowed
+  // only on the line; (2) a draw tool / menu / edit owns the press,
+  // not a scrub (same guard as the engine pan tracker); (3) a tap
+  // (no drag) does nothing — the line stays, unlike picking where a
+  // tap moves the line to the tapped bar.
+  //
+  // The scrub target resolves like movePickLine (convertFromPixel →
+  // dataIndex → bar ts), except a drag past the frontier extrapolates
+  // by the interval and clamps to the newest live bar
+  // (engine.getLiveLatestTs): the replay cannot start past live.
+  // A pure vertical drag resolves the same bar, so the line's time
+  // never changes (the ✂ still follows the crosshair vertically —
+  // that is the existing scissors behaviour, not the scrub).
+  useEffect(() => {
+    if (!replay.active || replayPicking) return;
+    const el = containerRef.current;
+    if (!el) return;
+    let downId: number | null = null;
+    let multiTouch = false;
+    let scrubDrag = false;
+    let scrubTs: number | null = null;
+    let wasPlaying = false;
+    /** Bar timestamp under (clientX, clientY), or null. */
+    const resolveScrubTs = (clientX: number, clientY: number) => {
+      const chart = engineRef.current?.getChart();
+      if (!chart) return null;
+      const rect = el.getBoundingClientRect();
+      const last = crosshairRef.current?.getLastPoint() ?? null;
+      const raw = chart.convertFromPixel(
+        [{ x: clientX - rect.left, y: clientY - rect.top }],
+        last?.paneId ? { paneId: last.paneId } : undefined,
+      );
+      const p = Array.isArray(raw) ? raw[0] : raw;
+      const idxRaw = p?.dataIndex;
+      const list = chart.getDataList();
+      if (idxRaw === undefined || list.length === 0) return null;
+      const idx = Math.floor(idxRaw);
+      if (idx < 0) return list[0].timestamp;
+      if (idx < list.length) return list[idx].timestamp;
+      // Past the frontier: extrapolate by the interval, clamped to
+      // the newest live bar.
+      const intervalMs = INTERVAL_MS[intervalRef.current] ?? 0;
+      const lastIdx = list.length - 1;
+      const lastTs = list[lastIdx].timestamp;
+      if (intervalMs <= 0) return lastTs;
+      let ts = lastTs + (idx - lastIdx) * intervalMs;
+      const liveLatest = engineRef.current?.getLiveLatestTs() ?? null;
+      if (liveLatest !== null) ts = Math.min(ts, liveLatest);
+      return ts;
+    };
+    /** Is clientX within the cursor line's grab zone? Same zone as
+     *  the pick line (touch 30px / mouse 20px from the line's x). */
+    const nearCursorLine = (clientX: number, pointerType: string) => {
+      const lineX = engineRef.current?.getReplayCursorX();
+      if (lineX === null || lineX === undefined) return false;
+      const rect = el.getBoundingClientRect();
+      const threshold = pointerType === 'touch' ? 30 : 20;
+      return Math.abs(clientX - rect.left - lineX) <= threshold;
+    };
+    const modeOwnsPress = () => {
+      const m = modeRef.current;
+      return m === 'Drawing' || m === 'ContextMenu' || m === 'Editing';
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (downId !== null) {
+        multiTouch = true;
+        scrubDrag = false;
+        return;
+      }
+      if (modeOwnsPress()) return;
+      if (!nearCursorLine(e.clientX, e.pointerType)) return;
+      downId = e.pointerId;
+      scrubDrag = true;
+      scrubTs = null;
+      wasPlaying = engineRef.current?.isReplayPlaying() ?? false;
+      if (wasPlaying) engineRef.current?.pauseReplay();
+      engineRef.current?.setReplayScrubActive(true);
+      e.stopPropagation();
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (!scrubDrag || downId === null || e.pointerId !== downId) return;
+      const ts = resolveScrubTs(e.clientX, e.clientY);
+      if (ts === null) return;
+      scrubTs = ts;
+      engineRef.current?.previewReplayScrub(ts);
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (downId === null || e.pointerId !== downId) return;
+      const wasMulti = multiTouch;
+      const wasDrag = scrubDrag;
+      const target = scrubTs;
+      const resume = wasPlaying;
+      downId = null;
+      multiTouch = false;
+      scrubDrag = false;
+      scrubTs = null;
+      engineRef.current?.setReplayScrubActive(false);
+      if (!wasDrag) return; // tap near the line: no scrub.
+      if (wasMulti || target === null) {
+        engineRef.current?.cancelReplayScrubPreview();
+        if (resume) engineRef.current?.playReplay();
+        return;
+      }
+      engineRef.current?.commitReplayScrub(target, resume);
+    };
+    const onPointerCancel = (e: PointerEvent) => {
+      if (downId === null || e.pointerId !== downId) return;
+      const resume = wasPlaying;
+      downId = null;
+      multiTouch = false;
+      scrubDrag = false;
+      scrubTs = null;
+      engineRef.current?.setReplayScrubActive(false);
+      engineRef.current?.cancelReplayScrubPreview();
+      if (resume) engineRef.current?.playReplay();
+    };
+    // Swallow mousedown too (same reason as picking): without it the
+    // library starts its pan on mousedown even though pointerdown is
+    // stopped. Only when this press is a scrub (or would be one) —
+    // a press elsewhere must still pan.
+    const onMouseDown = (e: MouseEvent) => {
+      if (scrubDrag) {
+        e.stopPropagation();
+        return;
+      }
+      if (modeOwnsPress()) return;
+      if (nearCursorLine(e.clientX, 'mouse')) e.stopPropagation();
+    };
+    el.addEventListener('pointerdown', onPointerDown, true);
+    el.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('pointerup', onPointerUp, true);
+    window.addEventListener('pointercancel', onPointerCancel, true);
+    return () => {
+      el.removeEventListener('pointerdown', onPointerDown, true);
+      el.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('pointerup', onPointerUp, true);
+      window.removeEventListener('pointercancel', onPointerCancel, true);
+      engineRef.current?.setReplayScrubActive(false);
+    };
+  }, [replay.active, replayPicking, modeRef]);
 
   // ---- symbol / interval switch ----------------------------------------
 

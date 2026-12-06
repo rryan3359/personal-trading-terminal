@@ -57,6 +57,53 @@ const btn =
 const glyphBtn =
   'rounded px-2 py-1 text-base leading-none text-neutral-200 hover:bg-white/10 disabled:opacity-40';
 
+/** Skip-back / skip-forward icons (2026-12-06, Ryan: 上一首／下一首是
+ *  比喻，改用圖案標示）: a short vertical bar + a triangle — the
+ *  standard ⏮ / ⏭ shape as inline SVG (currentColor) so it renders
+ *  identically on every platform (the ⏮/⏭ text glyphs render as
+ *  emoji on some systems). Shared with MobileReplayBar. */
+export function SkipBackIcon() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 16 16"
+      fill="currentColor"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <rect x="2" y="3.5" width="2" height="9" rx="1" />
+      <path
+        d="M13.5 3.5 5.5 8l8 4.5Z"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function SkipForwardIcon() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 16 16"
+      fill="currentColor"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <rect x="12" y="3.5" width="2" height="9" rx="1" />
+      <path
+        d="M2.5 3.5 10.5 8l-8 4.5Z"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 const confirmBtn =
   'whitespace-nowrap rounded bg-[#2962ff] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#1e53e5]';
 
@@ -64,7 +111,7 @@ const confirmBtn =
  * Desktop replay bar — image style (2026-12-05 replay-bar-image-style,
  * Ryan: "就用圖上這幾個就好"). A floating bottom-center overlay,
  * above the time axis / RangeBar (`bottom-8` clears the ~22px time
- * axis). Controls, in order: 上一首 / ▶ play / ⏸ pause / 下一首 /
+ * axis). Controls, in order: ⏮ prev / ▶ play / ⏸ pause / ⏭ next /
  * speed (a `1x` button opening a popup menu, TV-style). ▶ and ⏸ are
  * SEPARATE buttons, not a toggle: ▶ starts (or resumes) playback,
  * ⏸ freezes it; each is disabled when it has nothing to do (▶ while
@@ -152,11 +199,12 @@ export default function ReplayBar(p: ReplayBarProps) {
             type="button"
             data-testid="replay-step-back"
             title="上一首（上一根 K 線）"
-            className={btn}
+            aria-label="上一首（上一根 K 線）"
+            className={`${glyphBtn} inline-flex items-center justify-center`}
             disabled={!replay.canStepBack}
             onClick={p.onStepBack}
           >
-            上一首
+            <SkipBackIcon />
           </button>
           <button
             type="button"
@@ -184,11 +232,12 @@ export default function ReplayBar(p: ReplayBarProps) {
             type="button"
             data-testid="replay-step"
             title="下一首（下一根 K 線）"
-            className={btn}
+            aria-label="下一首（下一根 K 線）"
+            className={`${glyphBtn} inline-flex items-center justify-center`}
             disabled={replay.atEnd}
             onClick={p.onStep}
           >
-            下一首
+            <SkipForwardIcon />
           </button>
           <span ref={speedWrapRef} className="relative">
             <button

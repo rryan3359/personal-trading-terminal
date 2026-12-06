@@ -11,7 +11,7 @@
  *
  * Thumb-friendly (controls h-11 / 44px), single row while active
  * (image style, 2026-12-05 replay-bar-image-style, Ryan: "就用圖
- * 上這幾個就好"): 上一首, ▶ play, ⏸ pause, 下一首, speed, plus
+ * 上這幾個就好"): ⏮ prev, ▶ play, ⏸ pause, ⏭ next, speed, plus
  * a compact ✕ exit button (2026-12-06, Ryan: 補上 — the Toolbar
  * toggle is desktop-only, so mobile needs its own exit). ▶ and
  * ⏸ are SEPARATE buttons, not a toggle: ▶ starts (or resumes)
@@ -35,7 +35,11 @@
  */
 
 import type { ReplayState } from '@/lib/chart-engine';
-import { REPLAY_SPEEDS } from '@/components/ReplayBar';
+import {
+  REPLAY_SPEEDS,
+  SkipBackIcon,
+  SkipForwardIcon,
+} from '@/components/ReplayBar';
 
 export interface MobileReplayBarProps {
   replay: ReplayState;
@@ -113,9 +117,11 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
               data-testid="mobile-replay-step-back"
               onClick={p.onStepBack}
               disabled={!replay.canStepBack}
+              title="上一首（上一根 K 線）"
+              aria-label="上一首（上一根 K 線）"
               className={controlBtn}
             >
-              上一首
+              <SkipBackIcon />
             </button>
             <button
               data-testid="mobile-replay-play"
@@ -141,9 +147,11 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
               data-testid="mobile-replay-step"
               onClick={p.onStep}
               disabled={replay.atEnd}
+              title="下一首（下一根 K 線）"
+              aria-label="下一首（下一根 K 線）"
               className={controlBtn}
             >
-              下一首
+              <SkipForwardIcon />
             </button>
             <select
               data-testid="mobile-replay-speed"
