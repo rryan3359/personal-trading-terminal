@@ -11,30 +11,27 @@
  *
  * Thumb-friendly (controls h-11 / 44px), single row while active
  * (image style, 2026-12-05 replay-bar-image-style, Ryan: "就用圖
- * 上這幾個就好"): 上一首, ▶ play, ⏸ pause, 下一首, speed. ▶ and
+ * 上這幾個就好"): 上一首, ▶ play, ⏸ pause, 下一首, speed, plus
+ * a compact ✕ exit button (2026-12-06, Ryan: 補上 — the Toolbar
+ * toggle is desktop-only, so mobile needs its own exit). ▶ and
  * ⏸ are SEPARATE buttons, not a toggle: ▶ starts (or resumes)
  * playback, ⏸ freezes it; each is disabled when it has nothing
  * to do (▶ while playing or at the end, ⏸ while paused). No time
  * display (the top bar already shows the interval; the replay
- * time lives on the pick line's axis label) and no exit button —
- * exit is the top Toolbar's ⏮ replay button on desktop; see the
- * known gap below. During picking it shows the hint row +
- * 開始重播 confirm + 取消 (the pick line is dragged / tapped
- * into place first).
+ * time lives on the pick line's axis label). Exit calls the same
+ * engine stopReplay() as the desktop Toolbar toggle, so it gets
+ * the fix3 exit fast-path (cached live data, instant restore).
+ * During picking it shows the hint row + 開始重播 confirm +
+ * 取消 (the pick line is dragged / tapped into place first).
  * Speeds come from REPLAY_SPEEDS (ReplayBar) so the two bars can
  * never drift apart. The speed <select> is text-base (16px) so
  * iOS does not auto-zoom on focus (same rule as the 2026-12-05
  * search-zoom fix). Bottom padding mirrors the capsule bar's
  * safe-area + margin so the bar sits the same height.
  *
- * KNOWN GAP (2026-12-05, needs Ryan's call): the mobile chart
- * tab has NO top replay button — the Toolbar is desktop-only
- * (`hidden md:block`) and the mobile entry is the 分析中心格,
- * which is unreachable while this bar occupies the bottom slot.
- * Removing the exit button here leaves mobile with no direct
- * exit from an active replay (only side-effect exits: switching
- * symbol/interval, or reloading the page). The bar is built as
- * specified; the exit path decision is pending.
+ * (2026-12-06: the KNOWN GAP noted here before — mobile had no
+ * direct exit from an active replay — is closed by the ✕ button
+ * above.)
  */
 
 import type { ReplayState } from '@/lib/chart-engine';
@@ -54,6 +51,9 @@ export interface MobileReplayBarProps {
    *  start bar; the button is disabled there via canStepBack. */
   onStepBack: () => void;
   onSpeed: (ms: number) => void;
+  /** Exit the active replay (mobile only — the Toolbar toggle is
+   *  desktop-only). Same engine stopReplay() as desktop. */
+  onExit: () => void;
 }
 
 const controlBtn =
@@ -158,6 +158,15 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
                 </option>
               ))}
             </select>
+            <button
+              data-testid="mobile-replay-exit"
+              onClick={p.onExit}
+              title="退出重播"
+              aria-label="退出重播"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[#2a2e39] text-base text-white"
+            >
+              ✕
+            </button>
           </>
         )}
       </div>

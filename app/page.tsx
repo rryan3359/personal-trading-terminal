@@ -1203,6 +1203,7 @@ export default function Home() {
           onStep={() => chartRef.current?.stepReplay()}
           onStepBack={() => chartRef.current?.stepBackReplay()}
           onSpeed={(ms) => chartRef.current?.setReplaySpeed(ms)}
+          onExit={() => chartRef.current?.stopReplay()}
         />
       ) : (
       <MobileBottomBar
