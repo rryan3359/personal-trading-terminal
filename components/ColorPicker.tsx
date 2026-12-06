@@ -3,13 +3,19 @@
 /**
  * ColorPicker.tsx — TradingView-style color picker.
  *
- * 10-column color grid (COLOR_PALETTE_GRID) + a custom color swatch
- * (input[type=color]) + an opacity slider with a percent input.
- * Controlled: the parent owns color (hex) and opacity (0–1) and applies
- * them. Shared by the floating edit bar (Phase 1) and the settings
- * dialog (Phase 2).
+ * 10-column color grid (COLOR_PALETTE_GRID) + a custom color hex text
+ * input + an opacity slider with a percent input. Controlled: the
+ * parent owns color (hex) and opacity (0–1) and applies them. Shared
+ * by the floating edit bar (Phase 1) and the settings dialog (Phase 2).
+ *
+ * No <input type="color"> anywhere in this component: the native
+ * browser HSV picker is deliberately never opened (Ryan 2026-12-07:
+ * pick colours from the palette grid, type a hex for a custom colour).
+ * The hex input applies a valid #rgb / #rrggbb on Enter or blur and
+ * reverts to the current colour when the text is invalid.
  */
 
+import { useState } from 'react';
 import { COLOR_PALETTE_GRID } from '@/lib/chart-config';
 
 export interface ColorPickerProps {
@@ -30,6 +36,17 @@ export interface ColorPickerProps {
   frosted?: boolean;
 }
 
+/** Normalise a hex string to lowercase #rrggbb, or null when invalid. */
+function normaliseHex(raw: string): string | null {
+  const m = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.exec(raw.trim());
+  if (!m) return null;
+  const h = m[1].toLowerCase();
+  if (h.length === 3) {
+    return `#${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}`;
+  }
+  return `#${h}`;
+}
+
 export default function ColorPicker({
   color,
   opacity = 1,
@@ -42,6 +59,26 @@ export default function ColorPicker({
 }: ColorPickerProps) {
   const pct = Math.round(opacity * 100);
   const lower = color.toLowerCase();
+  const [hexDraft, setHexDraft] = useState(lower);
+  const [lastColor, setLastColor] = useState(lower);
+  // A swatch click (or any external colour change) resets the draft.
+  // Render-time adjustment (React docs: adjusting state when a prop
+  // changes) — no effect, so no cascading render.
+  if (lower !== lastColor) {
+    setLastColor(lower);
+    setHexDraft(lower);
+  }
+
+  const commitHex = () => {
+    const next = normaliseHex(hexDraft);
+    if (next === null) {
+      // Invalid input never breaks the picker: revert to current colour.
+      setHexDraft(lower);
+      return;
+    }
+    if (next !== lower) onColorChange(next);
+    else setHexDraft(lower);
+  };
 
   return (
     <div
@@ -64,16 +101,29 @@ export default function ColorPicker({
         ))}
       </div>
       <div className="mt-2 flex items-center gap-2">
-        <input
-          type="color"
-          value={lower.startsWith('#') && lower.length === 7 ? lower : '#2962ff'}
-          onChange={(e) => onColorChange(e.target.value)}
-          title="自訂顏色"
-          aria-label="自訂顏色"
-          className="h-6 w-8 cursor-pointer bg-transparent p-0"
+        <span
+          title="目前顏色"
+          aria-label="目前顏色"
+          className="h-6 w-8 shrink-0 rounded-[3px] border border-white/10"
+          style={{ backgroundColor: lower.startsWith('#') ? lower : '#2962ff' }}
         />
         <span className="text-[#b2b5be]">自訂色</span>
-        <span className="ml-auto font-mono uppercase">{lower}</span>
+        <input
+          type="text"
+          value={hexDraft}
+          onChange={(e) => setHexDraft(e.target.value)}
+          onBlur={commitHex}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+            if (e.key === 'Escape') setHexDraft(lower);
+          }}
+          title="自訂顏色（輸入色碼，例如 #EF6C00）"
+          aria-label="自訂顏色色碼"
+          spellCheck={false}
+          autoComplete="off"
+          placeholder="#RRGGBB"
+          className="ml-auto w-[86px] rounded border border-[#2a2e39] bg-[#000000] px-1 py-0.5 font-mono uppercase text-[#d1d4dc] outline-none focus:border-[#2962ff]"
+        />
       </div>
       {showOpacity && (
       <div className="mt-2 flex items-center gap-2">

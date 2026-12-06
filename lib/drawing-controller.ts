@@ -1725,9 +1725,21 @@ export function createDrawingController(
     if (!chart) return;
     const main = chart.getOverlays({ id: mainId })[0];
     if (!main || main.name === TEXT_ANNOTATION_NAME) return;
+    const annId = textAnnotationId(mainId);
+    // Rectangles render their own in-box label (registerRectangleOverlay),
+    // so they must never get a companion textAnnotation: the companion
+    // is anchored at the midpoint timestamp/value, which converts to a
+    // pixel ~5px off the in-box label's exact pixel-centre anchor
+    // (bar-slot quantisation of the time axis), so the same string was
+    // drawn twice 5px apart and the glyphs overlapped ('O9B' repro,
+    // 2026-12-07). Remove a stale companion left by the old behaviour.
+    if (main.name === 'rectangle') {
+      const stale = chart.getOverlays({ id: annId })[0];
+      if (stale) chart.removeOverlay({ id: annId });
+      return;
+    }
     const ext = (main.extendData ?? {}) as Record<string, unknown>;
     const text = parseOverlayText(ext.text);
-    const annId = textAnnotationId(mainId);
     const existing = chart.getOverlays({ id: annId })[0];
     if (!text) {
       if (existing) chart.removeOverlay({ id: annId });
