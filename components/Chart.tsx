@@ -1440,9 +1440,15 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   // anchored at the start bar) is draggable horizontally: dragging it
   // re-anchors the replay — the line follows the pointer during the
   // drag (engine.previewReplayScrub) and on release the session
-  // restarts at the dragged bar (engine.commitReplayScrub) and resumes
-  // playback iff it was playing (the ▶ auto-advance is untouched:
-  // after the commit the timer keeps stepping from the new start).
+  // re-anchors at the dragged bar (engine.commitReplayScrub) and
+  // resumes playback iff it was playing (the ▶ auto-advance is
+  // untouched: after the commit the timer keeps stepping from the
+  // new start). Fix2 (2026-12-06): the commit is IN PLACE for
+  // backward drags (the getBars scrub fast-path truncates the
+  // chart's data and grows the offset, so the dragged bar's pixel x
+  // never moves — the old full-restart re-centred it mid-chart and
+  // the line "snapped back", live 2026-12-06 15:17); forward drags
+  // still reload, anchored on the release x passed to the commit.
   // Ryan 2026-12-06 14:08: the line "卡住了只能上下移動不能左右" —
   // there was no scrub handler at all: a drag panned the chart
   // (probe: offset 460 -> 610 on a 150px left drag) while the ✂ only
@@ -1555,7 +1561,17 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         if (resume) engineRef.current?.playReplay();
         return;
       }
-      engineRef.current?.commitReplayScrub(target, resume);
+      // The release pixel x is the anchor for a forward scrub (the
+      // bar is past the frontier, so the commit needs the init load
+      // — the load lands the new start bar on this x instead of
+      // mid-chart). Backward commits ignore it: the in-place
+      // fast-path holds the bar's x by growing the offset.
+      const rect = el.getBoundingClientRect();
+      engineRef.current?.commitReplayScrub(
+        target,
+        resume,
+        e.clientX - rect.left,
+      );
     };
     const onPointerCancel = (e: PointerEvent) => {
       if (downId === null || e.pointerId !== downId) return;

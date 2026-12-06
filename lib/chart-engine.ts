@@ -201,15 +201,20 @@ export interface ChartEngine {
    *  the pan tracker down while a scrub drag is in flight;
    *  previewReplayScrub moves ONLY the line (drag feedback);
    *  cancelReplayScrubPreview puts it back on the start bar;
-   *  commitReplayScrub restarts the replay at the dragged bar and
-   *  resumes playback iff it was playing; getLiveLatestTs is the
-   *  newest live bar (forward-drag clamp); isReplayPlaying is the
-   *  timer state (drag-start snapshot, no stale closure). */
+   *  commitReplayScrub re-anchors the replay at the dragged bar and
+   *  resumes playback iff it was playing — backward drags are served
+   *  in place (getBars scrub fast-path, fix2) so the dragged bar's
+   *  pixel x never moves; forward drags past the frontier still
+   *  need the init load, and `anchorX` (the release pixel x) lands
+   *  the new start bar exactly there instead of mid-chart.
+   *  getLiveLatestTs is the newest live bar (forward-drag clamp);
+   *  isReplayPlaying is the timer state (drag-start snapshot, no
+   *  stale closure). */
   getReplayCursorX: () => number | null;
   setReplayScrubActive: (active: boolean) => void;
   previewReplayScrub: (ts: number) => void;
   cancelReplayScrubPreview: () => void;
-  commitReplayScrub: (ts: number, resume: boolean) => void;
+  commitReplayScrub: (ts: number, resume: boolean, anchorX?: number) => void;
   getLiveLatestTs: () => number | null;
   isReplayPlaying: () => boolean;
   dispose: () => void;
@@ -425,6 +430,30 @@ export function createChartEngine(
     list: KLineData[];
     removed: KLineData;
   } | null = null;
+  /** Scrub-commit stash (2026-12-06 replay-scrub-fix2): a backward
+   *  scrub's truncated chart data (bars <= the dragged bar) plus
+   *  the removed bars after it, in order. Same idea as the
+   *  step-back stash: klinecharts v10 has no API to remove bars,
+   *  so the commit re-runs the init load and the getBars fast-path
+   *  serves this stash instead of fetching. The removed bars go
+   *  back to the FRONT of the forward buffer (in place), so
+   *  playback continues from the dragged bar. Consumed exactly
+   *  once, synchronously, in getBars; cleared by resetReplayState. */
+  let replayScrubStash: {
+    list: KLineData[];
+    removed: KLineData[];
+  } | null = null;
+  /** Forward-scrub anchor (2026-12-06 replay-scrub-fix2): the
+   *  release pixel x of a scrub drag that went past the frontier.
+   *  The bar is not in the chart yet, so the commit still needs
+   *  the init load — but the load must NOT re-centre the start bar
+   *  mid-chart (seedReplayOffset): after the load,
+   *  applyScrubAnchor lands the new start bar exactly on this x.
+   *  skipSeedReplayOffsetOnce suppresses the seed for that one
+   *  load. Both are cleared by resetReplayState and by the load
+   *  itself, so a stale anchor never applies to another session. */
+  let pendingScrubAnchorX: number | null = null;
+  let skipSeedReplayOffsetOnce = false;
   /** Right-space budget for replay (2026-12-05 replay-music-player):
    *  compensateReplayScroll absorbs each appended bar by shrinking
    *  the offset, but the init load only leaves ~80px (8 bars) of
@@ -559,8 +588,9 @@ export function createChartEngine(
     });
   /** TV-style replay marker (2026-12-05 replay-line-tv): a FIXED blue
    *  vertical line at the replay START bar (`replayCursor`), a blue
-   *  `重播：週五 2026-12-04 20:05` pill on the time axis (the start
-   *  time), and a scissors glyph that follows the crosshair (else the
+   *  `重播：週五 2026-12-04 20:05` pill on the time axis (the current
+   *  replay time — the frontier, which is the start bar at session
+   *  start; it advances with every step, see syncReplayScissors),
    *  last replay bar's close). One custom `replayCursor` overlay
    *  (registered in lib/chart-theme.ts), NOT a drawing — never
    *  persisted, never selectable (`lock: true`), never in the object
@@ -574,8 +604,20 @@ export function createChartEngine(
   let replayLastClose: number | null = null;
   /** Crosshair's price while it is over the main pane, else null. */
   let replayCrosshairValue: number | null = null;
-  /** Fixed label text for the session (the start bar's time). */
+  /** Label text for the time-axis pill: the CURRENT replay time
+   *  (the frontier, replayLastTs), NOT the start bar — Ryan
+   *  2026-12-06 15:17: the pill stayed on the anchor time while
+   *  the replay played / stepped. Updated on every frontier move
+   *  (stepOnce / step-back / scrub commit) via syncReplayScissors.
+   *  At session start the frontier IS the start bar, so the pill
+   *  initially shows the start time (and a scrub commit re-anchors
+   *  it to the new start, which is also the new frontier). */
   let replayLabelText = '';
+  /** Last label pushed into the overlay (dedup for
+   *  syncReplayScissors: the scissors y alone cannot dedup, a
+   *  frontier step can leave the glyph on the same pixel row
+   *  while the time still changes). */
+  let lastReplayLabelText: string | null = null;
   /** Latest crosshair event awaiting the coalesced scissors update. */
   let pendingReplayCrosshair: unknown = undefined;
   /** Last scissors pixel y (dedup: skip the overlay update when the
@@ -754,18 +796,91 @@ export function createChartEngine(
     if (replayCursor === null) return;
     previewReplayScrub(replayCursor);
   };
-  /** Commit a scrub drag: restart the replay at the dragged bar and
-   *  resume playback iff it was playing before the drag. No-op when
-   *  no replay is active. A drag that went nowhere (same bar — e.g. a
-   *  pure vertical drag) skips the restart but still resumes: without
-   *  this the replay would stay paused after a vertical drag that
-   *  started while playing. Reuses startReplay, so the fix2/fix3 exit
-   *  machinery (live offset round-trip, exit stash) behaves exactly
-   *  like a fresh start. */
-  const commitReplayScrub = (ts: number, resume: boolean) => {
-    if (replayCursor === null) return;
-    if (ts !== replayCursor) startReplay(ts);
+  /** Commit a scrub drag: re-anchor the replay at the dragged bar
+   *  and resume playback iff it was playing before the drag. No-op
+   *  when no replay is active. A drag that went nowhere (same bar
+   *  — e.g. a pure vertical drag) skips the re-anchor but still
+   *  resumes: without this the replay would stay paused after a
+   *  vertical drag that started while playing.
+   *
+   *  BACKWARD (ts <= the frontier, fix2 2026-12-06): the bar is
+   *  already in the chart, so the commit is served IN PLACE — the
+   *  chart's data is truncated to ts via the getBars scrub
+   *  fast-path and the offset grows by the removed bars' width,
+   *  which holds the dragged bar's pixel x exactly (the mirror of
+   *  compensateReplayScroll / the step-back offset rule). The
+   *  previous version re-ran the full startReplay init load, whose
+   *  seedReplayOffset re-centred the new start bar mid-chart: the
+   *  line "snapped back" to its old x and the content shifted by
+   *  the drag distance (live 2026-12-06 15:17), and the init load
+   *  also re-fit the price axis (the ~1s "zoomed layout" flash).
+   *  No init load here means no re-seed, no re-fit, no flash.
+   *
+   *  FORWARD (ts past the frontier): the bar is not in the chart
+   *  yet, so the init load is still needed — startReplay with the
+   *  release pixel x as the anchor (see pendingScrubAnchorX):
+   *  the load skips the seed and lands the new start bar exactly
+   *  on the dragged x instead of mid-chart. */
+  const commitReplayScrub = (ts: number, resume: boolean, anchorX?: number) => {
+    if (replayCursor === null || !chart) return;
+    if (ts === replayCursor) {
+      if (resume) playReplay();
+      return;
+    }
+    if (replayLastTs !== null && ts <= replayLastTs) {
+      const list = chart.getDataList();
+      const idx = list.findIndex((b) => b.timestamp === ts);
+      if (idx >= 0) {
+        replayCursor = ts;
+        replayScrubStash = {
+          list: list.slice(0, idx + 1),
+          removed: list.slice(idx + 1),
+        };
+        reloadData();
+        if (resume) playReplay();
+        return;
+      }
+      // Defensive: the bar is not in the chart after all — fall
+      // through to the init-load path below.
+    }
+    startReplay(ts, { anchorX });
     if (resume) playReplay();
+  };
+  /** Land a forward-scrub start bar on its dragged pixel x (see
+   *  pendingScrubAnchorX): after the init load, measure the new
+   *  start bar's x and shift the offset by the difference. Growing
+   *  the offset moves bars left (the step-back rule), so a positive
+   *  delta (line too far right) grows it. Runs in the same load
+   *  task as the seed skip, so no intermediate frame is painted.
+   *  Always clears the flags, even on failure. */
+  const applyScrubAnchor = () => {
+    const anchorX = pendingScrubAnchorX;
+    pendingScrubAnchorX = null;
+    skipSeedReplayOffsetOnce = false;
+    if (
+      anchorX === null ||
+      replayCursor === null ||
+      replayLastClose === null ||
+      !chart
+    )
+      return;
+    try {
+      const coord = chart.convertToPixel({
+        timestamp: replayCursor,
+        value: replayLastClose,
+      });
+      const c = Array.isArray(coord) ? coord[0] : coord;
+      const x = c?.x;
+      if (typeof x !== 'number' || !Number.isFinite(x)) return;
+      const delta = x - anchorX;
+      if (delta !== 0) {
+        chart.setOffsetRightDistance(
+          chart.getOffsetRightDistance() + delta,
+        );
+      }
+    } catch {
+      // Leave the seeded view; the session state is still correct.
+    }
   };
   /** Latest live bar's timestamp, from the fix3 exit stash (the live
    *  data cached at replay start). A forward scrub drag is clamped
@@ -780,8 +895,9 @@ export function createChartEngine(
    *  owns the timer, so Chart never reads a stale closure). */
   const isReplayPlaying = (): boolean => replayTimer !== null;
   /** Push the current scissors price into the overlay (deduped on the
-   *  pixel row). The price is the crosshair's while it is over the
-   *  main pane, else the last replay bar's close. */
+   *  pixel row AND the label: the price is the crosshair's while it
+   *  is over the main pane, else the last replay bar's close; the
+   *  label is the current frontier time — see replayLabelText). */
   const syncReplayScissors = () => {
     if (replayCursorOverlayId === null || !chart) return;
     // The controller's last point is null exactly when the mouse is
@@ -800,8 +916,16 @@ export function createChartEngine(
     const c = Array.isArray(coord) ? coord[0] : coord;
     const y = c?.y;
     if (typeof y !== 'number' || !Number.isFinite(y)) return;
-    if (y === lastScissorsPixelY) return;
+    // The pill follows the frontier: refresh the label from the
+    // current frontier time before the dedup check, so a step that
+    // leaves the glyph on the same pixel row still pushes the new
+    // time (a flat close would otherwise freeze the pill).
+    const labelTs = replayLastTs ?? replayCursor;
+    if (labelTs !== null) replayLabelText = formatReplayTime(labelTs);
+    if (y === lastScissorsPixelY && replayLabelText === lastReplayLabelText)
+      return;
     lastScissorsPixelY = y;
+    lastReplayLabelText = replayLabelText;
     const ext: ReplayCursorExtendData = {
       labelText: replayLabelText,
       scissorsValue: value,
@@ -849,6 +973,7 @@ export function createChartEngine(
   const createReplayCursorLine = (startClose: number) => {
     if (replayCursor === null || !chart) return;
     replayLabelText = formatReplayTime(replayCursor);
+    lastReplayLabelText = replayLabelText;
     replayLastClose = startClose;
     replayCrosshairValue = null;
     lastScissorsPixelY = null;
@@ -1741,6 +1866,65 @@ export function createChartEngine(
           return;
         }
       }
+      // ---- scrub-commit fast path (2026-12-06 replay-scrub-fix2) ----
+      // commitReplayScrub stashed the chart's own data truncated to
+      // the dragged bar, plus the removed bars after it; serve it
+      // directly (no network) and re-anchor the session in place.
+      // Fully synchronous (no await before the return), so the
+      // commit is one atomic view update. Deliberately skips the
+      // rest of the init branch: no onInitLoad (no drawing restore
+      // — the replay cursor overlay must survive), no
+      // fetchReplayPage (the buffer stays valid, with the removed
+      // bars unshifted to its front), no createReplayCursorLine
+      // (the overlay already exists — re-creating it would leak a
+      // duplicate) and, crucially, NO seedReplayOffset (the
+      // re-centring that made the line "snap back" to mid-chart
+      // and shifted the content by the drag distance, live
+      // 2026-12-06 15:17) and no data replacement (no price-axis
+      // re-fit flash).
+      // Offset: removing N bars shifts every remaining bar N *
+      // barSpace to the right (see the step-back comment), so grow
+      // the offset by N * barSpace to hold the dragged bar's pixel
+      // x — the mirror of compensateReplayScroll.
+      if (type === 'init' && replayScrubStash !== null) {
+        const stash = replayScrubStash;
+        replayScrubStash = null;
+        if (replayCursor === null || stash.list.length === 0) {
+          // Replay ended between the stash and the load (a symbol
+          // switch clears the stash in resetReplayState, so this
+          // is defensive only): fall through to the normal fetch.
+        } else {
+          const list = stash.list;
+          const removed = stash.removed;
+          replayLastTs = list[list.length - 1].timestamp;
+          replayLastClose = list[list.length - 1].close;
+          // In place: an in-flight fetchReplayPage pushes to this
+          // same array, so never reassign it.
+          replayBuffer.unshift(...removed);
+          callback(list, { backward: false, forward: true });
+          if (chart && removed.length > 0) {
+            const barSpace = chart.getBarSpace().bar;
+            if (barSpace > 0) {
+              chart.setOffsetRightDistance(
+                chart.getOffsetRightDistance() + removed.length * barSpace,
+              );
+            }
+          }
+          // Move the cursor line to the new start bar (the preview
+          // already put the point here; this makes it exact) and
+          // refresh the pill to the new frontier time.
+          if (replayCursorOverlayId !== null && chart) {
+            chart.overrideOverlay({
+              id: replayCursorOverlayId,
+              points: [{ timestamp: replayCursor, value: replayLastClose }],
+            });
+          }
+          syncReplayScissors();
+          opts.onLastKline(list[list.length - 1]);
+          emitReplay();
+          return;
+        }
+      }
       // ---- exit-restore fast path (2026-12-06
       // replay-exit-offset-fix3) ----
       // stopReplay stashed the pre-replay live data; serve it
@@ -1866,8 +2050,12 @@ export function createChartEngine(
           // seedReplayOffset) so the fixed start line survives
           // dozens of appended bars instead of ~8. Runs before
           // onInitLoad / createReplayCursorLine so the marker is
-          // created at its final position.
-          if (replayCursor !== null) seedReplayOffset();
+          // created at its final position. Skipped for a forward
+          // scrub commit (skipSeedReplayOffsetOnce): the load must
+          // not re-centre the start bar mid-chart — applyScrubAnchor
+          // below lands it on the dragged x instead.
+          if (replayCursor !== null && !skipSeedReplayOffsetOnce)
+            seedReplayOffset();
           opts.onInitLoad();
           // (Re)create the TV-style replay marker AFTER the init-load
           // restoreDrawings wipe (see createReplayCursorLine): fixed
@@ -1875,6 +2063,10 @@ export function createChartEngine(
           if (replayCursor !== null && replayLastTs !== null) {
             createReplayCursorLine(klines[klines.length - 1].close);
           }
+          // Forward scrub commit: land the new start bar on its
+          // dragged pixel x (see pendingScrubAnchorX). No-op unless
+          // a scrub anchor is pending.
+          if (replayCursor !== null) applyScrubAnchor();
           // fix2: exit restore, last write (see pendingExitRestore).
           // No-op unless a replay just exited (replayCursor null +
           // flag set) — the replay's own init load is unaffected.
@@ -1900,6 +2092,10 @@ export function createChartEngine(
         // pending restore behind (the next load would otherwise
         // apply an offset saved for a dead session).
         applyPendingExitRestore();
+        // fix2 (scrub fix2): same for a failed scrub load — a stale
+        // anchor must never land a later session's start bar.
+        pendingScrubAnchorX = null;
+        skipSeedReplayOffsetOnce = false;
       }
     },
     subscribeBar: ({ callback }) => {
@@ -2000,7 +2196,11 @@ export function createChartEngine(
     replayLastClose = null;
     replayCrosshairValue = null;
     replayLabelText = '';
+    lastReplayLabelText = null;
     replayStepBackStash = null;
+    replayScrubStash = null;
+    pendingScrubAnchorX = null;
+    skipSeedReplayOffsetOnce = false;
     replayOffsetSeeded = false;
     removeReplayCursorLine();
     removePickLine();
@@ -2131,7 +2331,7 @@ export function createChartEngine(
     if (replayTimer !== null) startTimer();
     emitReplay();
   };
-  const startReplay = (ts: number) => {
+  const startReplay = (ts: number, scrub?: { anchorX?: number }) => {
     if (!chart) return;
     // fix3: cache the live data before the replay init load
     // truncates it (see replayExitStash). Only on a fresh start —
@@ -2180,6 +2380,15 @@ export function createChartEngine(
     // now, and applyPendingExitRestore is guarded by replayCursor
     // anyway; clearing here keeps the flag's meaning exact.
     pendingExitRestore = null;
+    // fix2 (scrub fix2): a forward scrub commit passes its release
+    // pixel x — the init load must skip the mid-chart seed and
+    // land the new start bar on the dragged x (see
+    // pendingScrubAnchorX / applyScrubAnchor). Set AFTER
+    // resetReplayState, which clears these flags.
+    if (scrub?.anchorX !== undefined && scrub.anchorX !== null) {
+      pendingScrubAnchorX = scrub.anchorX;
+      skipSeedReplayOffsetOnce = true;
+    }
     emitReplay();
     reloadData();
   };
