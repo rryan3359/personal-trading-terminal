@@ -438,6 +438,16 @@ export default function OverlaySettingsDialog({
   );
   /** Grid divisions editor text; committed on blur (clamped 1–8). */
   const [gridText, setGridText] = useState(String(initial.gannGrid));
+  /** ColorPicker open state for the rows that used to be raw
+   *  <input type="color"> (Ryan 2026-12-07: every picker is the
+   *  palette-grid + hex-input ColorPicker). Each row is a swatch
+   *  button that toggles its picker below the row. */
+  const [fillPickerOpen, setFillPickerOpen] = useState(false);
+  const [openFibColor, setOpenFibColor] = useState<number | null>(null);
+  const [openPosColor, setOpenPosColor] = useState<'tp' | 'sl' | null>(
+    null,
+  );
+  const [textPickerOpen, setTextPickerOpen] = useState(false);
   const commitGrid = () => {
     const n = Math.floor(Number(gridText));
     if (!Number.isFinite(n)) {
@@ -581,16 +591,26 @@ export default function OverlaySettingsDialog({
     <div>
       <label className={FIELD_LABEL}>填色顏色</label>
       <div className="flex items-center gap-2">
-        <input
-          type="color"
-          value={draft.fillColor ?? draft.color}
-          onChange={(e) => patch({ fillColor: e.target.value })}
-          className="h-6 w-8 cursor-pointer bg-transparent p-0"
+        <button
+          type="button"
           data-testid="dialog-fill-color"
-        />
-        <span className="font-mono text-xs uppercase">
-          {draft.fillColor ?? draft.color}
-        </span>
+          onClick={() => setFillPickerOpen((v) => !v)}
+          aria-label={`填色顏色：${draft.fillColor ?? draft.color}`}
+          aria-expanded={fillPickerOpen}
+          className={`flex items-center gap-2 rounded border px-2 py-1 ${
+            fillPickerOpen
+              ? 'border-[#2962ff] bg-[#2962ff]/20'
+              : 'border-[#2a2e39] hover:bg-white/5'
+          }`}
+        >
+          <span
+            className="block h-5 w-5 rounded-[3px] border border-white/20"
+            style={{ backgroundColor: draft.fillColor ?? draft.color }}
+          />
+          <span className="font-mono text-xs uppercase">
+            {draft.fillColor ?? draft.color}
+          </span>
+        </button>
         {draft.fillColor !== null && (
           <button
             onClick={() => patch({ fillColor: null })}
@@ -600,6 +620,15 @@ export default function OverlaySettingsDialog({
           </button>
         )}
       </div>
+      {fillPickerOpen && (
+        <div className="mt-2">
+          <ColorPicker
+            color={draft.fillColor ?? draft.color}
+            showOpacity={false}
+            onColorChange={(c) => patch({ fillColor: c })}
+          />
+        </div>
+      )}
       {draft.fillColor === null && (
         <p className="mt-1 text-xs leading-relaxed text-[#787b86]">
           目前跟隨線條顏色。
@@ -1114,49 +1143,80 @@ export default function OverlaySettingsDialog({
                       <div>
                         <span className={FIELD_LABEL}>各層級線色</span>
                         <div className="space-y-1">
-                          {draft.fibLevels.map((level, i) => (
-                            <div
-                              key={`${level}-${i}`}
-                              className={`flex items-center gap-2 ${
-                                draft.fibLevelEnabled[i] === false
-                                  ? 'opacity-40'
-                                  : ''
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                title="顯示此層級"
-                                aria-label={`顯示層級 ${level}`}
-                                checked={
-                                  draft.fibLevelEnabled[i] !== false
-                                }
-                                onChange={(e) => {
-                                  const next = [...draft.fibLevelEnabled];
-                                  next[i] = e.target.checked;
-                                  patch({ fibLevelEnabled: next });
-                                }}
-                                className="accent-[#2962ff]"
-                              />
-                              <span className="w-16 text-xs text-[#b2b5be]">
-                                {isTimeZones
-                                  ? `×${level}`
-                                  : `${(level * 100).toFixed(1)}%`}
-                              </span>
-                              <input
-                                type="color"
-                                value={draft.fibLevelColors[i] ?? '#787b86'}
-                                onChange={(e) => {
-                                  const next = [...draft.fibLevelColors];
-                                  next[i] = e.target.value;
-                                  patch({ fibLevelColors: next });
-                                }}
-                                className="h-6 w-8 cursor-pointer bg-transparent p-0"
-                              />
-                              <span className="font-mono text-xs uppercase">
-                                {draft.fibLevelColors[i] ?? '#787b86'}
-                              </span>
-                            </div>
-                          ))}
+                          {draft.fibLevels.map((level, i) => {
+                            const levelColor =
+                              draft.fibLevelColors[i] ?? '#787b86';
+                            const colorOpen = openFibColor === i;
+                            return (
+                              <div key={`${level}-${i}`}>
+                                <div
+                                  className={`flex items-center gap-2 ${
+                                    draft.fibLevelEnabled[i] === false
+                                      ? 'opacity-40'
+                                      : ''
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    title="顯示此層級"
+                                    aria-label={`顯示層級 ${level}`}
+                                    checked={
+                                      draft.fibLevelEnabled[i] !== false
+                                    }
+                                    onChange={(e) => {
+                                      const next = [...draft.fibLevelEnabled];
+                                      next[i] = e.target.checked;
+                                      patch({ fibLevelEnabled: next });
+                                    }}
+                                    className="accent-[#2962ff]"
+                                  />
+                                  <span className="w-16 text-xs text-[#b2b5be]">
+                                    {isTimeZones
+                                      ? `×${level}`
+                                      : `${(level * 100).toFixed(1)}%`}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setOpenFibColor(colorOpen ? null : i)
+                                    }
+                                    aria-label={`層級 ${level} 線色：${levelColor}`}
+                                    aria-expanded={colorOpen}
+                                    className={`flex items-center gap-2 rounded border px-2 py-1 ${
+                                      colorOpen
+                                        ? 'border-[#2962ff] bg-[#2962ff]/20'
+                                        : 'border-[#2a2e39] hover:bg-white/5'
+                                    }`}
+                                  >
+                                    <span
+                                      className="block h-5 w-5 rounded-[3px] border border-white/20"
+                                      style={{
+                                        backgroundColor: levelColor,
+                                      }}
+                                    />
+                                    <span className="font-mono text-xs uppercase">
+                                      {levelColor}
+                                    </span>
+                                  </button>
+                                </div>
+                                {colorOpen && (
+                                  <div className="mt-1">
+                                    <ColorPicker
+                                      color={levelColor}
+                                      showOpacity={false}
+                                      onColorChange={(c) => {
+                                        const next = [
+                                          ...draft.fibLevelColors,
+                                        ];
+                                        next[i] = c;
+                                        patch({ fibLevelColors: next });
+                                      }}
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                         <p className="mt-1 text-xs leading-relaxed text-[#787b86]">
                           取消勾選只隱藏該層級的線，數值與顏色會保留。
@@ -1452,27 +1512,78 @@ export default function OverlaySettingsDialog({
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className={FIELD_LABEL}>目標顏色</label>
-                      <input
-                        type="color"
-                        value={draft.posProfitColor}
-                        onChange={(e) =>
-                          patch({ posProfitColor: e.target.value })
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenPosColor(
+                            openPosColor === 'tp' ? null : 'tp',
+                          )
                         }
-                        className="h-8 w-10 cursor-pointer bg-transparent p-0"
-                      />
+                        aria-label={`目標顏色：${draft.posProfitColor}`}
+                        aria-expanded={openPosColor === 'tp'}
+                        className={`flex items-center gap-2 rounded border px-2 py-1 ${
+                          openPosColor === 'tp'
+                            ? 'border-[#2962ff] bg-[#2962ff]/20'
+                            : 'border-[#2a2e39] hover:bg-white/5'
+                        }`}
+                      >
+                        <span
+                          className="block h-5 w-5 rounded-[3px] border border-white/20"
+                          style={{
+                            backgroundColor: draft.posProfitColor,
+                          }}
+                        />
+                        <span className="font-mono text-xs uppercase">
+                          {draft.posProfitColor}
+                        </span>
+                      </button>
                     </div>
                     <div>
                       <label className={FIELD_LABEL}>停損顏色</label>
-                      <input
-                        type="color"
-                        value={draft.posRiskColor}
-                        onChange={(e) =>
-                          patch({ posRiskColor: e.target.value })
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenPosColor(
+                            openPosColor === 'sl' ? null : 'sl',
+                          )
                         }
-                        className="h-8 w-10 cursor-pointer bg-transparent p-0"
-                      />
+                        aria-label={`停損顏色：${draft.posRiskColor}`}
+                        aria-expanded={openPosColor === 'sl'}
+                        className={`flex items-center gap-2 rounded border px-2 py-1 ${
+                          openPosColor === 'sl'
+                            ? 'border-[#2962ff] bg-[#2962ff]/20'
+                            : 'border-[#2a2e39] hover:bg-white/5'
+                        }`}
+                      >
+                        <span
+                          className="block h-5 w-5 rounded-[3px] border border-white/20"
+                          style={{ backgroundColor: draft.posRiskColor }}
+                        />
+                        <span className="font-mono text-xs uppercase">
+                          {draft.posRiskColor}
+                        </span>
+                      </button>
                     </div>
                   </div>
+                  {openPosColor !== null && (
+                    <div className="mt-2">
+                      <ColorPicker
+                        color={
+                          openPosColor === 'tp'
+                            ? draft.posProfitColor
+                            : draft.posRiskColor
+                        }
+                        showOpacity={false}
+                        onColorChange={(c) =>
+                          patch(
+                            openPosColor === 'tp'
+                              ? { posProfitColor: c }
+                              : { posRiskColor: c },
+                          )
+                        }
+                      />
+                    </div>
+                  )}
                   <div>
                     <label className={FIELD_LABEL}>文字大小</label>
                     <select
@@ -1531,64 +1642,90 @@ export default function OverlaySettingsDialog({
                 />
                 顯示文字
               </label>
-              <div className="flex items-end gap-2">
-                <div>
-                  <label className={FIELD_LABEL}>文字顏色</label>
-                  <input
-                    type="color"
-                    value={draft.text?.color ?? '#d1d4dc'}
+              <div>
+                <div className="flex items-end gap-2">
+                  <div>
+                    <label className={FIELD_LABEL}>文字顏色</label>
+                    <button
+                      type="button"
+                      disabled={draft.text === null}
+                      onClick={() => setTextPickerOpen((v) => !v)}
+                      aria-label={`文字顏色：${draft.text?.color ?? '#d1d4dc'}`}
+                      aria-expanded={textPickerOpen}
+                      className={`flex items-center gap-2 rounded border px-2 py-1 disabled:opacity-30 ${
+                        textPickerOpen
+                          ? 'border-[#2962ff] bg-[#2962ff]/20'
+                          : 'border-[#2a2e39] hover:bg-white/5'
+                      }`}
+                    >
+                      <span
+                        className="block h-5 w-5 rounded-[3px] border border-white/20"
+                        style={{
+                          backgroundColor: draft.text?.color ?? '#d1d4dc',
+                        }}
+                      />
+                      <span className="font-mono text-xs uppercase">
+                        {draft.text?.color ?? '#d1d4dc'}
+                      </span>
+                    </button>
+                  </div>
+                  <div>
+                    <label className={FIELD_LABEL}>字號</label>
+                    <select
+                      value={draft.text?.size ?? 12}
+                      disabled={draft.text === null}
+                      onChange={(e) =>
+                        patchText({ size: Number(e.target.value) })
+                      }
+                      className={SELECT}
+                    >
+                      {TEXT_SIZES.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    title="粗體"
+                    aria-label="粗體"
                     disabled={draft.text === null}
-                    onChange={(e) => patchText({ color: e.target.value })}
-                    className="h-8 w-10 cursor-pointer bg-transparent p-0 disabled:opacity-30"
-                  />
-                </div>
-                <div>
-                  <label className={FIELD_LABEL}>字號</label>
-                  <select
-                    value={draft.text?.size ?? 12}
-                    disabled={draft.text === null}
-                    onChange={(e) =>
-                      patchText({ size: Number(e.target.value) })
+                    onClick={() =>
+                      patchText({ bold: !(draft.text?.bold ?? false) })
                     }
-                    className={SELECT}
+                    className={`flex h-8 w-8 items-center justify-center rounded border text-base font-bold ${
+                      draft.text?.bold
+                        ? 'border-[#2962ff] bg-[#2962ff]/20 text-white'
+                        : 'border-[#2a2e39] hover:bg-white/5'
+                    } disabled:opacity-30`}
                   >
-                    {TEXT_SIZES.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
+                    B
+                  </button>
+                  <button
+                    title="斜體"
+                    aria-label="斜體"
+                    disabled={draft.text === null}
+                    onClick={() =>
+                      patchText({ italic: !(draft.text?.italic ?? false) })
+                    }
+                    className={`flex h-8 w-8 items-center justify-center rounded border text-base italic ${
+                      draft.text?.italic
+                        ? 'border-[#2962ff] bg-[#2962ff]/20 text-white'
+                        : 'border-[#2a2e39] hover:bg-white/5'
+                    } disabled:opacity-30`}
+                  >
+                    I
+                  </button>
                 </div>
-                <button
-                  title="粗體"
-                  aria-label="粗體"
-                  disabled={draft.text === null}
-                  onClick={() =>
-                    patchText({ bold: !(draft.text?.bold ?? false) })
-                  }
-                  className={`flex h-8 w-8 items-center justify-center rounded border text-base font-bold ${
-                    draft.text?.bold
-                      ? 'border-[#2962ff] bg-[#2962ff]/20 text-white'
-                      : 'border-[#2a2e39] hover:bg-white/5'
-                  } disabled:opacity-30`}
-                >
-                  B
-                </button>
-                <button
-                  title="斜體"
-                  aria-label="斜體"
-                  disabled={draft.text === null}
-                  onClick={() =>
-                    patchText({ italic: !(draft.text?.italic ?? false) })
-                  }
-                  className={`flex h-8 w-8 items-center justify-center rounded border text-base italic ${
-                    draft.text?.italic
-                      ? 'border-[#2962ff] bg-[#2962ff]/20 text-white'
-                      : 'border-[#2a2e39] hover:bg-white/5'
-                  } disabled:opacity-30`}
-                >
-                  I
-                </button>
+                {textPickerOpen && draft.text !== null && (
+                  <div className="mt-2">
+                    <ColorPicker
+                      color={draft.text?.color ?? '#d1d4dc'}
+                      showOpacity={false}
+                      onColorChange={(c) => patchText({ color: c })}
+                    />
+                  </div>
+                )}
               </div>
               <div>
                 <label className={FIELD_LABEL}>文字內容</label>

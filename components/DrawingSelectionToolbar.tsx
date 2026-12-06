@@ -408,6 +408,9 @@ const DrawingSelectionToolbar = forwardRef<
   const [openPanel, setOpenPanel] = useState<
     'color' | 'lineStyle' | 'template' | 'fill' | 'align' | null
   >(null);
+  /** Fill panel: the fill-colour ColorPicker is open (swatch toggles
+   *  it; picking a colour applies it and closes the picker). */
+  const [fillPickerOpen, setFillPickerOpen] = useState(false);
   /** Overlay style templates, grouped by overlay name (tool type). */
   const [templates, setTemplates] =
     useState<OverlayTemplates>(() => loadTemplates());
@@ -1263,7 +1266,9 @@ const DrawingSelectionToolbar = forwardRef<
           opacity slider). */}
       {openPanel === 'fill' && fillKind !== null && (
         <div
-          className={`${panelClass} w-56 rounded-md border border-tv-border bg-[#000000]/80 p-2 shadow-xl backdrop-blur-xl`}
+          className={`${panelClass} ${
+            fillPickerOpen ? 'w-64' : 'w-56'
+          } rounded-md border border-tv-border bg-[#000000]/80 p-2 shadow-xl backdrop-blur-xl`}
         >
           <label className="flex cursor-pointer items-center gap-2 rounded-sm px-1 py-1.5 text-sm hover:bg-tv-elevated">
             <input
@@ -1303,19 +1308,28 @@ const DrawingSelectionToolbar = forwardRef<
             <div className="px-1 pb-1 pt-1">
               <div className="mb-1 text-xs text-tv-muted">填色顏色</div>
               <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  value={selected.fillColor ?? selected.color}
-                  aria-label="填色顏色"
+                <button
+                  type="button"
                   data-testid="floating-bar-fill-color"
-                  onChange={(e) =>
-                    onApplyEdit({ fillColor: e.target.value }, false)
-                  }
-                  className="h-6 w-8 cursor-pointer bg-transparent p-0"
-                />
-                <span className="font-mono text-xs uppercase">
-                  {selected.fillColor ?? selected.color}
-                </span>
+                  onClick={() => setFillPickerOpen((v) => !v)}
+                  aria-label={`填色顏色：${selected.fillColor ?? selected.color}`}
+                  aria-expanded={fillPickerOpen}
+                  className={`flex items-center gap-2 rounded border px-2 py-1 ${
+                    fillPickerOpen
+                      ? 'border-[#2962ff] bg-[#2962ff]/20'
+                      : 'border-[#2a2e39] hover:bg-white/5'
+                  }`}
+                >
+                  <span
+                    className="block h-5 w-5 rounded-[3px] border border-white/20"
+                    style={{
+                      backgroundColor: selected.fillColor ?? selected.color,
+                    }}
+                  />
+                  <span className="font-mono text-xs uppercase">
+                    {selected.fillColor ?? selected.color}
+                  </span>
+                </button>
                 {selected.fillColor !== null && (
                   <button
                     onClick={() => onApplyEdit({ fillColor: null })}
@@ -1326,6 +1340,19 @@ const DrawingSelectionToolbar = forwardRef<
                   </button>
                 )}
               </div>
+              {fillPickerOpen && (
+                <div className="mt-2">
+                  <ColorPicker
+                    color={selected.fillColor ?? selected.color}
+                    showOpacity={false}
+                    frosted
+                    onColorChange={(c) => {
+                      onApplyEdit({ fillColor: c }, false);
+                      setFillPickerOpen(false);
+                    }}
+                  />
+                </div>
+              )}
               {selected.fillColor === null && (
                 <div className="mt-1 text-xs text-tv-muted">
                   填色使用線條顏色
