@@ -62,6 +62,7 @@ import CursorFlyout, { CursorModeIcon } from '@/components/CursorFlyout';
 import ClearFlyout, { type ClearScope } from '@/components/ClearFlyout';
 import type { GlobalDrawingFlags } from '@/lib/drawing-global-state';
 import { getMagnetMode, saveMagnetMode, type MagnetMode } from '@/lib/store';
+import { addSyncAppliedListener } from '@/lib/sync-engine';
 
 /**
  * Stage A (parity pass): hotkey hint for tool tooltips.
@@ -1725,6 +1726,55 @@ export default function DrawingBar({
         : prev,
     );
   }, [deskFloatPos, favorites.length]);
+
+  // Cross-device sync live-apply: when the sync engine merges remote
+  // favorites / toolbar positions into localStorage, re-read them.
+  // Values are only applied when they actually changed (JSON
+  // compare), and a bar being dragged right now is never moved —
+  // the drag owns its position until release.
+  useEffect(
+    () =>
+      addSyncAppliedListener((keys) => {
+        if (keys.includes('favorites')) {
+          const next = loadFavoriteTools();
+          setFavorites((prev) =>
+            JSON.stringify(prev) === JSON.stringify(next) ? prev : next,
+          );
+        }
+        if (!keys.includes('toolbar')) return;
+        if (floatDragRef.current === null) {
+          const next = loadFloatingToolsPos();
+          if (next !== null) {
+            const clamped = clampFloatPos(
+              next,
+              floatBarRef.current?.offsetHeight ?? 0,
+            );
+            floatPosRef.current = clamped;
+            setFloatPos((prev) =>
+              prev !== null && prev.x === clamped.x && prev.y === clamped.y
+                ? prev
+                : clamped,
+            );
+          }
+        }
+        if (deskFloatDragRef.current === null) {
+          const next = loadDeskFloatingToolsPos();
+          if (next !== null) {
+            const clamped = clampDeskFloatPos(
+              next,
+              deskFloatBarRef.current?.offsetHeight ?? 0,
+            );
+            deskFloatPosRef.current = clamped;
+            setDeskFloatPos((prev) =>
+              prev !== null && prev.x === clamped.x && prev.y === clamped.y
+                ? prev
+                : clamped,
+            );
+          }
+        }
+      }),
+    [],
+  );
 
   /** Whole-bar drag (2026-12-03): the bar drags from anywhere on its
    *  body, not just the grip. Delayed capture + 6px threshold: the

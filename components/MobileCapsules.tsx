@@ -90,6 +90,7 @@ import {
   type Interval,
 } from '@/lib/types';
 import type { SavedLayout } from '@/lib/store';
+import { addSyncAppliedListener } from '@/lib/sync-engine';
 import type { WatchlistEntry } from '@/lib/watchlists';
 import CryptoIcon from '@/components/CryptoIcon';
 import { baseAssetOf } from '@/lib/crypto-icons';
@@ -1582,6 +1583,21 @@ export default function MobileBottomBar({
     if (stored !== null) setFavoriteIntervals(stored);
   }, []);
   /* eslint-enable react-hooks/set-state-in-effect */
+  // Cross-device sync live-apply: when the sync engine merges remote
+  // favorite intervals into localStorage, re-read them (only when
+  // they actually changed, so the swipe list never jumps).
+  useEffect(
+    () =>
+      addSyncAppliedListener((keys) => {
+        if (!keys.includes('favorites')) return;
+        const stored = loadFavoriteIntervals();
+        if (stored === null) return;
+        setFavoriteIntervals((prev) =>
+          JSON.stringify(prev) === JSON.stringify(stored) ? prev : stored,
+        );
+      }),
+    [],
+  );
   const toggleFavoriteInterval = (iv: Interval) => {
     setFavoriteIntervals((prev) => {
       const next = prev.includes(iv)

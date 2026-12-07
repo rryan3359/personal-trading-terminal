@@ -490,8 +490,12 @@ function migrateOverlayToV3(
  * Same id + same {name, points} fingerprint: skip (already there).
  * Same id but different content: re-id the incoming one so no
  * drawing is dropped by the merge.
+ *
+ * Exported for the cross-device sync merge (lib/sync-merge.ts),
+ * which reuses exactly this dedup policy so a phone/computer merge
+ * never drops a drawing — same rule as the v3/v4 migrations above.
  */
-function mergeOverlayLists(
+export function mergeOverlayLists(
   target: SavedOverlay[],
   incoming: SavedOverlay[],
 ): SavedOverlay[] {

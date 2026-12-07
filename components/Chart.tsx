@@ -202,6 +202,16 @@ export interface ChartHandle {
   stepBackReplay: () => void;
   setReplaySpeed: (ms: number) => void;
   stopReplay: () => void;
+  /**
+   * Cross-device sync live-apply: rebuild the current view's overlays
+   * from the (just merged) drawings store. Returns false and does
+   * nothing when it is unsafe — a tool is armed, a drawing / drag is
+   * in progress, replay is playing, or picking is active — because
+   * those own overlays restoreDrawings would wipe (in-progress draw,
+   * replay cursor / pick line). The merged data stays in localStorage
+   * and the next view switch restores it.
+   */
+  reloadDrawings: () => boolean;
 }
 
 export interface ChartProps {
@@ -1167,6 +1177,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     },
     stopReplay() {
       engineRef.current?.stopReplay();
+    },
+    reloadDrawings() {
+      // Unsafe while the user is mid-gesture or replay owns overlays
+      // (see the interface comment): skip, don't clobber.
+      if (modeRef.current !== 'Idle') return false;
+      if (activeToolRef.current !== null) return false;
+      if (replay.active || replayPicking) return false;
+      if (engineRef.current?.isReplayPlaying()) return false;
+      drawingController.restoreDrawings();
+      return true;
     },
   }));
 

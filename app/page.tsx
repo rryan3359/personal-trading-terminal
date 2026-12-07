@@ -101,6 +101,11 @@ import {
   saveGlobalDrawingState,
   type GlobalDrawingFlags,
 } from '@/lib/drawing-global-state';
+import {
+  addSyncAppliedListener,
+  createSyncEngine,
+  type SyncStatusInfo,
+} from '@/lib/sync-engine';
 import { fetchSymbolList, isKnownSymbol, type SymbolInfo } from '@/lib/symbols';
 import type { DataSourceId, Interval } from '@/lib/types';
 import { INTERVALS, isInterval } from '@/lib/types';
@@ -234,6 +239,14 @@ export default function Home() {
     useState<BinanceSocketStatus>('closed');
   /** Wall-clock ms of the last live tick (status bar), or null yet. */
   const [lastTickAt, setLastTickAt] = useState<number | null>(null);
+  /** Cross-device sync status (status bar indicator). Starts
+   *  'syncing'; the engine reports 'off' when sync is not configured
+   *  (no Supabase env vars) — the app then works local-only. */
+  const [syncStatus, setSyncStatus] = useState<SyncStatusInfo>({
+    status: 'syncing',
+    lastSyncedAt: null,
+    lastError: null,
+  });
   const [hydrated, setHydrated] = useState(false);
   const [mobileWatchlistOpen, setMobileWatchlistOpen] = useState(false);
   /** Mobile tab: watchlist (home) / chart / menu. NOT persisted —
@@ -399,6 +412,40 @@ export default function Home() {
     };
   }, [setSourceSync]);
   /* eslint-enable react-hooks/set-state-in-effect */
+
+  // Cross-device sync (Supabase, Ryan 2026-12-07): start the engine
+  // once on mount. It is a no-op when sync is not configured (no
+  // Supabase env vars): the status goes 'off' and the app works
+  // local-only, exactly as before.
+  useEffect(() => {
+    const engine = createSyncEngine({ onStatus: setSyncStatus });
+    engine.start();
+    return () => engine.stop();
+  }, []);
+
+  // Cross-device sync live-apply: the engine merges remote docs into
+  // localStorage and fires `ptt:sync-applied`; this listener applies
+  // the merged values to the live UI. Watchlists / appearance are
+  // page state (re-read + setState; the persist effects below then
+  // write the legacy watchlist keys). Drawings live in Chart:
+  // reloadDrawings() rebuilds the current view from the merged store
+  // and no-ops while a tool is armed / replay is running (the merged
+  // data stays in localStorage and the next view switch restores it).
+  useEffect(
+    () =>
+      addSyncAppliedListener((keys) => {
+        if (keys.includes('watchlists')) {
+          setWatchlists(loadWatchlists());
+        }
+        if (keys.includes('appearance')) {
+          setAppearance(getChartAppearance());
+        }
+        if (keys.includes('drawings')) {
+          chartRef.current?.reloadDrawings();
+        }
+      }),
+    [],
+  );
 
   // Persist state changes (skip until the first load has run).
   // (sourceRef needs no sync effect: `setSourceSync` mirrors every
@@ -1099,6 +1146,7 @@ export default function Home() {
             interval={interval}
             connectionStatus={connectionStatus}
             lastTickAt={lastTickAt}
+            syncStatus={syncStatus}
           />
           </div>
         </main>

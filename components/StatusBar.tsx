@@ -23,6 +23,7 @@ import { useEffect, useState } from 'react';
 import { INTERVAL_LABELS, type DataSourceId, type Interval } from '@/lib/types';
 import { STATUS_META } from '@/components/Toolbar';
 import type { BinanceSocketStatus } from '@/lib/ws/binance';
+import type { SyncStatusInfo } from '@/lib/sync-engine';
 
 export interface StatusBarProps {
   symbol: string;
@@ -32,6 +33,9 @@ export interface StatusBarProps {
   connectionStatus: BinanceSocketStatus;
   /** Wall-clock ms of the last live tick, or null before the first tick. */
   lastTickAt: number | null;
+  /** Cross-device sync status. Absent / 'off' = sync not configured:
+   *  nothing is shown (the app is local-only then). */
+  syncStatus?: SyncStatusInfo;
 }
 
 function pad(n: number): string {
@@ -50,6 +54,7 @@ export default function StatusBar({
   interval,
   connectionStatus,
   lastTickAt,
+  syncStatus,
 }: StatusBarProps) {
   const [now, setNow] = useState<Date | null>(null);
   const [timeZone, setTimeZone] = useState('');
@@ -90,6 +95,24 @@ export default function StatusBar({
         className="ml-auto flex shrink-0 items-center gap-1.5"
         data-testid="status-connection"
       >
+        {syncStatus !== undefined && syncStatus.status !== 'off' && (
+          <span
+            data-testid="status-sync"
+            title={
+              syncStatus.status === 'synced' && syncStatus.lastSyncedAt !== null
+                ? `上次同步 ${new Date(syncStatus.lastSyncedAt).toLocaleTimeString()}`
+                : syncStatus.status === 'error'
+                  ? syncStatus.lastError ?? '同步失敗'
+                  : undefined
+            }
+          >
+            {syncStatus.status === 'syncing'
+              ? '同步中…'
+              : syncStatus.status === 'synced'
+                ? '已同步'
+                : '同步失敗'}
+          </span>
+        )}
         <span>{source === 'yahoo' ? 'Yahoo 輪詢' : 'Binance WS'}</span>
         <span className={`h-2 w-2 rounded-full ${status.dot}`} />
         <span>{status.text}</span>

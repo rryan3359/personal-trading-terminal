@@ -42,6 +42,7 @@ import type {
   OverlayTemplates,
 } from '@/lib/drawing-persistence';
 import type { LastOverlayStyle } from '@/lib/store';
+import { addSyncAppliedListener } from '@/lib/sync-engine';
 import type { SelectedOverlayState } from './Chart';
 
 /** Patch shape accepted by Chart's applyEdit (same as there). */
@@ -495,6 +496,37 @@ const DrawingSelectionToolbar = forwardRef<
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, [selected, barRef]);
+
+  // Cross-device sync live-apply: when the sync engine merges a
+  // remote selection-bar position into localStorage, re-read it —
+  // but only while the bar is mounted and not being dragged (the
+  // drag owns the position until release; an unmounted bar re-reads
+  // storage on its next mount anyway).
+  useEffect(
+    () =>
+      addSyncAppliedListener((keys) => {
+        if (!keys.includes('toolbar')) return;
+        if (selected === null || dragRef.current !== null) return;
+        const parent = barRef.current?.parentElement;
+        const bar = barRef.current;
+        if (!parent || !bar) return;
+        const stored = loadSelectionBarPos();
+        if (stored === null) return;
+        const next = clampSelectionBarPos(
+          stored,
+          parent.clientWidth,
+          parent.clientHeight,
+          bar.offsetWidth,
+          bar.offsetHeight,
+          selectionBarMinY(),
+        );
+        const cur = posRef.current;
+        if (cur !== null && cur.x === next.x && cur.y === next.y) return;
+        posRef.current = next;
+        setPos(next);
+      }),
+    [selected, barRef],
+  );
 
   /** Stage B: flip the popover direction with the bar's height. */
   useEffect(() => {
