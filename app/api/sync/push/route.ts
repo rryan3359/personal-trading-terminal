@@ -10,10 +10,13 @@
  *
  * Keys are the four fixed documents (watchlists, appearance,
  * favorites, toolbar) plus per-symbol drawings shard keys
- * (`drawings:${source}:${symbol}`); the bare `drawings` key is the
- * legacy single-document format and is still accepted + merged for
- * back-compat, but no client writes it anymore (2026-12-07, push
- * 413 root fix: the single drawings doc grew past 256KB).
+ * (`drawings:${source}:${symbol}`) and chunk keys for symbols
+ * whose list alone exceeds the per-doc cap
+ * (`drawings:${source}:${symbol}:${index}`); the bare `drawings`
+ * key is the legacy single-document format and is still accepted
+ * + merged for back-compat, but no client writes it anymore
+ * (2026-12-07, push 413 root fix: the single drawings doc grew
+ * past 256KB).
  *
  * Auth is the proxy (ptt_session HMAC cookie), same as /api/sync/pull.
  *

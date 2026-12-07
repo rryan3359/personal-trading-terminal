@@ -57,18 +57,52 @@ export type SyncDocKey = (typeof SYNC_DOC_KEYS)[number];
  * so drawings are now stored one row per symbol. A shard key is
  * `drawings:${source}:${symbol}` (e.g. `drawings:binance:BTCUSDT`)
  * and its envelope data is the SavedOverlay[] for that symbol only.
- * The bare `drawings` key is the LEGACY single-document format: it
- * is still read (and split) on migration, but no client writes it
- * anymore. See SYNC_DESIGN.md §2.
+ * Chunks (2026-12-07 follow-up): one symbol's list can itself
+ * exceed 256KB (SOLUSDT alone was ~410KB), so an oversized symbol
+ * is split into chunk rows `drawings:${source}:${symbol}:${index}`,
+ * each under DRAWINGS_CHUNK_TARGET_BYTES (200KB). The bare
+ * `drawings` key is the LEGACY single-document format: it is still
+ * read (and split) on migration, but no client writes it anymore.
+ * See SYNC_DESIGN.md §2.
  */
 export const DRAWINGS_SHARD_PREFIX = 'drawings:';
 
+/**
+ * Drawings chunks (2026-12-07, push 413 follow-up): one symbol's
+ * overlay list can itself exceed 256KB (SOLUSDT alone was ~410KB),
+ * so a symbol's list is split into chunks, each safely under the
+ * cap. A chunk key is `drawings:${source}:${symbol}:${index}`
+ * (e.g. `drawings:binance:SOLUSDT:0`). A symbol uses EITHER one
+ * shard row (its whole list fits) OR chunk rows (it does not) —
+ * never both from the same client; the merge unions a symbol's
+ * shard + chunk rows, so a stale row from a transition can never
+ * lose an overlay. Chunk target is 200KB per envelope, leaving
+ * ~56KB headroom under the 256KB per-doc cap.
+ */
+export const DRAWINGS_CHUNK_TARGET_BYTES = 200 * 1024;
+
 /** True for a per-symbol drawings shard key (`drawings:<source>:<symbol>`). */
 export function isDrawingsShardKey(key: string): boolean {
+  if (!key.startsWith(DRAWINGS_SHARD_PREFIX)) return false;
+  const parts = key.slice(DRAWINGS_SHARD_PREFIX.length).split(':');
+  return parts.length === 2 && parts[0] !== '' && parts[1] !== '';
+}
+
+/** True for a drawings chunk key (`drawings:<source>:<symbol>:<index>`). */
+export function isDrawingsChunkKey(key: string): boolean {
+  if (!key.startsWith(DRAWINGS_SHARD_PREFIX)) return false;
+  const parts = key.slice(DRAWINGS_SHARD_PREFIX.length).split(':');
   return (
-    key.startsWith(DRAWINGS_SHARD_PREFIX) &&
-    key.length > DRAWINGS_SHARD_PREFIX.length
+    parts.length === 3 &&
+    parts[0] !== '' &&
+    parts[1] !== '' &&
+    /^\d+$/.test(parts[2])
   );
+}
+
+/** True for a shard key or a chunk key (any per-symbol drawings row). */
+export function isDrawingsListKey(key: string): boolean {
+  return isDrawingsShardKey(key) || isDrawingsChunkKey(key);
 }
 
 /** Shard row key for one symbol-key (`${source}:${symbol}`). */
@@ -82,13 +116,40 @@ export function drawingsShardSymbolKey(shardKey: string): string | null {
   return shardKey.slice(DRAWINGS_SHARD_PREFIX.length);
 }
 
+/** Chunk row key for one symbol-key and chunk index. */
+export function drawingsChunkKey(symbolKey: string, index: number): string {
+  return `${DRAWINGS_SHARD_PREFIX}${symbolKey}:${index}`;
+}
+
+/** The `${source}:${symbol}` part of a chunk key, or null. */
+export function drawingsChunkSymbolKey(chunkKey: string): string | null {
+  if (!isDrawingsChunkKey(chunkKey)) return null;
+  const rest = chunkKey.slice(DRAWINGS_SHARD_PREFIX.length);
+  return rest.slice(0, rest.lastIndexOf(':'));
+}
+
+/** The chunk index of a chunk key, or null. */
+export function drawingsChunkIndex(chunkKey: string): number | null {
+  if (!isDrawingsChunkKey(chunkKey)) return null;
+  const n = Number(chunkKey.slice(chunkKey.lastIndexOf(':') + 1));
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+
+/** The `${source}:${symbol}` for a shard or chunk key, or null. */
+export function drawingsListSymbolKey(key: string): string | null {
+  return isDrawingsShardKey(key)
+    ? drawingsShardSymbolKey(key)
+    : drawingsChunkSymbolKey(key);
+}
+
 /** True for any key the push route accepts: a fixed doc key or a
- *  drawings shard key. The legacy `drawings` key is included (it is
- *  in SYNC_DOC_KEYS) so old stored rows keep validating. */
+ *  drawings shard / chunk key. The legacy `drawings` key is
+ *  included (it is in SYNC_DOC_KEYS) so old stored rows keep
+ *  validating. */
 export function isSyncDocKey(key: string): boolean {
   return (
     (SYNC_DOC_KEYS as readonly string[]).includes(key) ||
-    isDrawingsShardKey(key)
+    isDrawingsListKey(key)
   );
 }
 
@@ -226,19 +287,95 @@ export function cleanDrawingsStore(v: unknown): DrawingsStore {
   return out;
 }
 
+/** JSON byte length of a sync envelope holding `data`
+ *  (13-digit updated_at, as the client writes it). */
+export function envelopeBytes(data: unknown): number {
+  return JSON.stringify({ v: 1, updated_at: 1000000000000, data }).length;
+}
+
 /**
- * Split a drawings store into per-symbol shards: shard key
- * (`drawings:${source}:${symbol}`) -> that symbol's overlay list.
- * The union of the shards is exactly the store (no overlay lost,
- * none duplicated). Empty symbols are omitted.
+ * Greedy-pack one symbol's overlay list into chunks whose envelope
+ * stays under DRAWINGS_CHUNK_TARGET_BYTES. Order is preserved
+ * (chunk 0 holds the first overlays). A single overlay larger than
+ * the target still gets its own chunk — it can only 413 if the
+ * overlay alone exceeds 256KB, which real overlays (~2KB) never do.
+ */
+export function chunkDrawingsList(list: SavedOverlay[]): SavedOverlay[][] {
+  const chunks: SavedOverlay[][] = [];
+  let cur: SavedOverlay[] = [];
+  // Envelope overhead for {"v":1,"updated_at":<13 digits>,"data":}
+  // plus the array brackets; 64 is a safe over-estimate.
+  const OVERHEAD = 64;
+  let curBytes = OVERHEAD;
+  for (const o of list) {
+    // +1 per item for the ',' separator (the last item has none,
+    // so this over-estimates by 1 per chunk — safe direction).
+    const itemBytes = JSON.stringify(o).length + 1;
+    if (
+      cur.length > 0 &&
+      curBytes + itemBytes > DRAWINGS_CHUNK_TARGET_BYTES
+    ) {
+      chunks.push(cur);
+      cur = [];
+      curBytes = OVERHEAD;
+    }
+    cur.push(o);
+    curBytes += itemBytes;
+  }
+  if (cur.length > 0) chunks.push(cur);
+  return chunks;
+}
+
+/**
+ * Split one symbol's overlay list into its sync rows: a single
+ * shard row when the whole list fits the chunk target, else chunk
+ * rows (`:0`, `:1`, ...). The union of the rows is exactly the list
+ * (no overlay lost, none duplicated, order preserved).
+ */
+export function splitDrawingsList(
+  symbolKey: string,
+  list: SavedOverlay[],
+): Record<string, SavedOverlay[]> {
+  if (list.length === 0) return {};
+  if (envelopeBytes(list) <= DRAWINGS_CHUNK_TARGET_BYTES) {
+    return { [drawingsShardKey(symbolKey)]: list };
+  }
+  const out: Record<string, SavedOverlay[]> = {};
+  chunkDrawingsList(list).forEach((chunk, i) => {
+    out[drawingsChunkKey(symbolKey, i)] = chunk;
+  });
+  return out;
+}
+
+/**
+ * Split a drawings store into per-symbol sync rows: one shard row
+ * per symbol that fits, chunk rows for symbols that do not. The
+ * union of the rows is exactly the store (no overlay lost, none
+ * duplicated). Empty symbols are omitted.
  */
 export function splitDrawingsStore(
   store: DrawingsStore,
 ): Record<string, SavedOverlay[]> {
   const out: Record<string, SavedOverlay[]> = {};
   for (const [symbolKey, list] of Object.entries(store)) {
-    if (list.length === 0) continue;
-    out[drawingsShardKey(symbolKey)] = list;
+    Object.assign(out, splitDrawingsList(symbolKey, list));
+  }
+  return out;
+}
+
+/**
+ * Union several overlay lists for ONE symbol (its chunk rows in
+ * index order, then its shard row). Reuses mergeOverlayLists:
+ * same-id + same fingerprint dedups, same-id + different content
+ * re-ids the incoming one. Never drops an overlay. Use this to
+ * reassemble a symbol from its rows.
+ */
+export function mergeDrawingsSymbolLists(
+  lists: unknown[],
+): SavedOverlay[] {
+  const out: SavedOverlay[] = [];
+  for (const list of lists) {
+    mergeOverlayLists(out, cleanDrawingsList(list));
   }
   return out;
 }
@@ -447,11 +584,12 @@ export function mergeToolbar(local: unknown, remote: unknown): ToolbarDoc {
  * envelope's updated_at is the max of the inputs (it reflects the
  * newest constituent). Returns null only when both sides are null.
  *
- * `key` is a fixed doc key or a drawings shard key
- * (`drawings:${source}:${symbol}`); a shard's data is the overlay
- * list for that one symbol, merged by union. The bare `drawings`
- * key is the legacy whole-store format (still merged by
- * mergeDrawings for back-compat).
+ * `key` is a fixed doc key, a drawings shard key
+ * (`drawings:${source}:${symbol}`), or a drawings chunk key
+ * (`drawings:${source}:${symbol}:${index}`); a shard's / chunk's
+ * data is the overlay list for that one symbol (or one slice of
+ * it), merged by union. The bare `drawings` key is the legacy
+ * whole-store format (still merged by mergeDrawings for back-compat).
  */
 export function mergeSyncDoc(
   key: string,
@@ -461,8 +599,9 @@ export function mergeSyncDoc(
   if (local === null) return remote;
   if (remote === null) return local;
   const updated_at = Math.max(local.updated_at, remote.updated_at);
-  // Drawings shard: overlay-list union for one symbol.
-  if (isDrawingsShardKey(key)) {
+  // Drawings shard or chunk: overlay-list union for one symbol
+  // (or one slice of a symbol).
+  if (isDrawingsListKey(key)) {
     return {
       v: 1,
       updated_at,

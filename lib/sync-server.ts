@@ -61,10 +61,11 @@ function timeoutSignal(): AbortSignal {
 /**
  * Read every sync_docs row. Returns the envelopes keyed by row key.
  * Keys are the fixed doc keys plus per-symbol drawings shard keys
- * (`drawings:${source}:${symbol}`) — and, until migration
- * completes, the legacy single `drawings` row. Throws on any
- * upstream failure (network, non-2xx, bad JSON) — the route turns
- * that into a 502 without leaking Supabase details.
+ * (`drawings:${source}:${symbol}`) and chunk keys for oversized
+ * symbols (`drawings:${source}:${symbol}:${index}`) — and, until
+ * migration completes, the legacy single `drawings` row. Throws on
+ * any upstream failure (network, non-2xx, bad JSON) — the route
+ * turns that into a 502 without leaking Supabase details.
  */
 export async function fetchSyncDocs(): Promise<
   Record<string, SyncEnvelope>

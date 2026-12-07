@@ -35,18 +35,19 @@ import {
   saveWatchlists,
 } from '@/lib/watchlists';
 import {
-  cleanDrawingsList,
   cleanDrawingsStore,
   cleanFavorites,
   cleanToolbar,
-  drawingsShardKey,
-  drawingsShardSymbolKey,
+  drawingsChunkIndex,
+  drawingsListSymbolKey,
   hashValue,
-  isDrawingsShardKey,
+  isDrawingsChunkKey,
   isSyncEnvelope,
   makeEnvelope,
   mergeDrawingsShard,
+  mergeDrawingsSymbolLists,
   mergeSyncDoc,
+  splitDrawingsList,
   type FavoritesDoc,
   type SyncDocKey,
   type SyncEnvelope,
@@ -268,10 +269,12 @@ function readLocalEnvelope(
 }
 
 /**
- * Read local drawings as per-symbol shard envelopes
- * (`drawings:${source}:${symbol}` -> that symbol's overlay list).
+ * Read local drawings as per-symbol sync rows: one shard envelope
+ * (`drawings:${source}:${symbol}`) when the symbol's list fits, or
+ * chunk envelopes (`drawings:${source}:${symbol}:${index}`) when one
+ * symbol's list alone exceeds the per-doc cap (SOLUSDT was ~410KB).
  * `skipped` is true when the stored drawings JSON is corrupt: the
- * engine must not touch any drawing shard that cycle (it must not
+ * engine must not touch any drawing row that cycle (it must not
  * push a fallback-empty value over the server copy, and must not
  * overwrite the corrupt local value — the app's own guards handle
  * corruption, the engine stays out).
@@ -291,14 +294,59 @@ function readLocalDrawingShards(meta: SyncMeta): {
   const store = cleanDrawingsStore(loadDrawingsStore());
   const shards: Record<string, SyncEnvelope> = {};
   for (const [symbolKey, list] of Object.entries(store)) {
-    const shardKey = drawingsShardKey(symbolKey);
-    const entry = meta[shardKey];
-    shards[shardKey] = makeEnvelope(
-      list,
-      stampFor(hashValue(list), entry),
-    );
+    for (const [docKey, chunk] of Object.entries(
+      splitDrawingsList(symbolKey, list),
+    )) {
+      const entry = meta[docKey];
+      shards[docKey] = makeEnvelope(
+        chunk,
+        stampFor(hashValue(chunk), entry),
+      );
+    }
   }
   return { shards, skipped: false };
+}
+
+/**
+ * The doc data for one symbol, in reassembly order: chunk rows by
+ * index ascending, then the shard row. `docs` is a flat map of
+ * shard/chunk keys to envelopes (local or server); 'skip'/null
+ * entries are ignored.
+ */
+function drawingsSymbolDocLists(
+  docs: Record<string, LocalEnvelope>,
+  symbolKey: string,
+): unknown[] {
+  const chunks: Array<[number, unknown]> = [];
+  let shardData: unknown = undefined;
+  for (const [key, env] of Object.entries(docs)) {
+    if (env === 'skip' || env === null) continue;
+    if (drawingsListSymbolKey(key) !== symbolKey) continue;
+    if (isDrawingsChunkKey(key)) {
+      chunks.push([drawingsChunkIndex(key) ?? 0, env.data]);
+    } else {
+      shardData = env.data;
+    }
+  }
+  chunks.sort((a, b) => a[0] - b[0]);
+  const out = chunks.map(([, data]) => data);
+  if (shardData !== undefined) out.push(shardData);
+  return out;
+}
+
+/** Max envelope updated_at across one symbol's docs in `docs`. */
+function drawingsSymbolUpdatedAt(
+  docs: Record<string, LocalEnvelope>,
+  symbolKey: string,
+): number {
+  let max = 0;
+  for (const [key, env] of Object.entries(docs)) {
+    if (env === 'skip' || env === null) continue;
+    if (drawingsListSymbolKey(key) === symbolKey) {
+      max = Math.max(max, env.updated_at);
+    }
+  }
+  return max;
 }
 
 function safeParseArray(raw: string): unknown {
@@ -369,6 +417,38 @@ export interface SyncEngineOptions {
 const SYNC_INTERVAL_MS = 15000;
 const FETCH_TIMEOUT_MS = 8000;
 const OFF_PROBE_MS = 60000;
+
+/**
+ * Split a push payload into batches whose summed envelope bytes
+ * stay under MAX_PUSH_BATCH_BYTES. The server caps one push
+ * request at 1MB total — a large drawings store (~1.2MB on first
+ * chunked sync) would trip it as a single request, so the engine
+ * pushes in batches instead. Each batch is one POST; batches are
+ * pushed in order and each is adopted as stored. A single doc is
+ * always under the 256KB per-doc cap (chunking guarantees it), so
+ * one doc can never overflow a batch on its own.
+ */
+const MAX_PUSH_BATCH_BYTES = 800 * 1024;
+
+function splitPushBatches(
+  docs: Record<string, SyncEnvelope>,
+): Array<Record<string, SyncEnvelope>> {
+  const batches: Array<Record<string, SyncEnvelope>> = [];
+  let cur: Record<string, SyncEnvelope> = {};
+  let curBytes = 0;
+  for (const [key, env] of Object.entries(docs)) {
+    const bytes = JSON.stringify(env).length;
+    if (curBytes > 0 && curBytes + bytes > MAX_PUSH_BATCH_BYTES) {
+      batches.push(cur);
+      cur = {};
+      curBytes = 0;
+    }
+    cur[key] = env;
+    curBytes += bytes;
+  }
+  if (Object.keys(cur).length > 0) batches.push(cur);
+  return batches;
+}
 
 export class SyncEngine {
   private timer: number | null = null;
@@ -506,67 +586,56 @@ export class SyncEngine {
         }
       }
 
-      // Drawings shards (one row per symbol). The shard set is the
-      // union of local shards, server shards, and legacy-row symbols.
+      // Drawings: per-symbol merge. A symbol's data is one shard
+      // row when it fits, or chunk rows when it does not. The symbol
+      // set is the union of local keys, server keys, and legacy-row
+      // symbols. For each symbol, the local rows, the server rows,
+      // and the legacy list are unioned into one list (never drops
+      // an overlay), then re-split into rows for the push.
       if (!drawingsSkipped) {
-        const shardKeys = new Set<string>();
+        const symbols = new Set<string>();
         for (const key of Object.keys(local)) {
-          if (isDrawingsShardKey(key)) shardKeys.add(key);
+          const s = drawingsListSymbolKey(key);
+          if (s !== null) symbols.add(s);
         }
         for (const key of Object.keys(serverEnvs)) {
-          if (isDrawingsShardKey(key)) shardKeys.add(key);
+          const s = drawingsListSymbolKey(key);
+          if (s !== null) symbols.add(s);
         }
         for (const symbolKey of Object.keys(legacyStore)) {
-          shardKeys.add(drawingsShardKey(symbolKey));
+          symbols.add(symbolKey);
         }
 
-        // Start from the local shards so symbols the merge does not
-        // touch keep their local content; each shard below overwrites
-        // its symbol with the merged list.
         const mergedDrawings: DrawingsStore = {};
-        for (const [key, env] of Object.entries(local)) {
-          if (!isDrawingsShardKey(key) || env === 'skip' || env === null) {
-            continue;
-          }
-          const symbolKey = drawingsShardSymbolKey(key);
-          if (symbolKey !== null) {
-            mergedDrawings[symbolKey] = cleanDrawingsList(env.data);
-          }
-        }
         let drawingsChanged = false;
-        for (const shardKey of shardKeys) {
-          const symbolKey = drawingsShardSymbolKey(shardKey);
-          if (symbolKey === null) continue;
-          const localEnv = local[shardKey];
-          if (localEnv === 'skip') continue;
-          const serverEnv = serverEnvs[shardKey] ?? null;
-          let m = mergeSyncDoc(shardKey, localEnv ?? null, serverEnv);
+        for (const symbolKey of symbols) {
+          const localList = mergeDrawingsSymbolLists(
+            drawingsSymbolDocLists(local, symbolKey),
+          );
+          const serverList = mergeDrawingsSymbolLists(
+            drawingsSymbolDocLists(serverEnvs, symbolKey),
+          );
+          let mergedList = mergeDrawingsShard(localList, serverList);
           // Fold the legacy row's list for this symbol into the merge.
           const legacyList = legacyStore[symbolKey];
           if (legacyList !== undefined) {
-            const mergedList = mergeDrawingsShard(
-              m === null ? null : m.data,
-              legacyList,
-            );
-            m = {
-              v: 1,
-              updated_at: Math.max(
-                m?.updated_at ?? 0,
-                legacyEnv?.updated_at ?? 0,
-              ),
-              data: mergedList,
-            };
+            mergedList = mergeDrawingsShard(mergedList, legacyList);
           }
-          if (m === null) continue;
-          merged[shardKey] = m;
-          const mergedList = cleanDrawingsList(m.data);
+          const updatedAt = Math.max(
+            drawingsSymbolUpdatedAt(local, symbolKey),
+            drawingsSymbolUpdatedAt(serverEnvs, symbolKey),
+            legacyEnv?.updated_at ?? 0,
+          );
           mergedDrawings[symbolKey] = mergedList;
-          const localList =
-            localEnv === undefined || localEnv === null
-              ? null
-              : localEnv.data;
+          for (const [docKey, chunk] of Object.entries(
+            splitDrawingsList(symbolKey, mergedList),
+          )) {
+            merged[docKey] = makeEnvelope(chunk, updatedAt);
+          }
+          const hasLocalDocs =
+            drawingsSymbolDocLists(local, symbolKey).length > 0;
           if (
-            localList === null ||
+            !hasLocalDocs ||
             hashValue(mergedList) !== hashValue(localList)
           ) {
             drawingsChanged = true;
@@ -591,27 +660,34 @@ export class SyncEngine {
         }
       }
       if (Object.keys(toPush).length > 0) {
-        const pushRes = await fetch('/api/sync/push', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ docs: toPush }),
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        });
-        if (pushRes.status === 503) {
-          this.setStatus('off');
-          return;
-        }
-        if (!pushRes.ok) throw new Error(`push ${pushRes.status}`);
-        const pushBody = (await pushRes.json()) as unknown;
-        const savedDocs =
-          typeof pushBody === 'object' && pushBody !== null
-            ? ((pushBody as { docs?: unknown }).docs ?? {})
-            : {};
-        // Adopt the server-stored envelopes as the synced state.
-        for (const [key, env] of Object.entries(
-          savedDocs as Record<string, unknown>,
-        )) {
-          if (isSyncEnvelope(env)) merged[key] = env;
+        // Batched: a large total (first chunked sync of a ~1.2MB
+        // store) exceeds the server's 1MB per-request cap, so push
+        // in <=800KB batches. A failed batch aborts the cycle (the
+        // legacy row is NOT deleted) and the next cycle retries;
+        // already-stored batches merge idempotently.
+        for (const batch of splitPushBatches(toPush)) {
+          const pushRes = await fetch('/api/sync/push', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ docs: batch }),
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          });
+          if (pushRes.status === 503) {
+            this.setStatus('off');
+            return;
+          }
+          if (!pushRes.ok) throw new Error(`push ${pushRes.status}`);
+          const pushBody = (await pushRes.json()) as unknown;
+          const savedDocs =
+            typeof pushBody === 'object' && pushBody !== null
+              ? ((pushBody as { docs?: unknown }).docs ?? {})
+              : {};
+          // Adopt the server-stored envelopes as the synced state.
+          for (const [key, env] of Object.entries(
+            savedDocs as Record<string, unknown>,
+          )) {
+            if (isSyncEnvelope(env)) merged[key] = env;
+          }
         }
       }
 
@@ -681,12 +757,14 @@ export class SyncEngine {
         }
       }
       if (Object.keys(toPush).length === 0) return;
-      fetch('/api/sync/push', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ docs: toPush }),
-        keepalive: true,
-      }).catch(() => {});
+      for (const batch of splitPushBatches(toPush)) {
+        fetch('/api/sync/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ docs: batch }),
+          keepalive: true,
+        }).catch(() => {});
+      }
     } catch {
       // Never throw on unload.
     }
