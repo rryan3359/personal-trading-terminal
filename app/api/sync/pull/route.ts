@@ -5,7 +5,10 @@
  * cookie, so only Ryan can reach this route (401 otherwise). The
  * route itself does no auth — same pattern as the other /api/* routes.
  *
- * 200 { docs: { [key]: SyncEnvelope } } — only keys that exist.
+ * 200 { docs: { [key]: SyncEnvelope } } — only keys that exist:
+ * the four fixed documents, per-symbol drawings shard rows
+ * (`drawings:${source}:${symbol}`), and — until migration
+ * completes — the legacy single `drawings` row.
  * 503 { error: 'not_configured' } — SUPABASE_URL / service key unset.
  * 502 { error: 'sync_upstream' } — Supabase unreachable / error.
  */

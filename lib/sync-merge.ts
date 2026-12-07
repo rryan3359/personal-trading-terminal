@@ -51,6 +51,47 @@ export const SYNC_DOC_KEYS = [
 ] as const;
 export type SyncDocKey = (typeof SYNC_DOC_KEYS)[number];
 
+/**
+ * Drawings shards (2026-12-07, push 413 root fix): the single
+ * `drawings` document grew past the 256KB per-doc limit (~527KB),
+ * so drawings are now stored one row per symbol. A shard key is
+ * `drawings:${source}:${symbol}` (e.g. `drawings:binance:BTCUSDT`)
+ * and its envelope data is the SavedOverlay[] for that symbol only.
+ * The bare `drawings` key is the LEGACY single-document format: it
+ * is still read (and split) on migration, but no client writes it
+ * anymore. See SYNC_DESIGN.md §2.
+ */
+export const DRAWINGS_SHARD_PREFIX = 'drawings:';
+
+/** True for a per-symbol drawings shard key (`drawings:<source>:<symbol>`). */
+export function isDrawingsShardKey(key: string): boolean {
+  return (
+    key.startsWith(DRAWINGS_SHARD_PREFIX) &&
+    key.length > DRAWINGS_SHARD_PREFIX.length
+  );
+}
+
+/** Shard row key for one symbol-key (`${source}:${symbol}`). */
+export function drawingsShardKey(symbolKey: string): string {
+  return `${DRAWINGS_SHARD_PREFIX}${symbolKey}`;
+}
+
+/** The `${source}:${symbol}` part of a shard key, or null. */
+export function drawingsShardSymbolKey(shardKey: string): string | null {
+  if (!isDrawingsShardKey(shardKey)) return null;
+  return shardKey.slice(DRAWINGS_SHARD_PREFIX.length);
+}
+
+/** True for any key the push route accepts: a fixed doc key or a
+ *  drawings shard key. The legacy `drawings` key is included (it is
+ *  in SYNC_DOC_KEYS) so old stored rows keep validating. */
+export function isSyncDocKey(key: string): boolean {
+  return (
+    (SYNC_DOC_KEYS as readonly string[]).includes(key) ||
+    isDrawingsShardKey(key)
+  );
+}
+
 /** localStorage keys each sync document mirrors. */
 export const SYNC_DOC_LOCAL_KEYS: Record<SyncDocKey, string[]> = {
   drawings: ['ptt:drawings'],
@@ -147,6 +188,27 @@ function unionStrings(local: string[], remote: string[]): string[] {
   return out;
 }
 
+/** Validate one symbol's overlay list. Drops entries that are not
+ *  drawings (no string name / no points array). Missing ids are
+ *  generated — a drawing without an id cannot dedup, and generating
+ *  one keeps it instead of dropping it. */
+export function cleanDrawingsList(v: unknown): SavedOverlay[] {
+  if (!Array.isArray(v)) return [];
+  const cleaned: SavedOverlay[] = [];
+  for (const o of v) {
+    if (!isRecord(o)) continue;
+    if (typeof o.name !== 'string' || !Array.isArray(o.points)) continue;
+    cleaned.push({
+      ...(o as unknown as SavedOverlay),
+      id:
+        typeof o.id === 'string' && o.id !== ''
+          ? o.id
+          : newOverlayId(),
+    });
+  }
+  return cleaned;
+}
+
 /**
  * Validate one drawings store (Record<`${source}:${symbol}`,
  * SavedOverlay[]>). Drops entries that are not drawings (no string
@@ -158,22 +220,40 @@ export function cleanDrawingsStore(v: unknown): DrawingsStore {
   const out: DrawingsStore = {};
   if (!isRecord(v)) return out;
   for (const [key, list] of Object.entries(v)) {
-    if (!Array.isArray(list)) continue;
-    const cleaned: SavedOverlay[] = [];
-    for (const o of list) {
-      if (!isRecord(o)) continue;
-      if (typeof o.name !== 'string' || !Array.isArray(o.points)) continue;
-      cleaned.push({
-        ...(o as unknown as SavedOverlay),
-        id:
-          typeof o.id === 'string' && o.id !== ''
-            ? o.id
-            : newOverlayId(),
-      });
-    }
+    const cleaned = cleanDrawingsList(list);
     if (cleaned.length > 0) out[key] = cleaned;
   }
   return out;
+}
+
+/**
+ * Split a drawings store into per-symbol shards: shard key
+ * (`drawings:${source}:${symbol}`) -> that symbol's overlay list.
+ * The union of the shards is exactly the store (no overlay lost,
+ * none duplicated). Empty symbols are omitted.
+ */
+export function splitDrawingsStore(
+  store: DrawingsStore,
+): Record<string, SavedOverlay[]> {
+  const out: Record<string, SavedOverlay[]> = {};
+  for (const [symbolKey, list] of Object.entries(store)) {
+    if (list.length === 0) continue;
+    out[drawingsShardKey(symbolKey)] = list;
+  }
+  return out;
+}
+
+/**
+ * One shard's merge: union of two overlay lists for the same
+ * symbol, reusing the app's own mergeOverlayLists (same-id + same
+ * fingerprint skips, same-id + different content re-ids the
+ * incoming one). Never drops a drawing.
+ */
+export function mergeDrawingsShard(
+  local: unknown,
+  remote: unknown,
+): SavedOverlay[] {
+  return mergeOverlayLists(cleanDrawingsList(local), cleanDrawingsList(remote));
 }
 
 /**
@@ -366,15 +446,29 @@ export function mergeToolbar(local: unknown, remote: unknown): ToolbarDoc {
  * "that side has nothing": the other side wins as-is. The merged
  * envelope's updated_at is the max of the inputs (it reflects the
  * newest constituent). Returns null only when both sides are null.
+ *
+ * `key` is a fixed doc key or a drawings shard key
+ * (`drawings:${source}:${symbol}`); a shard's data is the overlay
+ * list for that one symbol, merged by union. The bare `drawings`
+ * key is the legacy whole-store format (still merged by
+ * mergeDrawings for back-compat).
  */
 export function mergeSyncDoc(
-  key: SyncDocKey,
+  key: string,
   local: SyncEnvelope | null,
   remote: SyncEnvelope | null,
 ): SyncEnvelope | null {
   if (local === null) return remote;
   if (remote === null) return local;
   const updated_at = Math.max(local.updated_at, remote.updated_at);
+  // Drawings shard: overlay-list union for one symbol.
+  if (isDrawingsShardKey(key)) {
+    return {
+      v: 1,
+      updated_at,
+      data: mergeDrawingsShard(local.data, remote.data),
+    };
+  }
   let data: unknown;
   switch (key) {
     case 'drawings':
@@ -401,6 +495,11 @@ export function mergeSyncDoc(
       break;
     case 'toolbar':
       data = mergeToolbar(local.data, remote.data);
+      break;
+    default:
+      // Unknown key: keep the local side (the push route rejects
+      // unknown keys before this is ever reached).
+      data = local.data;
       break;
   }
   return { v: 1, updated_at, data };

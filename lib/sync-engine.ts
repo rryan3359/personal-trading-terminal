@@ -35,19 +35,33 @@ import {
   saveWatchlists,
 } from '@/lib/watchlists';
 import {
+  cleanDrawingsList,
   cleanDrawingsStore,
   cleanFavorites,
   cleanToolbar,
+  drawingsShardKey,
+  drawingsShardSymbolKey,
   hashValue,
+  isDrawingsShardKey,
   isSyncEnvelope,
   makeEnvelope,
+  mergeDrawingsShard,
   mergeSyncDoc,
-  SYNC_DOC_KEYS,
   type FavoritesDoc,
   type SyncDocKey,
   type SyncEnvelope,
   type ToolbarDoc,
 } from '@/lib/sync-merge';
+import type { DrawingsStore } from '@/lib/store';
+
+/** Fixed (non-drawings) sync documents. Drawings are per-symbol
+ *  shards, not a single document (see readLocalDrawingShards). */
+const FIXED_DOC_KEYS = [
+  'watchlists',
+  'appearance',
+  'favorites',
+  'toolbar',
+] as const;
 
 export type SyncStatus = 'off' | 'syncing' | 'synced' | 'error';
 
@@ -167,25 +181,15 @@ type LocalEnvelope = SyncEnvelope | null | 'skip';
  *  value is present but corrupt JSON: the engine must not touch
  *  this doc (it must not push a fallback-empty value over the
  *  server copy, and must not overwrite the corrupt local value —
- *  the app's own guards handle corruption, the engine stays out). */
+ *  the app's own guards handle corruption, the engine stays out).
+ *  Drawings are not read here — they are per-symbol shards, see
+ *  readLocalDrawingShards. */
 function readLocalEnvelope(
-  key: SyncDocKey,
+  key: Exclude<SyncDocKey, 'drawings'>,
   meta: SyncMeta,
 ): LocalEnvelope {
   const entry = meta[key];
   switch (key) {
-    case 'drawings': {
-      const raw = readRaw(STORAGE_KEYS.drawings);
-      if (raw !== null) {
-        try {
-          JSON.parse(raw);
-        } catch {
-          return 'skip';
-        }
-      }
-      const data = cleanDrawingsStore(loadDrawingsStore());
-      return makeEnvelope(data, stampFor(hashValue(data), entry));
-    }
     case 'watchlists': {
       try {
         const data = loadWatchlists();
@@ -261,6 +265,40 @@ function readLocalEnvelope(
       return makeEnvelope(data, stampFor(hashValue(data), entry));
     }
   }
+}
+
+/**
+ * Read local drawings as per-symbol shard envelopes
+ * (`drawings:${source}:${symbol}` -> that symbol's overlay list).
+ * `skipped` is true when the stored drawings JSON is corrupt: the
+ * engine must not touch any drawing shard that cycle (it must not
+ * push a fallback-empty value over the server copy, and must not
+ * overwrite the corrupt local value — the app's own guards handle
+ * corruption, the engine stays out).
+ */
+function readLocalDrawingShards(meta: SyncMeta): {
+  shards: Record<string, SyncEnvelope>;
+  skipped: boolean;
+} {
+  const raw = readRaw(STORAGE_KEYS.drawings);
+  if (raw !== null) {
+    try {
+      JSON.parse(raw);
+    } catch {
+      return { shards: {}, skipped: true };
+    }
+  }
+  const store = cleanDrawingsStore(loadDrawingsStore());
+  const shards: Record<string, SyncEnvelope> = {};
+  for (const [symbolKey, list] of Object.entries(store)) {
+    const shardKey = drawingsShardKey(symbolKey);
+    const entry = meta[shardKey];
+    shards[shardKey] = makeEnvelope(
+      list,
+      stampFor(hashValue(list), entry),
+    );
+  }
+  return { shards, skipped: false };
 }
 
 function safeParseArray(raw: string): unknown {
@@ -417,7 +455,9 @@ export class SyncEngine {
     }
     this.setStatus('syncing');
     try {
-      const local = readLocalEnvelopes(this.meta);
+      const { docs: local, drawingsSkipped } = readLocalEnvelopes(
+        this.meta,
+      );
       const pullRes = await fetch('/api/sync/pull', {
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
@@ -433,21 +473,31 @@ export class SyncEngine {
           ? ((pullBody as { docs?: unknown }).docs ?? {})
           : {};
       const serverEnvs: Record<string, SyncEnvelope | null> = {};
-      for (const key of SYNC_DOC_KEYS) {
-        const v = (serverDocs as Record<string, unknown>)[key];
-        serverEnvs[key] = isSyncEnvelope(v) ? v : null;
+      for (const [key, value] of Object.entries(
+        serverDocs as Record<string, unknown>,
+      )) {
+        serverEnvs[key] = isSyncEnvelope(value) ? value : null;
       }
 
-      // Merge each doc; write back anything the merge changed locally.
-      const merged: Partial<Record<SyncDocKey, SyncEnvelope>> = {};
+      // Legacy single `drawings` row (migration source). Its contents
+      // are split into per-symbol shards below and the row is deleted
+      // only after the shard push is confirmed stored.
+      const legacyEnv = serverEnvs['drawings'] ?? null;
+      const legacyStore: DrawingsStore =
+        legacyEnv !== null ? cleanDrawingsStore(legacyEnv.data) : {};
+
+      const merged: Record<string, SyncEnvelope> = {};
       const applied: SyncDocKey[] = [];
-      for (const key of SYNC_DOC_KEYS) {
+
+      // Fixed documents (watchlists, appearance, favorites, toolbar).
+      for (const key of FIXED_DOC_KEYS) {
         const localEnv = local[key];
         if (localEnv === 'skip') continue;
-        const m = mergeSyncDoc(key, localEnv, serverEnvs[key]);
+        const m = mergeSyncDoc(key, localEnv ?? null, serverEnvs[key] ?? null);
         if (m === null) continue;
         merged[key] = m;
         if (
+          localEnv === undefined ||
           localEnv === null ||
           hashValue(m.data) !== hashValue(localEnv.data)
         ) {
@@ -456,17 +506,88 @@ export class SyncEngine {
         }
       }
 
+      // Drawings shards (one row per symbol). The shard set is the
+      // union of local shards, server shards, and legacy-row symbols.
+      if (!drawingsSkipped) {
+        const shardKeys = new Set<string>();
+        for (const key of Object.keys(local)) {
+          if (isDrawingsShardKey(key)) shardKeys.add(key);
+        }
+        for (const key of Object.keys(serverEnvs)) {
+          if (isDrawingsShardKey(key)) shardKeys.add(key);
+        }
+        for (const symbolKey of Object.keys(legacyStore)) {
+          shardKeys.add(drawingsShardKey(symbolKey));
+        }
+
+        // Start from the local shards so symbols the merge does not
+        // touch keep their local content; each shard below overwrites
+        // its symbol with the merged list.
+        const mergedDrawings: DrawingsStore = {};
+        for (const [key, env] of Object.entries(local)) {
+          if (!isDrawingsShardKey(key) || env === 'skip' || env === null) {
+            continue;
+          }
+          const symbolKey = drawingsShardSymbolKey(key);
+          if (symbolKey !== null) {
+            mergedDrawings[symbolKey] = cleanDrawingsList(env.data);
+          }
+        }
+        let drawingsChanged = false;
+        for (const shardKey of shardKeys) {
+          const symbolKey = drawingsShardSymbolKey(shardKey);
+          if (symbolKey === null) continue;
+          const localEnv = local[shardKey];
+          if (localEnv === 'skip') continue;
+          const serverEnv = serverEnvs[shardKey] ?? null;
+          let m = mergeSyncDoc(shardKey, localEnv ?? null, serverEnv);
+          // Fold the legacy row's list for this symbol into the merge.
+          const legacyList = legacyStore[symbolKey];
+          if (legacyList !== undefined) {
+            const mergedList = mergeDrawingsShard(
+              m === null ? null : m.data,
+              legacyList,
+            );
+            m = {
+              v: 1,
+              updated_at: Math.max(
+                m?.updated_at ?? 0,
+                legacyEnv?.updated_at ?? 0,
+              ),
+              data: mergedList,
+            };
+          }
+          if (m === null) continue;
+          merged[shardKey] = m;
+          const mergedList = cleanDrawingsList(m.data);
+          mergedDrawings[symbolKey] = mergedList;
+          const localList =
+            localEnv === undefined || localEnv === null
+              ? null
+              : localEnv.data;
+          if (
+            localList === null ||
+            hashValue(mergedList) !== hashValue(localList)
+          ) {
+            drawingsChanged = true;
+          }
+        }
+        if (drawingsChanged) {
+          writeLocalDoc('drawings', mergedDrawings);
+          applied.push('drawings');
+        }
+      }
+
       // Push back every merged doc the server doesn't already have
       // (local changes + merged-back union).
-      const toPush: Partial<Record<SyncDocKey, SyncEnvelope>> = {};
+      const toPush: Record<string, SyncEnvelope> = {};
       for (const [key, env] of Object.entries(merged)) {
-        const k = key as SyncDocKey;
-        const serverEnv = serverEnvs[k];
+        const serverEnv = serverEnvs[key] ?? null;
         if (
           serverEnv === null ||
           hashValue(env.data) !== hashValue(serverEnv.data)
         ) {
-          toPush[k] = env;
+          toPush[key] = env;
         }
       }
       if (Object.keys(toPush).length > 0) {
@@ -490,18 +611,40 @@ export class SyncEngine {
         for (const [key, env] of Object.entries(
           savedDocs as Record<string, unknown>,
         )) {
-          if (isSyncEnvelope(env)) merged[key as SyncDocKey] = env;
+          if (isSyncEnvelope(env)) merged[key] = env;
+        }
+      }
+
+      // Migration cleanup: the legacy row's contents are now in shard
+      // rows (pushed above, or already stored from an earlier cycle),
+      // so delete it and stop pulling the 527KB row every cycle. A
+      // failed delete is non-fatal — the row stays and the next cycle
+      // retries; the shards already hold its contents, so the merge
+      // is a no-op and nothing is lost.
+      if (legacyEnv !== null) {
+        try {
+          const delRes = await fetch('/api/sync/push', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ keys: ['drawings'] }),
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          });
+          if (delRes.ok) {
+            // Drop the stale legacy meta entry (the row is gone).
+            delete this.meta['drawings'];
+          }
+        } catch {
+          // Network failure on delete: non-fatal, retry next cycle.
         }
       }
 
       // Meta = the converged state for every doc we merged.
       for (const [key, env] of Object.entries(merged)) {
-        const k = key as SyncDocKey;
-        this.meta[k] = {
+        this.meta[key] = {
           updated_at: env.updated_at,
           hash: hashValue(env.data),
           fields:
-            k === 'toolbar'
+            key === 'toolbar'
               ? toolbarFieldMeta(env.data)
               : undefined,
         };
@@ -524,13 +667,13 @@ export class SyncEngine {
   }
 
   /** Best-effort final push of local changes on unload (keepalive).
-   *  Failures are silent — the next load retries. */
+   *  Failures are silent — the next load retries. Drawings go out
+   *  as per-symbol shards (never the legacy single doc). */
   private flush(): void {
     try {
-      const local = readLocalEnvelopes(this.meta);
-      const toPush: Partial<Record<SyncDocKey, SyncEnvelope>> = {};
-      for (const key of SYNC_DOC_KEYS) {
-        const env = local[key];
+      const { docs: local } = readLocalEnvelopes(this.meta);
+      const toPush: Record<string, SyncEnvelope> = {};
+      for (const [key, env] of Object.entries(local)) {
         if (env === 'skip' || env === null) continue;
         const meta = this.meta[key];
         if (meta === undefined || hashValue(env.data) !== meta.hash) {
@@ -550,16 +693,20 @@ export class SyncEngine {
   }
 }
 
-function readLocalEnvelopes(
-  meta: SyncMeta,
-): Record<SyncDocKey, LocalEnvelope> {
-  return {
-    drawings: readLocalEnvelope('drawings', meta),
-    watchlists: readLocalEnvelope('watchlists', meta),
-    appearance: readLocalEnvelope('appearance', meta),
-    favorites: readLocalEnvelope('favorites', meta),
-    toolbar: readLocalEnvelope('toolbar', meta),
-  };
+function readLocalEnvelopes(meta: SyncMeta): {
+  /** Flat map: fixed doc keys + per-symbol drawings shard keys. */
+  docs: Record<string, LocalEnvelope>;
+  /** True when the local drawings JSON is corrupt (all drawing
+   *  shards are skipped that cycle). */
+  drawingsSkipped: boolean;
+} {
+  const docs: Record<string, LocalEnvelope> = {};
+  for (const key of FIXED_DOC_KEYS) {
+    docs[key] = readLocalEnvelope(key, meta);
+  }
+  const { shards, skipped } = readLocalDrawingShards(meta);
+  for (const [k, v] of Object.entries(shards)) docs[k] = v;
+  return { docs, drawingsSkipped: skipped };
 }
 
 function toolbarFieldMeta(

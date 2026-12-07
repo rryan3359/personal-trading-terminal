@@ -18,7 +18,7 @@
  * and the client stays local-only.
  */
 
-import type { SyncDocKey, SyncEnvelope } from '@/lib/sync-merge';
+import type { SyncEnvelope } from '@/lib/sync-merge';
 
 const FETCH_TIMEOUT_MS = 8000;
 
@@ -59,12 +59,15 @@ function timeoutSignal(): AbortSignal {
 }
 
 /**
- * Read every sync_docs row. Returns the envelopes keyed by doc key.
- * Throws on any upstream failure (network, non-2xx, bad JSON) — the
- * route turns that into a 502 without leaking Supabase details.
+ * Read every sync_docs row. Returns the envelopes keyed by row key.
+ * Keys are the fixed doc keys plus per-symbol drawings shard keys
+ * (`drawings:${source}:${symbol}`) — and, until migration
+ * completes, the legacy single `drawings` row. Throws on any
+ * upstream failure (network, non-2xx, bad JSON) — the route turns
+ * that into a 502 without leaking Supabase details.
  */
 export async function fetchSyncDocs(): Promise<
-  Partial<Record<SyncDocKey, SyncEnvelope>>
+  Record<string, SyncEnvelope>
 > {
   const url = baseUrl();
   if (url === null) throw new Error('supabase not configured');
@@ -78,7 +81,7 @@ export async function fetchSyncDocs(): Promise<
   }
   const rows = (await res.json()) as unknown;
   if (!Array.isArray(rows)) throw new Error('supabase select: bad shape');
-  const out: Partial<Record<SyncDocKey, SyncEnvelope>> = {};
+  const out: Record<string, SyncEnvelope> = {};
   for (const row of rows) {
     if (
       typeof row !== 'object' ||
@@ -88,19 +91,19 @@ export async function fetchSyncDocs(): Promise<
       continue;
     }
     const r = row as SyncRow;
-    out[r.key as SyncDocKey] = r.value;
+    out[r.key] = r.value;
   }
   return out;
 }
 
 /**
- * Upsert envelopes (one row per doc key). Uses PostgREST upsert with
+ * Upsert envelopes (one row per key). Uses PostgREST upsert with
  * on_conflict=key so a repeated push is idempotent. Sets updated_at
  * from the server clock on every write. Returns the rows as stored.
  */
 export async function upsertSyncDocs(
-  docs: Partial<Record<SyncDocKey, SyncEnvelope>>,
-): Promise<Partial<Record<SyncDocKey, SyncEnvelope>>> {
+  docs: Record<string, SyncEnvelope>,
+): Promise<Record<string, SyncEnvelope>> {
   const url = baseUrl();
   if (url === null) throw new Error('supabase not configured');
   const rows = Object.entries(docs).map(([key, value]) => ({
@@ -123,7 +126,7 @@ export async function upsertSyncDocs(
   }
   const saved = (await res.json()) as unknown;
   if (!Array.isArray(saved)) throw new Error('supabase upsert: bad shape');
-  const out: Partial<Record<SyncDocKey, SyncEnvelope>> = {};
+  const out: Record<string, SyncEnvelope> = {};
   for (const row of saved) {
     if (
       typeof row !== 'object' ||
@@ -133,7 +136,31 @@ export async function upsertSyncDocs(
       continue;
     }
     const r = row as SyncRow;
-    out[r.key as SyncDocKey] = r.value;
+    out[r.key] = r.value;
   }
   return out;
+}
+
+/**
+ * Delete rows by key. Used only to remove the legacy single
+ * `drawings` row after its contents have been migrated into
+ * per-symbol shard rows and the shard push confirmed stored. A
+ * no-op for an empty list or for keys that do not exist.
+ */
+export async function deleteSyncDocs(keys: string[]): Promise<void> {
+  const url = baseUrl();
+  if (url === null) throw new Error('supabase not configured');
+  if (keys.length === 0) return;
+  const filter = keys.map((k) => encodeURIComponent(k)).join(',');
+  const res = await fetch(
+    `${url}/rest/v1/sync_docs?key=in.(${filter})`,
+    {
+      method: 'DELETE',
+      headers: restHeaders(),
+      signal: timeoutSignal(),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(`supabase delete failed: ${res.status}`);
+  }
 }
