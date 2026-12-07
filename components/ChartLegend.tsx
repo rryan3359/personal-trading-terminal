@@ -26,7 +26,7 @@ import type { HoverTarget } from '@/lib/chart-crosshair';
 interface ChartLegendProps {
   symbol: string;
   interval: Interval;
-  /** Data source for the label ('binance' / 'yahoo'). */
+  /** Data source for the label ('binance' / 'yahoo' / 'okx'). */
   source: DataSourceId;
   /** Indicator names currently enabled, e.g. ["MA", "VOL"]. */
   indicators: string[];
@@ -183,7 +183,7 @@ const ChartLegend = memo(function ChartLegend({
   return (
     <div className="pointer-events-none absolute left-2 top-14 z-10 leading-snug md:left-3 md:top-2">
       <div className="text-xs font-semibold text-white md:text-[13px]">
-        {symbol} · {INTERVAL_LABELS[interval]} · {source === 'yahoo' ? 'Yahoo Finance' : 'Binance'}
+        {symbol} · {INTERVAL_LABELS[interval]} · {source === 'yahoo' ? 'Yahoo Finance' : source === 'okx' ? 'OKX' : 'Binance'}
         <CandleCountdown
           lastCloseMs={lastCloseMs}
           candleOpenMs={lastKline?.timestamp ?? null}

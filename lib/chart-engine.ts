@@ -2455,6 +2455,18 @@ export function createChartEngine(
       if (prev.interval !== interval) {
         chart.setPeriod(periodFor(interval));
       }
+      if (prev.source !== source && prev.symbol === symbol && prev.interval === interval) {
+        // Source-only switch (Binance BTCUSDT -> OKX BTCUSDT): neither
+        // setter moved, so klinecharts never fires getBars("init") and
+        // never re-runs subscribeBar — the chart keeps the old source's
+        // candles and live feed. The same gap bites on mount: the page
+        // restores a saved OKX view after the engine already issued a
+        // Binance init load, the change branch bumps loadEpoch (orphaning
+        // that load) and no OKX load is ever issued, leaving the chart
+        // blank. Force a fresh init load through the existing reload
+        // path (setDataLoader -> resetData -> init load + resubscribe).
+        reloadData();
+      }
     } finally {
       opts.suppressSaveRef.current = false;
     }
