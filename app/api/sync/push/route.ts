@@ -67,6 +67,11 @@ export async function POST(request: NextRequest) {
     }
     const bytes = JSON.stringify(value).length;
     if (bytes > MAX_DOC_BYTES) {
+      console.error('[ptt] sync push doc_too_large', {
+        key,
+        bytes,
+        maxBytes: MAX_DOC_BYTES,
+      });
       return NextResponse.json(
         { error: 'doc_too_large', key },
         { status: 413 },
