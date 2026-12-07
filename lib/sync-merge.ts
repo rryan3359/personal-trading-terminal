@@ -252,7 +252,13 @@ function unionStrings(local: string[], remote: string[]): string[] {
 /** Validate one symbol's overlay list. Drops entries that are not
  *  drawings (no string name / no points array). Missing ids are
  *  generated — a drawing without an id cannot dedup, and generating
- *  one keeps it instead of dropping it. */
+ *  one keeps it instead of dropping it. Points are rebuilt as
+ *  `{timestamp, value}` in that fixed key order: Postgres JSONB
+ *  reorders object keys by (length, bytewise), so a point stored as
+ *  `{timestamp, value}` comes back as `{value, timestamp}` — the
+ *  same geometry, a different JSON string. Normalising here keeps
+ *  the merged / stored form canonical (and the change-detection
+ *  hash stable) regardless of which side the data came from. */
 export function cleanDrawingsList(v: unknown): SavedOverlay[] {
   if (!Array.isArray(v)) return [];
   const cleaned: SavedOverlay[] = [];
@@ -261,6 +267,13 @@ export function cleanDrawingsList(v: unknown): SavedOverlay[] {
     if (typeof o.name !== 'string' || !Array.isArray(o.points)) continue;
     cleaned.push({
       ...(o as unknown as SavedOverlay),
+      points: o.points.map((p) =>
+        isRecord(p) &&
+        typeof p.timestamp === 'number' &&
+        typeof p.value === 'number'
+          ? { timestamp: p.timestamp, value: p.value }
+          : p,
+      ) as SavedOverlay['points'],
       id:
         typeof o.id === 'string' && o.id !== ''
           ? o.id

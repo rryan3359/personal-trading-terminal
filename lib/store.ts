@@ -486,10 +486,36 @@ function migrateOverlayToV3(
 }
 
 /**
- * Merge `incoming` overlays into `target` in place, deduping by id.
- * Same id + same {name, points} fingerprint: skip (already there).
- * Same id but different content: re-id the incoming one so no
- * drawing is dropped by the merge.
+ * Canonical geometry fingerprint of one overlay: name + points with
+ * each point rebuilt as `{timestamp, value}` in that fixed key
+ * order. Key order MUST NOT matter: Postgres JSONB reorders object
+ * keys by (length, bytewise) on the round-trip through Supabase, so
+ * a point stored as `{timestamp, value}` comes back as
+ * `{value, timestamp}` — the same geometry, a different
+ * JSON.stringify. The old fingerprint compared the raw objects, so
+ * every sync cycle saw the server's copy as "same id, different
+ * content" and re-id'd it, duplicating the displayed symbol's
+ * drawings once per cycle (SOLUSDT x1289, 2026-12-07).
+ */
+function overlayFingerprint(o: SavedOverlay): string {
+  return JSON.stringify({
+    name: o.name,
+    points: o.points.map((p) => ({
+      timestamp: p.timestamp,
+      value: p.value,
+    })),
+  });
+}
+
+/**
+ * Merge `incoming` overlays into `target` in place, deduping by id
+ * AND by geometry. Same id + same geometry: skip (already there).
+ * Same geometry under a different id: skip too — it is a duplicate,
+ * not a distinct drawing (this collapses the copies the JSONB
+ * key-order bug created, and guards the merge against any future
+ * duplicate-creating path). Same id but genuinely different
+ * geometry: re-id the incoming one so no drawing is dropped by the
+ * merge.
  *
  * Exported for the cross-device sync merge (lib/sync-merge.ts),
  * which reuses exactly this dedup policy so a phone/computer merge
@@ -500,20 +526,25 @@ export function mergeOverlayLists(
   incoming: SavedOverlay[],
 ): SavedOverlay[] {
   const seenIds = new Set(target.map((o) => o.id));
-  const fingerprint = (o: SavedOverlay): string =>
-    JSON.stringify({ name: o.name, points: o.points });
+  const seenFingerprints = new Set(target.map(overlayFingerprint));
   for (const o of incoming) {
     if (typeof o?.name !== 'string' || !Array.isArray(o?.points)) continue;
+    const fp = overlayFingerprint(o);
+    // Geometry dedup: an identical drawing (same name + points) is
+    // already here under some id — skip it.
+    if (seenFingerprints.has(fp)) continue;
     if (!seenIds.has(o.id)) {
       target.push(o);
       seenIds.add(o.id);
+      seenFingerprints.add(fp);
       continue;
     }
-    const existing = target.find((t) => t.id === o.id);
-    if (existing !== undefined && fingerprint(existing) === fingerprint(o)) {
-      continue;
-    }
-    target.push({ ...o, id: newOverlayId() });
+    // Same id, genuinely different geometry: a real conflict — keep
+    // both by re-id'ing the incoming one.
+    const copy = { ...o, id: newOverlayId() };
+    target.push(copy);
+    seenIds.add(copy.id);
+    seenFingerprints.add(fp);
   }
   return target;
 }
