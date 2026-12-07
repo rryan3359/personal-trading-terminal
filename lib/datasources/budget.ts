@@ -61,6 +61,11 @@ export const DEFAULT_BUDGETS: Record<string, BudgetLimits> = {
   // every 5s uses 12/min, so this leaves ample headroom while a
   // frontend refresh storm can never hammer the upstream.
   yahoo: { perMinute: 60, perDay: 2000 },
+  // OKX: public market-data endpoints are IP-limited (official docs,
+  // verified 2026-12-07): /candles 40 req/2s (1200/min),
+  // /history-candles 20 req/2s (600/min). 600/min is the safe common
+  // denominator, self-imposed; the tighter history endpoint binds.
+  okx: { perMinute: 600 },
 };
 
 export class BudgetTracker {

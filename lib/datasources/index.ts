@@ -23,6 +23,7 @@
 
 import type { DataSourceId, Interval, Kline, Market } from '../types';
 import { binanceProvider } from './binance';
+import { okxProvider } from './okx';
 import { yahooProvider } from './yahoo';
 import { BudgetTracker } from './budget';
 import { KlinesCache, klinesCacheKey, ttlForInterval } from './cache';
@@ -49,6 +50,7 @@ export interface FetchKlinesResult {
 /** Provider registry. Add adapters here; nothing else needs to change. */
 const PROVIDERS: Record<string, MarketDataProvider> = {
   binance: binanceProvider,
+  okx: okxProvider,
   yahoo: yahooProvider,
 };
 
@@ -76,6 +78,8 @@ function marketForSource(source: DataSourceId, symbol: string): Market {
   // the adapter uses to pick .TW/.TWO (see yahoo.ts).
   switch (source) {
     case 'binance':
+      return 'CRYPTO';
+    case 'okx':
       return 'CRYPTO';
     case 'yahoo': {
       const base = symbol.trim().toUpperCase().split('.')[0];

@@ -25,8 +25,8 @@ export interface Kline {
 /** Market a symbol belongs to. US/TW are equities (Phase 3+); CRYPTO is Binance. */
 export type Market = 'US' | 'TW' | 'CRYPTO';
 
-/** Data source ids. Only `binance` is implemented in Phase 1. */
-export type DataSourceId = 'binance' | 'bybit' | 'hyperliquid' | 'yahoo';
+/** Data source ids. Binance, Yahoo and OKX are implemented; Bybit / Hyperliquid are type-only stubs. */
+export type DataSourceId = 'binance' | 'bybit' | 'hyperliquid' | 'yahoo' | 'okx';
 
 /** Sources actually available right now. */
 export const AVAILABLE_SOURCES: DataSourceId[] = ['binance', 'yahoo'];
