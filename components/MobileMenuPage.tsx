@@ -12,6 +12,8 @@
 
 'use client';
 
+import DataSourcesAttribution from '@/components/DataSourcesAttribution';
+
 export default function MobileMenuPage({
   onOpenAppearanceSettings,
   onLogout,
@@ -78,9 +80,9 @@ export default function MobileMenuPage({
           <p className="font-semibold text-tv-text-strong">
             Personal Trading Terminal
           </p>
-          <p className="mt-1.5">
-            資料來源：Binance（現貨）· Yahoo Finance（台股／美股／指數）
-          </p>
+          <div className="mt-1.5">
+            <DataSourcesAttribution />
+          </div>
           <p className="mt-1.5 break-all">
             https://personal-trading-terminal-nine.vercel.app
           </p>

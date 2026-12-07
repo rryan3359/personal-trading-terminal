@@ -22,6 +22,7 @@
 import { useEffect, useState } from 'react';
 import { INTERVAL_LABELS, type DataSourceId, type Interval } from '@/lib/types';
 import { STATUS_META } from '@/components/Toolbar';
+import DataSourcesAttribution from '@/components/DataSourcesAttribution';
 import type { BinanceSocketStatus } from '@/lib/ws/binance';
 import type { SyncStatusInfo } from '@/lib/sync-engine';
 
@@ -58,6 +59,20 @@ export default function StatusBar({
 }: StatusBarProps) {
   const [now, setNow] = useState<Date | null>(null);
   const [timeZone, setTimeZone] = useState('');
+  /* "資料來源" popover (subtle attribution, not a footer): a small
+     muted affordance in the right cluster opens a small panel above
+     the bar. Closes on backdrop press or Escape (same as the
+     flyouts). Fixed positioning: the bar itself is overflow-hidden,
+     so an absolute panel would be clipped. */
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  useEffect(() => {
+    if (!sourcesOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSourcesOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [sourcesOpen]);
   /* eslint-disable react-hooks/set-state-in-effect -- one-time mount sync
      from the clock and the browser timezone (external systems); the
      initial render shows a placeholder. */
@@ -76,7 +91,8 @@ export default function StatusBar({
     lastTickAt !== null ? formatHMS(new Date(lastTickAt), false) : '—';
 
   return (
-    <div className="flex h-7 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-t border-tv-border bg-tv-workspace px-2 text-[11px] text-tv-muted">
+    <>
+      <div className="flex h-7 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-t border-tv-border bg-tv-workspace px-2 text-[11px] text-tv-muted">
       <span className="min-w-0 shrink truncate" data-testid="status-symbol">
         {symbol} · {source === 'yahoo' ? 'Yahoo Finance' : 'Binance'} · {INTERVAL_LABELS[interval]}
       </span>
@@ -117,7 +133,38 @@ export default function StatusBar({
         <span className={`h-2 w-2 rounded-full ${status.dot}`} />
         <span>{status.text}</span>
         <span className="hidden font-mono tabular-nums sm:inline">最後 tick {lastTickText}</span>
+        <button
+          type="button"
+          data-testid="status-sources-button"
+          onClick={() => setSourcesOpen((v) => !v)}
+          aria-expanded={sourcesOpen}
+          title="資料來源與聲明"
+          className="shrink-0 rounded px-1 text-tv-muted hover:text-tv-text-2"
+        >
+          資料來源
+        </button>
       </span>
     </div>
+    {sourcesOpen && (
+      <>
+        {/* Transparent backdrop: swallows the press that would
+            otherwise hit the chart (same as the flyouts). */}
+        <div
+          data-testid="status-sources-backdrop"
+          aria-hidden="true"
+          onClick={() => setSourcesOpen(false)}
+          className="fixed inset-0 z-40"
+        />
+        <div
+          role="dialog"
+          aria-label="資料來源與聲明"
+          data-testid="status-sources-popover"
+          className="fixed bottom-8 right-2 z-50 w-80 max-w-[calc(100vw-16px)] rounded-md border border-tv-border bg-[#000000]/95 p-3 shadow-2xl backdrop-blur-xl"
+        >
+          <DataSourcesAttribution />
+        </div>
+      </>
+    )}
+    </>
   );
 }
