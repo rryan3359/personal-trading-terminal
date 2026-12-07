@@ -18,7 +18,7 @@
  *   Example: 6488 has no .TW listing; 6488.TWO serves it.
  * - Anything else (letters) is a US ticker, used as-is (AAPL, TSLA).
  *
- * Interval mapping: 15m -> 15m, 1h -> 60m, 1d -> 1d, 1w -> 1wk.
+ * Interval mapping: 5m -> 5m, 15m -> 15m, 1h -> 60m, 1d -> 1d, 1w -> 1wk.
  * 4h is NOT a Yahoo interval: 60m bars are fetched and grouped into
  * consecutive groups of 4. Groups are consecutive by index, NOT by
  * calendar day: US 60m bars are 7 per day (09:30-15:30), so a group
@@ -27,7 +27,7 @@
  * behaviour, not a bug — a calendar-day grouping would need a
  * different (exchange-session-aware) implementation.
  *
- * Yahoo range limits (observed): 15m ~60 days, 60m ~730 days. A
+ * Yahoo range limits (observed): 5m ~60 days, 15m ~60 days, 60m ~730 days. A
  * request outside the available range answers with no bars; that is
  * returned as an empty array here (never an error at this level) and
  * the provider wrapper turns it into ProviderError kind 'empty', so
@@ -35,7 +35,7 @@
  * NOTE: a request whose period1 sits exactly ON the limit is
  * rejected outright (HTTP 422 "data not available ... must be
  * within the last 730 day"), so the default lookbacks below keep a
- * safety margin inside the limit (55d for 15m, 720d for 60m) —
+ * safety margin inside the limit (55d for 5m and 15m, 720d for 60m) —
  * verified live 2026-12-03: 730d/60d -> 422, 720d/55d -> 200.
  *
  * Bars with a null open/high/low/close are dropped (never
@@ -61,7 +61,8 @@ export const YAHOO_FETCH_TIMEOUT_MS = 10_000;
 const DAY_MS = 86_400_000;
 
 /** Nominal interval length (ms), used to derive `closed`. */
-const INTERVAL_MS: Record<'15m' | '60m' | '1d' | '1wk' | '4h', number> = {
+const INTERVAL_MS: Record<'5m' | '15m' | '60m' | '1d' | '1wk' | '4h', number> = {
+  '5m': 5 * 60_000,
   '15m': 15 * 60_000,
   '60m': 60 * 60_000,
   '1d': DAY_MS,
@@ -73,14 +74,15 @@ const INTERVAL_MS: Record<'15m' | '60m' | '1d' | '1wk' | '4h', number> = {
  *  Intraday lookbacks keep a margin INSIDE Yahoo's range limit:
  *  a period1 exactly on the limit (60d for 15m, 730d for 60m) is
  *  rejected with HTTP 422 (verified live 2026-12-03). */
-const LOOKBACK_MS: Record<'15m' | '60m' | '1d' | '1wk', number> = {
+const LOOKBACK_MS: Record<'5m' | '15m' | '60m' | '1d' | '1wk', number> = {
+  '5m': 55 * DAY_MS,
   '15m': 55 * DAY_MS,
   '60m': 720 * DAY_MS,
   '1d': 5 * 365 * DAY_MS,
   '1wk': 10 * 365 * DAY_MS,
 };
 
-type YahooInterval = '15m' | '60m' | '1d' | '1wk';
+type YahooInterval = '5m' | '15m' | '60m' | '1d' | '1wk';
 
 export type YahooIntervalSpec =
   | { kind: 'direct'; yahoo: YahooInterval }
@@ -94,6 +96,8 @@ export type YahooIntervalSpec =
  */
 export function yahooIntervalSpec(interval: Interval): YahooIntervalSpec | null {
   switch (interval) {
+    case '5m':
+      return { kind: 'direct', yahoo: '5m' };
     case '15m':
       return { kind: 'direct', yahoo: '15m' };
     case '1h':
@@ -254,7 +258,7 @@ export async function fetchYahooKlines({
   const spec = yahooIntervalSpec(interval);
   if (spec === null) {
     throw new ProviderError(
-      `interval '${interval}' is not supported by Yahoo (supported: 15m, 1h, 4h, 1d, 1w)`,
+      `interval '${interval}' is not supported by Yahoo (supported: 5m, 15m, 1h, 4h, 1d, 1w)`,
       'unknown',
       'yahoo',
     );
@@ -328,7 +332,7 @@ export const yahooProvider: MarketDataProvider = {
   id: 'yahoo',
   capabilities: {
     markets: ['US', 'TW'] as Market[],
-    intervals: ['15m', '1h', '4h', '1d', '1w'],
+    intervals: ['5m', '15m', '1h', '4h', '1d', '1w'],
     adjusted: false, // raw prices only; Yahoo's adjclose series is not used
     intraday: true,
     websocket: false, // no Yahoo WS: the engine polls the last bar (5s)
