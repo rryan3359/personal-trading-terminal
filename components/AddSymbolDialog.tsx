@@ -46,12 +46,18 @@ export interface AddSymbolDialogProps {
   onClose: () => void;
   /** Binance spot list (null while loading, [] when the load failed). */
   symbolList: SymbolInfo[] | null;
-  /** Current crypto watchlist (✓ state). */
+  /** Current Binance watchlist (✓ state). */
   cryptoSymbols: string[];
+  /** Current OKX watchlist (✓ state for OKX rows). */
+  okxSymbols: string[];
   /** Current stock/index watchlist (✓ state). */
   stockSymbols: string[];
   onAddCrypto: (symbol: string) => void;
   onRemoveCrypto: (symbol: string) => void;
+  /** Add / remove an OKX symbol (same symbol format as Binance;
+   *  the OKX adapter maps BTCUSDT -> BTC-USDT). */
+  onAddOkx: (symbol: string) => void;
+  onRemoveOkx: (symbol: string) => void;
   onAddStock: (ticker: string) => void;
   onRemoveStock: (ticker: string) => void;
   /** Switch the chart to a stock/index (Yahoo). */
@@ -59,7 +65,7 @@ export interface AddSymbolDialogProps {
 }
 
 type CategoryFilter = 'all' | 'spot' | StockGroup;
-type ExchangeFilter = 'all' | 'Binance' | '上市' | '上櫃';
+type ExchangeFilter = 'all' | 'Binance' | 'OKX' | '上市' | '上櫃';
 
 interface DialogRow {
   key: string;
@@ -68,7 +74,7 @@ interface DialogRow {
   symbol: string;
   name: string;
   category: 'spot' | StockGroup;
-  exchange: 'Binance' | '上市' | '上櫃' | null;
+  exchange: 'Binance' | 'OKX' | '上市' | '上櫃' | null;
   inList: boolean;
 }
 
@@ -83,6 +89,7 @@ const CATEGORY_CHIPS: Array<{ id: CategoryFilter; label: string }> = [
 const EXCHANGE_CHIPS: Array<{ id: ExchangeFilter; label: string }> = [
   { id: 'all', label: '全部交易所' },
   { id: 'Binance', label: 'Binance' },
+  { id: 'OKX', label: 'OKX' },
   { id: '上市', label: '上市' },
   { id: '上櫃', label: '上櫃' },
 ];
@@ -100,9 +107,12 @@ export default function AddSymbolDialog({
   onClose,
   symbolList,
   cryptoSymbols,
+  okxSymbols,
   stockSymbols,
   onAddCrypto,
   onRemoveCrypto,
+  onAddOkx,
+  onRemoveOkx,
   onAddStock,
   onRemoveStock,
   onSelectStock,
@@ -207,18 +217,30 @@ export default function AddSymbolDialog({
     const out: DialogRow[] = [];
     const seen = new Set<string>();
     // Crypto: only for a typed query (the Binance list is ~400 symbols;
-    // there is no browse-all state for it).
+    // there is no browse-all state for it). The exchange chip picks
+    // the source: OKX rows use the same symbol list (OKX spot pairs
+    // share the BTCUSDT format; the adapter maps to BTC-USDT) and
+    // are checked against the OKX watchlist instead of Binance's.
+    const cryptoExchange: 'Binance' | 'OKX' =
+      exchange === 'OKX' ? 'OKX' : 'Binance';
+    const cryptoInList = (s: string) =>
+      cryptoExchange === 'OKX'
+        ? okxSymbols.includes(s)
+        : cryptoSymbols.includes(s);
     if (q && symbolList !== null && symbolList.length > 0) {
       for (const info of searchSymbols(symbolList, q, MAX_CRYPTO_RESULTS)) {
         seen.add(`spot:${info.symbol}`);
         out.push({
-          key: `spot:${info.symbol}`,
+          key:
+            cryptoExchange === 'OKX'
+              ? `spot-okx:${info.symbol}`
+              : `spot:${info.symbol}`,
           kind: 'spot',
           symbol: info.symbol,
           name: `${info.baseAsset} / ${info.quoteAsset}`,
           category: 'spot',
-          exchange: 'Binance',
-          inList: cryptoSymbols.includes(info.symbol),
+          exchange: cryptoExchange,
+          inList: cryptoInList(info.symbol),
         });
       }
     }
@@ -259,7 +281,7 @@ export default function AddSymbolDialog({
       });
     }
     return out;
-  }, [query, symbolList, yahooResults, cryptoSymbols, stockSymbols]);
+  }, [query, symbolList, yahooResults, cryptoSymbols, okxSymbols, stockSymbols, exchange]);
 
   const visibleRows = useMemo(() => {
     const filtered = rows.filter((row) => {
@@ -282,8 +304,14 @@ export default function AddSymbolDialog({
   const handleRowClick = (row: DialogRow) => {
     setFreeTextError('');
     if (row.kind === 'spot') {
-      if (row.inList) onRemoveCrypto(row.symbol);
-      else onAddCrypto(row.symbol);
+      const isOkx = row.exchange === 'OKX';
+      if (row.inList) {
+        if (isOkx) onRemoveOkx(row.symbol);
+        else onRemoveCrypto(row.symbol);
+      } else {
+        if (isOkx) onAddOkx(row.symbol);
+        else onAddCrypto(row.symbol);
+      }
       return;
     }
     if (row.inList) {
@@ -519,7 +547,7 @@ export default function AddSymbolDialog({
           )}
         </div>
         <p className="shrink-0 border-t border-tv-border px-4 py-2 text-[11px] leading-relaxed text-tv-dim">
-          資料來源：Binance（現貨）· Yahoo Finance（台股／美股／指數）
+          資料來源：Binance（現貨）· OKX（現貨）· Yahoo Finance（台股／美股／指數）
         </p>
       </div>
     </div>

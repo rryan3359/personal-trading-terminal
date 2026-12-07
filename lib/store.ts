@@ -175,7 +175,7 @@ export function loadLayouts(): SavedLayout[] {
       interval: o.interval,
       // Old layouts have no source field; they were Binance-only.
       source:
-        o.source === 'yahoo' || o.source === 'binance'
+        o.source === 'yahoo' || o.source === 'binance' || o.source === 'okx'
           ? o.source
           : 'binance',
       indicators: o.indicators as string[],

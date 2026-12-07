@@ -1757,20 +1757,20 @@ export function createChartEngine(
   chart.setSymbol({ ticker: opts.getSymbol(), pricePrecision: 2, volumePrecision: 0 });
   chart.setPeriod(periodFor(opts.getInterval()));
 
-  // ---- Yahoo live polling --------------------------------------------
-  // Yahoo has no WebSocket: the last bar is polled every 5s through
-  // /api/klines (limit=2). Both returned bars are fed through
+  // ---- REST live polling (Yahoo / OKX) -------------------------------
+  // Yahoo and OKX have no WebSocket: the last bar is polled every 5s
+  // through /api/klines (limit=2). Both returned bars are fed through
   // liveCallback so the forming bar updates and a new bar appends —
   // the same callback the Binance socket uses, so the chart treats
   // them identically. The route's 15s intraday cache means most polls
   // are cache hits; a failed poll is ignored and retried next tick.
-  const clearYahooPoll = () => {
+  const clearRestPoll = () => {
     if (pollTimer !== null) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
   };
-  const pollYahooLastBar = async (): Promise<void> => {
+  const pollRestLastBar = async (): Promise<void> => {
     if (disposed || replayCursor !== null) return;
     const epoch = loadEpoch;
     try {
@@ -2115,12 +2115,13 @@ export function createChartEngine(
         opts.onConnectionStatus?.('closed');
         return;
       }
-      // Yahoo has no WebSocket: poll the last bar every 5s instead.
-      if (opts.getSource() === 'yahoo') {
-        clearYahooPoll();
-        void pollYahooLastBar();
+      // Yahoo / OKX have no WebSocket: poll the last bar every 5s
+      // instead. (Binance falls through to the socket below.)
+      if (opts.getSource() === 'yahoo' || opts.getSource() === 'okx') {
+        clearRestPoll();
+        void pollRestLastBar();
         pollTimer = setInterval(() => {
-          void pollYahooLastBar();
+          void pollRestLastBar();
         }, 5000);
         return;
       }
@@ -2145,7 +2146,7 @@ export function createChartEngine(
     },
     unsubscribeBar: () => {
       liveCallback = null;
-      clearYahooPoll();
+      clearRestPoll();
       socket?.disconnect();
       socket = null;
     },
@@ -2608,7 +2609,7 @@ export function createChartEngine(
     // Stop any replay playback; bump the generation so in-flight
     // replay fetches drop their results instead of touching state.
     clearReplayTimer();
-    clearYahooPoll();
+    clearRestPoll();
     replayGen += 1;
     socket?.disconnect();
     socket = null;

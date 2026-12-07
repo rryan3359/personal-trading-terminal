@@ -21,7 +21,7 @@
 
 import { classifyTicker, type StockGroup } from '@/lib/stock-tickers';
 
-export type WatchlistSource = 'binance' | 'yahoo';
+export type WatchlistSource = 'binance' | 'yahoo' | 'okx';
 
 export interface WatchlistEntry {
   source: WatchlistSource;
@@ -79,7 +79,7 @@ function isEntry(v: unknown): v is WatchlistEntry {
   if (typeof v !== 'object' || v === null) return false;
   const o = v as Record<string, unknown>;
   return (
-    (o.source === 'binance' || o.source === 'yahoo') &&
+    (o.source === 'binance' || o.source === 'yahoo' || o.source === 'okx') &&
     typeof o.symbol === 'string' &&
     o.symbol.length > 0
   );
@@ -239,15 +239,17 @@ export function activeList(store: WatchlistsStore): WatchlistList {
   );
 }
 
-/** Split one list's entries into the shapes the Watchlist props take. */
+/** Split one list's entries into the shapes the Watchlist props take.
+ *  Crypto entries keep their source (Binance vs OKX) so rows can
+ *  select/remove the right one; stocks stay a flat Yahoo ticker list. */
 export function splitEntries(entries: WatchlistEntry[]): {
-  crypto: string[];
+  crypto: WatchlistEntry[];
   stocks: string[];
 } {
-  const crypto: string[] = [];
+  const crypto: WatchlistEntry[] = [];
   const stocks: string[] = [];
   for (const e of entries) {
-    if (e.source === 'binance') crypto.push(e.symbol);
+    if (e.source === 'binance' || e.source === 'okx') crypto.push(e);
     else stocks.push(e.symbol);
   }
   return { crypto, stocks };
@@ -257,7 +259,7 @@ export function splitEntries(entries: WatchlistEntry[]): {
 export type WatchlistGroup = 'crypto' | StockGroup;
 
 export function groupOfEntry(entry: WatchlistEntry): WatchlistGroup {
-  if (entry.source === 'binance') return 'crypto';
+  if (entry.source === 'binance' || entry.source === 'okx') return 'crypto';
   return classifyTicker(entry.symbol) ?? 'us';
 }
 

@@ -44,6 +44,7 @@ import {
   type StockGroup,
 } from '@/lib/stock-tickers';
 import { useWatchlistQuotes } from '@/lib/watchlist-quotes';
+import type { WatchlistEntry } from '@/lib/watchlists';
 import {
   GROUP_LABELS,
   isStockRowActive,
@@ -58,11 +59,13 @@ import type { DataSourceId } from '@/lib/types';
 export { normalizeStockTicker } from '@/lib/stock-tickers';
 
 export interface WatchlistProps {
-  symbols: string[];
+  /** Crypto entries (Binance + OKX, in list order, source included
+   *  so the same symbol on both exchanges stays distinct). */
+  cryptoEntries: WatchlistEntry[];
   activeSymbol: string;
-  onSelect: (symbol: string) => void;
-  onAdd: (symbol: string) => void;
-  onRemove: (symbol: string) => void;
+  onSelect: (symbol: string, source: 'binance' | 'okx') => void;
+  onAdd: (symbol: string, source?: 'binance' | 'okx') => void;
+  onRemove: (symbol: string, source: 'binance' | 'okx') => void;
   /** TW/US tickers on the stock watchlist (Yahoo Finance source). */
   stockSymbols: string[];
   onAddStock: (ticker: string) => void;
@@ -90,7 +93,7 @@ export interface WatchlistProps {
 }
 
 export default function Watchlist({
-  symbols,
+  cryptoEntries,
   activeSymbol,
   onSelect,
   onAdd,
@@ -109,17 +112,33 @@ export default function Watchlist({
   onCategoryChange,
 }: WatchlistProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
-  const { prices, stockQuotes } = useWatchlistQuotes(
-    symbols,
+  /** Binance and OKX symbols, split for the quote polling (the
+   *  two exchanges have separate price records so the same symbol
+   *  on both never overwrites the other). */
+  const binanceSymbols = useMemo(
+    () =>
+      cryptoEntries
+        .filter((e) => e.source === 'binance')
+        .map((e) => e.symbol),
+    [cryptoEntries],
+  );
+  const okxSymbols = useMemo(
+    () =>
+      cryptoEntries.filter((e) => e.source === 'okx').map((e) => e.symbol),
+    [cryptoEntries],
+  );
+  const { prices, stockQuotes, okxPrices } = useWatchlistQuotes(
+    binanceSymbols,
     stockSymbols,
+    okxSymbols,
   );
 
 
   /** Dialog add: switch the filter to the added symbol's category,
    *  so the new row is never hidden behind the current pill
    *  (mobile page does the same). */
-  const handleAddCrypto = (s: string) => {
-    onAdd(s);
+  const handleAddCrypto = (s: string, source: 'binance' | 'okx' = 'binance') => {
+    onAdd(s, source);
     onCategoryChange('crypto');
   };
   const handleAddStock = (t: string) => {
@@ -153,40 +172,52 @@ export default function Watchlist({
   /** The one category on screen, in list order. */
   const groupItems =
     effectiveCategory === 'crypto'
-      ? symbols
+      ? cryptoEntries
       : stockByGroup[effectiveCategory];
 
-  const isEmpty = symbols.length === 0 && stockSymbols.length === 0;
+  const isEmpty = cryptoEntries.length === 0 && stockSymbols.length === 0;
 
   /** Rows for the effective category, without a group header — the
    *  pill row already names the category (same as the mobile page).
    *  × is always visible, like mobile (the shared row hides it until
-   *  hover unless removeAlwaysVisible is set). */
-  const renderCategoryRows = () =>
-    effectiveCategory === 'crypto'
-      ? groupItems.map((s) => (
-          <WatchlistCryptoRow
-            key={s}
-            symbol={s}
-            active={s === activeSymbol}
-            tick={prices[s]}
-            symbolList={symbolList}
-            onSelect={onSelect}
-            onRemove={onRemove}
-            removeAlwaysVisible
-          />
-        ))
-      : groupItems.map((t) => (
-          <WatchlistStockRow
-            key={t}
-            ticker={t}
-            active={isStockRowActive(t, activeSource, activeSymbol)}
-            quote={stockQuotes[t]}
-            onSelect={onSelectStock}
-            onRemove={onRemoveStock}
-            removeAlwaysVisible
-          />
-        ));
+   *  hover unless removeAlwaysVisible is set). The branches are
+   *  separate so each maps over a correctly typed array (crypto
+   *  entries carry a source; stock tickers are bare strings). */
+  const renderCategoryRows = () => {
+    if (effectiveCategory === 'crypto') {
+      return cryptoEntries.map((entry) => (
+        <WatchlistCryptoRow
+          key={`${entry.source}:${entry.symbol}`}
+          symbol={entry.symbol}
+          source={entry.source === 'okx' ? 'okx' : 'binance'}
+          active={
+            entry.symbol === activeSymbol &&
+            (activeSource === undefined || activeSource === entry.source)
+          }
+          tick={
+            entry.source === 'okx'
+              ? okxPrices[entry.symbol]
+              : prices[entry.symbol]
+          }
+          symbolList={symbolList}
+          onSelect={onSelect}
+          onRemove={onRemove}
+          removeAlwaysVisible
+        />
+      ));
+    }
+    return stockByGroup[effectiveCategory].map((t) => (
+      <WatchlistStockRow
+        key={t}
+        ticker={t}
+        active={isStockRowActive(t, activeSource, activeSymbol)}
+        quote={stockQuotes[t]}
+        onSelect={onSelectStock}
+        onRemove={onRemoveStock}
+        removeAlwaysVisible
+      />
+    ));
+  };
 
   return (
     <>
@@ -319,7 +350,7 @@ export default function Watchlist({
         {renderCategoryRows()}
       </div>
       <p className="shrink-0 border-t border-tv-border px-3 py-2 text-[11px] leading-relaxed text-tv-dim">
-        資料來源：Binance（現貨）· Yahoo Finance（台股／美股／指數）
+        資料來源：Binance（現貨）· OKX（現貨）· Yahoo Finance（台股／美股／指數）
         <br />
         點選切換圖表
       </p>
@@ -331,10 +362,13 @@ export default function Watchlist({
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
         symbolList={symbolList ?? null}
-        cryptoSymbols={symbols}
+        cryptoSymbols={binanceSymbols}
+        okxSymbols={okxSymbols}
         stockSymbols={stockSymbols}
         onAddCrypto={handleAddCrypto}
-        onRemoveCrypto={onRemove}
+        onRemoveCrypto={(s) => onRemove(s, 'binance')}
+        onAddOkx={(s) => handleAddCrypto(s, 'okx')}
+        onRemoveOkx={(s) => onRemove(s, 'okx')}
         onAddStock={handleAddStock}
         onRemoveStock={onRemoveStock}
         onSelectStock={onSelectStock}

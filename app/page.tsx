@@ -74,6 +74,7 @@ import {
   saveWatchlists,
   splitEntries,
   DEFAULT_LIST_NAME,
+  type WatchlistSource,
   type WatchlistsStore,
 } from '@/lib/watchlists';
 import type { ChartHandle } from '@/components/Chart';
@@ -320,11 +321,13 @@ export default function Home() {
     setSymbol(loadString(STORAGE_KEYS.lastSymbol, DEFAULT_SYMBOL));
     const savedInterval = loadString(STORAGE_KEYS.lastInterval, DEFAULT_INTERVAL);
     setInterval(isInterval(savedInterval) ? savedInterval : DEFAULT_INTERVAL);
-    // Last source: only 'yahoo' is accepted, anything else (including
-    // a stale value) falls back to 'binance'.
+    // Last source: 'yahoo' and 'okx' are accepted, anything else
+    // (including a stale value) falls back to 'binance'.
     const savedSource = loadString(STORAGE_KEYS.lastSource, 'binance');
     const restoredSource: DataSourceId =
-      savedSource === 'yahoo' ? 'yahoo' : 'binance';
+      savedSource === 'yahoo' || savedSource === 'okx'
+        ? (savedSource as DataSourceId)
+        : 'binance';
     setSourceSync(restoredSource);
     const savedWatchlistStore = loadWatchlists();
     setWatchlists(savedWatchlistStore);
@@ -469,11 +472,16 @@ export default function Home() {
     if (!hydrated) return;
     saveWatchlists(watchlists);
     // Old keys keep being written for the default list (rollback
-    // safety: a build at 77bed7b8 still sees the symbols).
+    // safety: a build at 77bed7b8 still sees the symbols). The legacy
+    // key is Binance-only, so only Binance symbols go there; OKX
+    // symbols live only in the new store.
     const { crypto, stocks } = splitEntries(
       getDefaultList(watchlists).entries,
     );
-    saveJSON(STORAGE_KEYS.watchlist, crypto);
+    saveJSON(
+      STORAGE_KEYS.watchlist,
+      crypto.filter((e) => e.source === 'binance').map((e) => e.symbol),
+    );
     saveJSON(STORAGE_KEYS.stockWatchlist, stocks);
   }, [watchlists, hydrated]);
   useEffect(() => {
@@ -512,8 +520,8 @@ export default function Home() {
   // from before no longer applies. Reset in the change handlers
   // (not an effect) to avoid a cascading render.
 
-  const selectSymbol = useCallback((next: string) => {
-    setSourceSync('binance');
+  const selectSymbol = useCallback((next: string, src: 'binance' | 'okx' = 'binance') => {
+    setSourceSync(src);
     setSymbol(next);
     setActiveTool(null);
     setZoomArmed(false);
@@ -521,7 +529,7 @@ export default function Home() {
   }, [setSourceSync]);
 
   const addSymbol = useCallback(
-    (next: string) => {
+    (next: string, src: 'binance' | 'okx' = 'binance') => {
       // Defence in depth: the Watchlist already validates, but never let
       // an unknown symbol reach the chart (a stale chart under a wrong
       // ticker shows the previous symbol's prices).
@@ -534,9 +542,9 @@ export default function Home() {
       }
       // Desktop add → the DEFAULT list.
       setWatchlists((prev) =>
-        addEntry(prev, prev.lists[0].id, { source: 'binance', symbol: next }),
+        addEntry(prev, prev.lists[0].id, { source: src, symbol: next }),
       );
-      setSourceSync('binance');
+      setSourceSync(src);
       setSymbol(next);
       setActiveTool(null);
       setZoomArmed(false);
@@ -546,24 +554,28 @@ export default function Home() {
   );
 
   const removeSymbol = useCallback(
-    (target: string) => {
+    (target: string, src: 'binance' | 'okx' = 'binance') => {
       const dl = watchlistsRef.current.lists[0];
+      // Remaining crypto entries (either exchange) after removing
+      // the target entry of the given source.
       const remaining = dl.entries.filter(
-        (e) => e.source === 'binance' && e.symbol !== target,
+        (e) =>
+          (e.source === 'binance' || e.source === 'okx') &&
+          !(e.source === src && e.symbol === target),
       );
       if (remaining.length === 0) return; // Never remove the last symbol.
       setWatchlists((prev) =>
-        removeEntry(prev, prev.lists[0].id, 'binance', target),
+        removeEntry(prev, prev.lists[0].id, src, target),
       );
-      if (target === symbol) {
-        // The fallback is a crypto symbol, so the source goes back
-        // to Binance with it.
-        setSourceSync('binance');
-        setSymbol(remaining[0].symbol);
+      if (target === symbol && source === src) {
+        // The fallback is a crypto symbol, so the source follows it.
+        const first = remaining[0];
+        setSourceSync(first.source === 'okx' ? 'okx' : 'binance');
+        setSymbol(first.symbol);
       }
       setActiveRange(null);
     },
-    [symbol, setSourceSync],
+    [symbol, source, setSourceSync],
   );
 
   // Stock watchlist: local-only list, no quotes, never touches the chart.
@@ -621,6 +633,7 @@ export default function Home() {
     const next = entries[nextIdx];
     if (next.source === source && next.symbol === symbol) return;
     if (next.source === 'binance') selectSymbol(next.symbol);
+    else if (next.source === 'okx') selectSymbol(next.symbol, 'okx');
     else selectStock(next.symbol);
   }, [watchlists, source, symbol, selectSymbol, selectStock]);
 
@@ -774,8 +787,8 @@ export default function Home() {
 
   /** Mobile watchlist row tap: select + switch back to the chart tab. */
   const selectSymbolAndShowChart = useCallback(
-    (next: string) => {
-      selectSymbol(next);
+    (next: string, src: 'binance' | 'okx' = 'binance') => {
+      selectSymbol(next, src);
       switchMobileTab('chart');
     },
     [selectSymbol, switchMobileTab],
@@ -791,7 +804,7 @@ export default function Home() {
   /** Mobile multi-list operations (mobile full page only; desktop
    *  never sees anything but the default list). */
   const addEntryToList = useCallback(
-    (listId: string, source: 'binance' | 'yahoo', symbol: string) => {
+    (listId: string, source: WatchlistSource, symbol: string) => {
       setWatchlists((prev) =>
         addEntry(prev, listId, { source, symbol }),
       );
@@ -802,7 +815,7 @@ export default function Home() {
   const removeEntryFromList = useCallback(
     (
       listId: string,
-      entrySource: 'binance' | 'yahoo',
+      entrySource: WatchlistSource,
       entrySymbol: string,
     ) => {
       const store = watchlistsRef.current;
@@ -818,8 +831,8 @@ export default function Home() {
       // first remaining entry of the same list (chart keeps showing
       // something); an emptied list leaves the chart untouched.
       const currentIsRemoved =
-        (entrySource === 'binance' &&
-          source === 'binance' &&
+        ((entrySource === 'binance' || entrySource === 'okx') &&
+          source === entrySource &&
           entrySymbol === symbol) ||
         (entrySource === 'yahoo' &&
           source === 'yahoo' &&
@@ -827,6 +840,7 @@ export default function Home() {
       if (currentIsRemoved && remaining.length > 0) {
         const first = remaining[0];
         if (first.source === 'binance') selectSymbol(first.symbol);
+        else if (first.source === 'okx') selectSymbol(first.symbol, 'okx');
         else selectStock(first.symbol);
       }
     },
@@ -1151,7 +1165,7 @@ export default function Home() {
           </div>
         </main>
         <Watchlist
-          symbols={watchlist}
+          cryptoEntries={watchlist}
           activeSymbol={symbol}
           symbolList={symbolList}
           stockSymbols={stockWatchlist}
@@ -1159,12 +1173,12 @@ export default function Home() {
           onRemoveStock={removeStock}
           onSelectStock={selectStock}
           activeSource={source}
-          onSelect={(next) => {
-            selectSymbol(next);
+          onSelect={(next, src) => {
+            selectSymbol(next, src);
             setMobileWatchlistOpen(false);
           }}
-          onAdd={(next) => {
-            addSymbol(next);
+          onAdd={(next, src) => {
+            addSymbol(next, src);
             setMobileWatchlistOpen(false);
           }}
           onRemove={removeSymbol}
@@ -1191,11 +1205,11 @@ export default function Home() {
           onSelectStock={selectStockAndShowChart}
           onPickSymbol={selectSymbol}
           onPickStock={selectStock}
-          onAddCrypto={(listId, s) =>
-            addEntryToList(listId, 'binance', s)
+          onAddCrypto={(listId, s, src = 'binance') =>
+            addEntryToList(listId, src, s)
           }
-          onRemoveCrypto={(listId, s) =>
-            removeEntryFromList(listId, 'binance', s)
+          onRemoveCrypto={(listId, s, src = 'binance') =>
+            removeEntryFromList(listId, src, s)
           }
           onAddStock={(listId, t) => addEntryToList(listId, 'yahoo', t)}
           onRemoveStock={(listId, t) =>

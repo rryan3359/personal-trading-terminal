@@ -28,7 +28,7 @@ import type { SyncStatusInfo } from '@/lib/sync-engine';
 
 export interface StatusBarProps {
   symbol: string;
-  /** Data source for the labels ('binance' / 'yahoo'). */
+  /** Data source for the labels ('binance' / 'yahoo' / 'okx'). */
   source: DataSourceId;
   interval: Interval;
   connectionStatus: BinanceSocketStatus;
@@ -94,7 +94,7 @@ export default function StatusBar({
     <>
       <div className="flex h-7 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-t border-tv-border bg-tv-workspace px-2 text-[11px] text-tv-muted">
       <span className="min-w-0 shrink truncate" data-testid="status-symbol">
-        {symbol} · {source === 'yahoo' ? 'Yahoo Finance' : 'Binance'} · {INTERVAL_LABELS[interval]}
+        {symbol} · {source === 'yahoo' ? 'Yahoo Finance' : source === 'okx' ? 'OKX' : 'Binance'} · {INTERVAL_LABELS[interval]}
       </span>
       <span className="hidden h-3 w-px shrink-0 bg-tv-border md:block" aria-hidden="true" />
       <span className="hidden shrink-0 font-mono tabular-nums md:block" data-testid="status-clock">
@@ -129,7 +129,7 @@ export default function StatusBar({
                 : '同步失敗'}
           </span>
         )}
-        <span>{source === 'yahoo' ? 'Yahoo 輪詢' : 'Binance WS'}</span>
+        <span>{source === 'yahoo' ? 'Yahoo 輪詢' : source === 'okx' ? 'OKX 輪詢' : 'Binance WS'}</span>
         <span className={`h-2 w-2 rounded-full ${status.dot}`} />
         <span>{status.text}</span>
         <span className="hidden font-mono tabular-nums sm:inline">最後 tick {lastTickText}</span>

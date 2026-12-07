@@ -29,7 +29,11 @@ export type Market = 'US' | 'TW' | 'CRYPTO';
 export type DataSourceId = 'binance' | 'bybit' | 'hyperliquid' | 'yahoo' | 'okx';
 
 /** Sources actually available right now. */
-export const AVAILABLE_SOURCES: DataSourceId[] = ['binance', 'yahoo'];
+export const AVAILABLE_SOURCES: DataSourceId[] = [
+  'binance',
+  'yahoo',
+  'okx',
+];
 
 /** Chart timeframes supported by the terminal. Labels match TradingView's
  *  toolbar (1分 5分 15分 1h 4h D W 月). The full set covers every

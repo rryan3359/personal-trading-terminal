@@ -49,14 +49,23 @@ export interface MobileWatchlistPageProps {
   activeSymbol: string;
   activeSource: DataSourceId;
   symbolList: SymbolInfo[] | null;
-  /** Row tap: select + switch back to the chart tab. */
-  onSelectSymbol: (symbol: string) => void;
+  /** Row tap: select + switch back to the chart tab. The source
+   *  defaults to Binance; OKX rows pass 'okx'. */
+  onSelectSymbol: (symbol: string, source?: 'binance' | 'okx') => void;
   onSelectStock: (ticker: string) => void;
   /** Dialog add: select, stay on this page. */
-  onPickSymbol: (symbol: string) => void;
+  onPickSymbol: (symbol: string, source?: 'binance' | 'okx') => void;
   onPickStock: (ticker: string) => void;
-  onAddCrypto: (listId: string, symbol: string) => void;
-  onRemoveCrypto: (listId: string, symbol: string) => void;
+  onAddCrypto: (
+    listId: string,
+    symbol: string,
+    source?: 'binance' | 'okx',
+  ) => void;
+  onRemoveCrypto: (
+    listId: string,
+    symbol: string,
+    source?: 'binance' | 'okx',
+  ) => void;
   onAddStock: (listId: string, ticker: string) => void;
   onRemoveStock: (listId: string, ticker: string) => void;
   onActivateList: (id: string) => void;
@@ -118,9 +127,25 @@ export default function MobileWatchlistPage({
     () => splitEntries(activeList.entries),
     [activeList.entries],
   );
-  const { prices, stockQuotes } = useWatchlistQuotes(
-    split.crypto,
+  /** Binance and OKX symbols, split for the quote polling (the two
+   *  exchanges have separate price records so the same symbol on
+   *  both never overwrites the other). */
+  const binanceSymbols = useMemo(
+    () =>
+      split.crypto
+        .filter((e) => e.source === 'binance')
+        .map((e) => e.symbol),
+    [split.crypto],
+  );
+  const okxSymbols = useMemo(
+    () =>
+      split.crypto.filter((e) => e.source === 'okx').map((e) => e.symbol),
+    [split.crypto],
+  );
+  const { prices, stockQuotes, okxPrices } = useWatchlistQuotes(
+    binanceSymbols,
     split.stocks,
+    okxSymbols,
   );
   const [dialogOpen, setDialogOpen] = useState(false);
   const [sheet, setSheet] = useState<SheetKind>(null);
@@ -307,10 +332,7 @@ export default function MobileWatchlistPage({
     return (
       <div key={group}>
         {items.map((entry, i) => {
-            const key =
-              entry.source === 'binance'
-                ? entry.symbol
-                : entry.symbol;
+            const key = `${entry.source}:${entry.symbol}`;
             const rowStyle = editMode
               ? rowStyleFor(group, i)
               : undefined;
@@ -318,16 +340,27 @@ export default function MobileWatchlistPage({
               ? dragHandle(group, i, key)
               : undefined;
             const noop = () => {};
-            if (entry.source === 'binance') {
+            if (entry.source === 'binance' || entry.source === 'okx') {
               return (
                 <WatchlistCryptoRow
                   key={key}
                   symbol={entry.symbol}
-                  active={entry.symbol === activeSymbol}
-                  tick={prices[entry.symbol]}
+                  source={entry.source}
+                  active={
+                    entry.symbol === activeSymbol &&
+                    (activeSource === undefined ||
+                      activeSource === entry.source)
+                  }
+                  tick={
+                    entry.source === 'okx'
+                      ? okxPrices[entry.symbol]
+                      : prices[entry.symbol]
+                  }
                   symbolList={symbolList}
                   onSelect={editMode ? noop : onSelectSymbol}
-                  onRemove={(s) => onRemoveCrypto(activeList.id, s)}
+                  onRemove={(s, src) =>
+                    onRemoveCrypto(activeList.id, s, src)
+                  }
                   leading={leading}
                   removeAlwaysVisible={editMode}
                   rowStyle={rowStyle}
@@ -667,16 +700,23 @@ export default function MobileWatchlistPage({
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
         symbolList={symbolList ?? null}
-        cryptoSymbols={split.crypto}
+        cryptoSymbols={binanceSymbols}
+        okxSymbols={okxSymbols}
         stockSymbols={split.stocks}
         onAddCrypto={(s) => {
-          onAddCrypto(activeList.id, s);
+          onAddCrypto(activeList.id, s, 'binance');
           // Show the added symbol: switch the filter to its category
           // so it isn't filtered out of the current page.
           onCategoryChange(groupOfEntry({ source: 'binance', symbol: s }));
-          onPickSymbol(s);
+          onPickSymbol(s, 'binance');
         }}
-        onRemoveCrypto={(s) => onRemoveCrypto(activeList.id, s)}
+        onRemoveCrypto={(s) => onRemoveCrypto(activeList.id, s, 'binance')}
+        onAddOkx={(s) => {
+          onAddCrypto(activeList.id, s, 'okx');
+          onCategoryChange(groupOfEntry({ source: 'okx', symbol: s }));
+          onPickSymbol(s, 'okx');
+        }}
+        onRemoveOkx={(s) => onRemoveCrypto(activeList.id, s, 'okx')}
         onAddStock={(t) => {
           onAddStock(activeList.id, t);
           onCategoryChange(groupOfEntry({ source: 'yahoo', symbol: t }));

@@ -71,6 +71,7 @@ export function WatchlistCryptoRow({
   active,
   tick,
   symbolList,
+  source = 'binance',
   onSelect,
   onRemove,
   leading,
@@ -82,8 +83,12 @@ export function WatchlistCryptoRow({
   active: boolean;
   tick: TickerPrice | undefined;
   symbolList: SymbolInfo[] | null;
-  onSelect: (symbol: string) => void;
-  onRemove: (symbol: string) => void;
+  /** Which exchange this row is from (Binance or OKX). The label
+   *  and the callbacks carry it, so the same symbol on both
+   *  exchanges stays distinct. */
+  source?: 'binance' | 'okx';
+  onSelect: (symbol: string, source: 'binance' | 'okx') => void;
+  onRemove: (symbol: string, source: 'binance' | 'okx') => void;
 } & RowExtras) {
   const up = (tick?.change ?? 0) >= 0;
   const changeColor = tick
@@ -98,8 +103,8 @@ export function WatchlistCryptoRow({
     <div
       ref={rowRef}
       style={rowStyle}
-      data-testid={`watchlist-row-${symbol}`}
-      onClick={() => onSelect(symbol)}
+      data-testid={`watchlist-row-${source}:${symbol}`}
+      onClick={() => onSelect(symbol, source)}
       className={`group relative flex cursor-pointer items-center gap-2 px-2 py-2 ${
         active
           ? 'bg-[#1e222d] md:bg-tv-active'
@@ -132,7 +137,7 @@ export function WatchlistCryptoRow({
           )}
         </span>
         <span className="block truncate text-[11px] text-tv-muted">
-          Binance 現貨
+          {source === 'okx' ? 'OKX 現貨' : 'Binance 現貨'}
         </span>
       </span>
       <span className={`${COL_PRICE} ${NUM_TEXT} font-medium tabular-nums ${tick ? 'text-tv-text-strong' : 'text-tv-muted'}`}>
@@ -145,7 +150,7 @@ export function WatchlistCryptoRow({
         aria-label={`移除 ${symbol}`}
         onClick={(e) => {
           e.stopPropagation();
-          onRemove(symbol);
+          onRemove(symbol, source);
         }}
         className={`w-4 shrink-0 rounded px-1 text-tv-dim hover:bg-tv-elevated hover:text-tv-text-strong group-hover:opacity-100 max-md:opacity-70 ${removeAlwaysVisible ? 'opacity-100' : 'opacity-0'}`}
       >

@@ -171,7 +171,9 @@ export type MobileSheetKind =
 export interface MobileCapsulesProps {
   symbol: string;
   interval: Interval;
-  watchlist: string[];
+  /** Crypto entries (Binance + OKX, in list order, source included
+   *  so the same symbol on both exchanges stays distinct). */
+  watchlist: WatchlistEntry[];
   /** TW/US tickers on the stock watchlist (shown in the symbol list;
    *  tap one to switch the chart to that stock via Yahoo). */
   stockWatchlist: string[];
@@ -181,7 +183,9 @@ export interface MobileCapsulesProps {
    *  list order. The symbol-zone swipe + wheel cycle only these;
    *  the centre tap symbol list below still shows everything. */
   swipeEntries: WatchlistEntry[];
-  onSelectSymbol: (symbol: string) => void;
+  /** Select a crypto symbol. The source defaults to Binance; OKX
+   *  rows pass 'okx'. */
+  onSelectSymbol: (symbol: string, source?: 'binance' | 'okx') => void;
   /** Tap a stock row in the symbol list: switch the chart to it. */
   onSelectStock: (ticker: string) => void;
   /** Current data source, for the stock rows' selected highlight. */
@@ -1549,6 +1553,7 @@ export default function MobileBottomBar({
     const src = key.slice(0, sep);
     const sym = key.slice(sep + 1);
     if (src === 'yahoo') onSelectStock(sym);
+    else if (src === 'okx') onSelectSymbol(sym, 'okx');
     else onSelectSymbol(sym);
   };
 
@@ -2193,7 +2198,7 @@ export default function MobileBottomBar({
                   // '^' is stripped so ^TWII shows "T", not "^".
                   icon: e.symbol.replace(/^\^/, '').charAt(0),
                   iconBase:
-                    e.source === 'binance'
+                    e.source === 'binance' || e.source === 'okx'
                       ? baseAssetOf(e.symbol)
                       : undefined,
                 }))
@@ -2481,24 +2486,38 @@ export default function MobileBottomBar({
           label="選擇標的"
           onClose={closeSheet}
         >
-          {watchlist.map((s) => (
+          {watchlist.map((entry) => (
             <CenterListRow
-              key={s}
-              selected={s === symbol}
+              key={`${entry.source}:${entry.symbol}`}
+              selected={
+                entry.symbol === symbol &&
+                (activeSource === undefined ||
+                  activeSource === entry.source)
+              }
               onClick={() => {
-                onSelectSymbol(s);
+                onSelectSymbol(
+                  entry.symbol,
+                  entry.source === 'okx' ? 'okx' : 'binance',
+                );
                 closeSheet();
               }}
-              testId={`symbol-option-${s}`}
+              testId={`symbol-option-${entry.source}:${entry.symbol}`}
             >
               <CryptoIcon
-                baseAsset={baseAssetOf(s)}
-                letter={s.charAt(0)}
+                baseAsset={baseAssetOf(entry.symbol)}
+                letter={entry.symbol.charAt(0)}
                 sizeClass="h-7 w-7"
                 textClass="text-xs"
                 bgColor="#2a2e39"
               />
-              <span className="truncate">{s}</span>
+              <span className="truncate">
+                {entry.symbol}
+                {entry.source === 'okx' ? (
+                  <span className="ml-1.5 text-[10px] text-tv-muted">
+                    OKX
+                  </span>
+                ) : null}
+              </span>
             </CenterListRow>
           ))}
           {stockWatchlist.map((t) => (

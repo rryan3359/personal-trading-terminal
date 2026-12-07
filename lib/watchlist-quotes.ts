@@ -36,16 +36,27 @@ export interface WatchlistQuotes {
   prices: Record<string, TickerPrice>;
   /** Last-known daily quote per stock/index ticker (kept on failure). */
   stockQuotes: Record<string, StockQuote>;
+  /** Last-known daily quote per OKX symbol (kept on failure).
+   *  OKX has no ticker route: the price is the last daily bar's
+   *  close and the change is the day-over-day percent, same shape
+   *  as the stock quotes. Keyed by symbol (Binance and OKX prices
+   *  live in separate records so the same symbol on both exchanges
+   *  never overwrites the other). */
+  okxPrices: Record<string, TickerPrice>;
 }
 
 export function useWatchlistQuotes(
   symbols: string[],
   stockSymbols: string[],
+  okxSymbols: string[] = [],
 ): WatchlistQuotes {
   const [prices, setPrices] = useState<Record<string, TickerPrice>>({});
   const [stockQuotes, setStockQuotes] = useState<
     Record<string, StockQuote>
   >({});
+  const [okxPrices, setOkxPrices] = useState<Record<string, TickerPrice>>(
+    {},
+  );
 
   // Poll the 24h ticker for the listed symbols so the price / change
   // columns stay live (same Binance public host as /api/klines).
@@ -140,5 +151,63 @@ export function useWatchlistQuotes(
     };
   }, [stockSymbols]);
 
-  return { prices, stockQuotes };
+  // Poll daily quotes for the OKX rows (same pattern as the stock
+  // quotes: OKX has no ticker route, so the price is the last daily
+  // bar's close and the change is the day-over-day percent). One
+  // /api/klines call per symbol (interval=1d limit=2, narrow
+  // day-quantized window). The dispatcher cache (1d TTL 5 min) keeps
+  // upstream OKX calls to at most one per symbol per 5 min.
+  useEffect(() => {
+    if (okxSymbols.length === 0) return;
+    let cancelled = false;
+    const load = async () => {
+      const startTime = quoteWindowStart();
+      const settled = await Promise.allSettled(
+        okxSymbols.map(async (symbol) => {
+          const res = await fetch(
+            `/api/klines?source=okx&symbol=${encodeURIComponent(symbol)}&interval=1d&limit=2&startTime=${startTime}`,
+          );
+          if (!res.ok) return null;
+          const json = (await res.json()) as {
+            klines?: Array<{
+              timestamp: number;
+              open: number;
+              high: number;
+              low: number;
+              close: number;
+              volume: number;
+            }>;
+          };
+          if (!Array.isArray(json.klines)) return null;
+          return { symbol, quote: quoteFromDailyBars(json.klines) };
+        }),
+      );
+      if (cancelled) return;
+      setOkxPrices((prev) => {
+        const next: Record<string, TickerPrice> = {};
+        // Prune symbols that left the list.
+        for (const s of okxSymbols) {
+          if (prev[s] !== undefined) next[s] = prev[s];
+        }
+        for (const r of settled) {
+          if (r.status !== 'fulfilled' || r.value === null) continue;
+          if (r.value.quote !== null && r.value.quote.changePct !== null) {
+            next[r.value.symbol] = {
+              price: r.value.quote.price,
+              change: r.value.quote.changePct,
+            };
+          }
+        }
+        return next;
+      });
+    };
+    load();
+    const id = setInterval(load, STOCK_QUOTE_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [okxSymbols]);
+
+  return { prices, stockQuotes, okxPrices };
 }
