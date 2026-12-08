@@ -48,7 +48,7 @@ export interface ToolbarProps {
   canUndo: boolean;
   canRedo: boolean;
   /** K-line replay entry (2026-12-05 replay-music-player): TV puts
-   *  `|◀◀ 重播` in the top bar, after 快訊 and before undo/redo;
+   *  `◀◀ 重播` in the top bar, after 快訊 and before undo/redo;
    *  our bar has no 快訊， so the button sits right before
    *  undo/redo. Toggle: idle → enter picking; picking → cancel;
    *  active → exit replay. */
@@ -70,6 +70,56 @@ export const STATUS_META: Record<BinanceSocketStatus, { dot: string; text: strin
 };
 
 const MAX_SUGGESTIONS = 8;
+
+/** Chart-type icons (TV-style: the top-bar button shows the current
+ *  type's icon, the dropdown shows icon + label per row). K線 = three
+ *  outlined candles; 線形圖 = a line over a faint area fill. Only the
+ *  two existing types — no ohlc / Heikin Ashi (see chart-config.ts). */
+function ChartTypeIcon({ type }: { type: ChartType }) {
+  if (type === 'area') {
+    return (
+      <svg
+        width={16}
+        height={16}
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.5}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path
+          d="M2.5 14.5 7 9.5l3.5 3 4-6 3 3V17.5H2.5Z"
+          fill="currentColor"
+          stroke="none"
+          opacity={0.15}
+        />
+        <path d="M2.5 14.5 7 9.5l3.5 3 4-6 3 3" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      width={16}
+      height={16}
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.4}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5 2.5v2M5 12.5v5" />
+      <rect x="3" y="4.5" width="4" height="8" rx="0.5" />
+      <path d="M10 2.5v2M10 13.5v4" />
+      <rect x="8" y="4.5" width="4" height="9" rx="0.5" />
+      <path d="M15 5.5v2M15 14.5v2" />
+      <rect x="13" y="7.5" width="4" height="7" rx="0.5" />
+    </svg>
+  );
+}
 
 function UndoIcon() {
   return (
@@ -109,18 +159,24 @@ function RedoIcon() {
   );
 }
 
-/** Rewind-to-start (`|◀◀`), TV's replay entry icon. */
+/** Rewind-to-start (`◀◀`), TV's replay entry icon: two outlined
+ *  left-pointing triangles, no bar (TV frame-001; the old icon was
+ *  `|◀`, a bar + one filled triangle). */
 function RewindIcon() {
   return (
     <svg
       width={16}
       height={16}
       viewBox="0 0 20 20"
-      fill="currentColor"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
     >
-      <rect x="2.5" y="4" width="1.8" height="12" rx="0.9" />
-      <path d="M16.5 4.8v10.4a1 1 0 0 1-1.5.87L9 12.9V7.1l6-3.17a1 1 0 0 1 1.5.87Z" />
+      <path d="M9.5 4.5v11L3.5 10Z" />
+      <path d="M17.5 4.5v11L11.5 10Z" />
     </svg>
   );
 }
@@ -404,8 +460,11 @@ export default function Toolbar({
               setChartTypeOpen(true);
             }
           }}
-          className="rounded px-2 py-1 text-xs text-tv-text-2 hover:text-tv-text-strong"
+          className="flex items-center gap-1.5 rounded px-2 py-1 text-xs text-tv-text-2 hover:text-tv-text-strong"
+          aria-label={`圖表類型：${chartTypeLabel}`}
+          data-testid="toolbar-chart-type"
         >
+          <ChartTypeIcon type={chartType} />
           {chartTypeLabel} ▾
         </button>
         {chartTypeOpen && menuAnchor && (
@@ -414,7 +473,7 @@ export default function Toolbar({
               className="fixed inset-0 z-40"
               onClick={closeAllMenus}
             />
-            <div className="fixed z-50 w-28 rounded-md border border-tv-border bg-tv-panel/80 py-1 shadow-tv-menu backdrop-blur-xl" style={{ left: menuAnchor.left, top: menuAnchor.top }}>
+            <div className="fixed z-50 w-36 rounded-md border border-tv-border bg-tv-panel/80 py-1 shadow-tv-menu backdrop-blur-xl" style={{ left: menuAnchor.left, top: menuAnchor.top }}>
               {CHART_TYPES.map((t) => (
                 <button
                   key={t.id}
@@ -427,6 +486,7 @@ export default function Toolbar({
                   <span className="w-3 shrink-0 text-tv-accent">
                     {t.id === chartType ? '✓' : ''}
                   </span>
+                  <ChartTypeIcon type={t.id} />
                   {t.label}
                 </button>
               ))}

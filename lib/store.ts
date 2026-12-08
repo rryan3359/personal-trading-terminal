@@ -68,6 +68,10 @@ export const STORAGE_KEYS = {
    *  Persisted across reloads; the mobile drawer open state is
    *  transient and is NOT stored here. */
   watchlistCollapsed: 'ptt:watchlist-collapsed',
+  /** Desktop floating favorites bar direction ('vertical' | 'horizontal').
+   *  TV UI parity batch 1, item 5: desktop bar only, mobile bar stays
+   *  vertical. Unknown stored values fall back to 'vertical'. */
+  favoritesOrientation: 'ptt:favorites-orientation',
 } as const;
 
 /** Current drawings-store format version. v1 was keyed `${symbol}:${interval}`. v2 keyed bare symbols with scope/interval. v3 replaces scope/interval with visibleIntervals + text. v4 keys `${source}:${symbol}` (TV scopes drawings per symbol+exchange). */
@@ -216,6 +220,23 @@ export function getMagnetMode(): MagnetMode {
 
 export function saveMagnetMode(mode: MagnetMode): void {
   saveString(STORAGE_KEYS.magnet, mode);
+}
+
+/** Desktop floating favorites bar direction (TV UI parity batch 1,
+ *  item 5). Same loadString pattern as the magnet mode. */
+export type FavoritesOrientation = 'vertical' | 'horizontal';
+
+export function getFavoritesOrientation(): FavoritesOrientation {
+  return loadString(STORAGE_KEYS.favoritesOrientation, 'vertical') ===
+    'horizontal'
+    ? 'horizontal'
+    : 'vertical';
+}
+
+export function saveFavoritesOrientation(
+  orientation: FavoritesOrientation,
+): void {
+  saveString(STORAGE_KEYS.favoritesOrientation, orientation);
 }
 
 /** Keep drawing (TV Stay-in-drawing-mode): when on, finishing any

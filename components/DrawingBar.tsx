@@ -61,7 +61,14 @@ import { CURSOR_MODES, type CursorMode } from '@/lib/cursor-mode';
 import CursorFlyout, { CursorModeIcon } from '@/components/CursorFlyout';
 import ClearFlyout, { type ClearScope } from '@/components/ClearFlyout';
 import type { GlobalDrawingFlags } from '@/lib/drawing-global-state';
-import { getMagnetMode, saveMagnetMode, type MagnetMode } from '@/lib/store';
+import {
+  getFavoritesOrientation,
+  getMagnetMode,
+  saveFavoritesOrientation,
+  saveMagnetMode,
+  type FavoritesOrientation,
+  type MagnetMode,
+} from '@/lib/store';
 import { addSyncAppliedListener } from '@/lib/sync-engine';
 
 /**
@@ -793,6 +800,35 @@ function GripIcon() {
   );
 }
 
+/** Favorites-bar direction icon (TV UI parity batch 1, item 5):
+ *  three blocks in a row when horizontal, in a column when
+ *  vertical — the icon shows the bar's current direction. */
+function OrientationIcon({ horizontal }: { horizontal: boolean }) {
+  return (
+    <svg
+      width={16}
+      height={16}
+      viewBox="0 0 20 20"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      {horizontal ? (
+        <>
+          <rect x="2" y="8" width="4.5" height="4" rx="1" />
+          <rect x="7.75" y="8" width="4.5" height="4" rx="1" />
+          <rect x="13.5" y="8" width="4.5" height="4" rx="1" />
+        </>
+      ) : (
+        <>
+          <rect x="8" y="2" width="4" height="4.5" rx="1" />
+          <rect x="8" y="7.75" width="4" height="4.5" rx="1" />
+          <rect x="8" y="13.5" width="4" height="4.5" rx="1" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 /** Mobile compact bar: tools shown when nothing is starred yet. */
 const DEFAULT_COMPACT_TOOLS: DrawingTool[] = [
   'segment',
@@ -897,19 +933,50 @@ function saveDeskFloatingToolsPos(p: { x: number; y: number }): void {
  *  the whole bar visible: y stays below the top toolbar (44px) and
  *  above the bottom bars (RangeBar + StatusBar), using the bar's
  *  measured height (400px estimate before the first render, when
- *  the height is still unknown). Returns the same object when nothing
- *  changed, so re-clamp effects never loop. */
+ *  the height is still unknown). The x clamp uses the bar's width
+ *  (40px vertical; the measured / estimated width when horizontal —
+ *  a wide horizontal bar must not hang off the right edge).
+ *  Returns the same object when nothing changed, so re-clamp
+ *  effects never loop. */
 function clampDeskFloatPos(
   p: { x: number; y: number },
   barH: number,
+  barW: number = FLOAT_W,
 ): { x: number; y: number } {
   const h = barH > 0 ? barH : 400;
-  const nx = Math.min(Math.max(0, p.x), Math.max(0, window.innerWidth - FLOAT_W));
+  const w = barW > 0 ? barW : FLOAT_W;
+  const nx = Math.min(Math.max(0, p.x), Math.max(0, window.innerWidth - w));
   const ny = Math.min(
     Math.max(44, p.y),
     Math.max(44, window.innerHeight - h - 8),
   );
   return nx === p.x && ny === p.y ? p : { x: nx, y: ny };
+}
+
+/** Horizontal desktop bar width estimate (px) before the first
+ *  render measures it: one 32px slot per bar button + the grip +
+ *  separators / padding. The post-mount re-clamp corrects it with
+ *  the real width. Vertical is always FLOAT_W. */
+function deskBarWidthEstimate(
+  orientation: FavoritesOrientation,
+  toolCount: number,
+): number {
+  if (orientation === 'vertical') return FLOAT_W;
+  return (toolCount + 8) * 32 + 52;
+}
+
+/** Outer wrapper width estimate: the horizontal bar puts the round
+ *  undo button beside it (36px + 8px gap), so the wrapper is wider
+ *  than the bar itself; vertical keeps undo below, so the wrapper
+ *  is the bar width. The x clamp and the panel anchor must use
+ *  this, or the undo button hangs off the viewport / under the
+ *  panel. */
+function deskOuterWidthEstimate(
+  orientation: FavoritesOrientation,
+  toolCount: number,
+): number {
+  const barW = deskBarWidthEstimate(orientation, toolCount);
+  return orientation === 'horizontal' ? barW + 44 : barW;
 }
 
 /** Display order for compact-bar favorites: group order, then tool
@@ -1515,11 +1582,16 @@ function StarIcon({ filled, size = 14 }: { filled: boolean; size?: number }) {
 const FLOAT_BUTTON_BASE =
   'relative flex h-8 w-8 shrink-0 items-center justify-center rounded text-[#b2b5be] hover:bg-[#2a2e39] hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#b2b5be]';
 
-/** Left accent bar marking the active tool / cursor. */
-function ActiveBar() {
+/** Left accent bar marking the active tool / cursor. Horizontal
+ *  (desktop bar in horizontal mode): a top bar instead. */
+function ActiveBar({ horizontal = false }: { horizontal?: boolean }) {
   return (
     <span
-      className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-tv-accent"
+      className={
+        horizontal
+          ? 'absolute left-1.5 right-1.5 top-0 h-[2px] rounded-full bg-tv-accent'
+          : 'absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-tv-accent'
+      }
       aria-hidden="true"
     />
   );
@@ -1628,6 +1700,27 @@ export default function DrawingBar({
   const deskFloatBarRef = useRef<HTMLDivElement | null>(null);
   /** Desktop full tool list panel (DesktopToolsPanel) open. */
   const [deskPanelOpen, setDeskPanelOpen] = useState(false);
+  /** Desktop favorites bar direction (TV UI parity batch 1, item 5):
+   *  'vertical' (default) or 'horizontal', persisted under
+   *  `ptt:favorites-orientation`. Desktop only — the mobile bar is
+   *  untouched. 'vertical' until mount so the server render matches
+   *  (same one-time mount-sync pattern as the bar position). */
+  const [deskOrientation, setDeskOrientation] =
+    useState<FavoritesOrientation>('vertical');
+  /** Outer wrapper ref + measured width (bar + the beside-it undo
+   *  button when horizontal). The x clamp and the full-list panel
+   *  anchor use this so the whole wrapper — not just the bar —
+   *  stays in the viewport / clear of the panel. Read in an effect
+   *  below, never during render (react-hooks/refs); the panel only
+   *  opens on a click, after this has settled. */
+  const deskOuterRef = useRef<HTMLDivElement | null>(null);
+  const [deskOuterW, setDeskOuterW] = useState(FLOAT_W);
+  const toggleDeskOrientation = () => {
+    const next: FavoritesOrientation =
+      deskOrientation === 'vertical' ? 'horizontal' : 'vertical';
+    setDeskOrientation(next);
+    saveFavoritesOrientation(next);
+  };
 
   // Position the floating bar on mount (saved position, else the
   // LEFT-edge default), clamped into the viewport; keep it inside
@@ -1687,12 +1780,18 @@ export default function DrawingBar({
      lazy initializer would read window during SSR and mismatch
      hydration (same as the mobile bar). */
   useEffect(() => {
+    const orientation = getFavoritesOrientation();
+    setDeskOrientation(orientation);
+    const storedFavs = loadFavoriteTools();
+    const toolCount =
+      storedFavs.length > 0 ? storedFavs.length : DEFAULT_COMPACT_TOOLS.length;
     const initial = clampDeskFloatPos(
       loadDeskFloatingToolsPos() ?? {
         x: 8,
         y: Math.round(window.innerHeight * 0.35),
       },
       0,
+      deskOuterWidthEstimate(orientation, toolCount),
     );
     deskFloatPosRef.current = initial;
     setDeskFloatPos(initial);
@@ -1706,7 +1805,13 @@ export default function DrawingBar({
     const onResize = () => {
       setDeskFloatPos((prev) =>
         prev
-          ? clampDeskFloatPos(prev, deskFloatBarRef.current?.offsetHeight ?? 0)
+          ? clampDeskFloatPos(
+              prev,
+              deskFloatBarRef.current?.offsetHeight ?? 0,
+              deskOuterRef.current?.offsetWidth ??
+                deskFloatBarRef.current?.offsetWidth ??
+                FLOAT_W,
+            )
           : prev,
       );
       setDeskPanelOpen(false);
@@ -1717,15 +1822,32 @@ export default function DrawingBar({
 
   // Re-clamp the desktop bar once its height is known (after the
   // first render) and whenever the favorites change (the bar grows
-  // / shrinks with the tool count). clampDeskFloatPos returns the
-  // same object when nothing changed, so this never loops.
+  // / shrinks with the tool count) or its direction changes (a
+  // horizontal bar is wide, so its x clamp differs).
+  // clampDeskFloatPos returns the same object when nothing changed,
+  // so this never loops.
   useEffect(() => {
     setDeskFloatPos((prev) =>
       prev
-        ? clampDeskFloatPos(prev, deskFloatBarRef.current?.offsetHeight ?? 0)
+        ? clampDeskFloatPos(
+            prev,
+            deskFloatBarRef.current?.offsetHeight ?? 0,
+            deskOuterRef.current?.offsetWidth ??
+              deskFloatBarRef.current?.offsetWidth ??
+              FLOAT_W,
+          )
         : prev,
     );
-  }, [deskFloatPos, favorites.length]);
+  }, [deskFloatPos, favorites.length, deskOrientation]);
+
+  // Measure the desktop outer wrapper's width for the full-list
+  // panel anchor and the x clamp (horizontal: the wrapper is wider
+  // than the bar — it also holds the beside-it undo button).
+  // Same triggers as the re-clamp above.
+  useEffect(() => {
+    const ow = deskOuterRef.current?.offsetWidth ?? FLOAT_W;
+    setDeskOuterW((prev) => (prev === ow ? prev : ow));
+  }, [deskFloatPos, favorites.length, deskOrientation]);
 
   // Cross-device sync live-apply: when the sync engine merges remote
   // favorites / toolbar positions into localStorage, re-read them.
@@ -1763,6 +1885,9 @@ export default function DrawingBar({
             const clamped = clampDeskFloatPos(
               next,
               deskFloatBarRef.current?.offsetHeight ?? 0,
+              deskOuterRef.current?.offsetWidth ??
+                deskFloatBarRef.current?.offsetWidth ??
+                FLOAT_W,
             );
             deskFloatPosRef.current = clamped;
             setDeskFloatPos((prev) =>
@@ -1871,6 +1996,9 @@ export default function DrawingBar({
         y: d.origY + e.clientY - d.startY,
       },
       deskFloatBarRef.current?.offsetHeight ?? 0,
+      deskOuterRef.current?.offsetWidth ??
+        deskFloatBarRef.current?.offsetWidth ??
+        FLOAT_W,
     );
     deskFloatPosRef.current = next;
     setDeskFloatPos(next);
@@ -1888,6 +2016,13 @@ export default function DrawingBar({
     favorites.length > 0
       ? sortToolsByGroup(favorites)
       : DEFAULT_COMPACT_TOOLS;
+  /** Desktop bar layout follows its stored direction. */
+  const deskHorizontal = deskOrientation === 'horizontal';
+  /** Desktop bar separator: horizontal rule in a vertical bar,
+   *  vertical rule in a horizontal bar. */
+  const deskSepClass = deskHorizontal
+    ? 'mx-0.5 h-6 w-px shrink-0 bg-[#2a2e39]'
+    : 'my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]';
   const cycleMagnet = () => {
     const next =
       MAGNET_ORDER[(MAGNET_ORDER.indexOf(magnet) + 1) % MAGNET_ORDER.length];
@@ -1951,19 +2086,32 @@ export default function DrawingBar({
         under its own key (ptt:floating-tools-pos-desktop). The cursor button exits
         drawing mode; magnet / clear stay on the bar (they lived on
         the old rail); ⋯ opens the desktop full tool list panel.
+        The bar flips vertical / horizontal with the direction
+        toggle next to ⋯ (TV UI parity batch 1, item 5; persisted
+        under `ptt:favorites-orientation`, desktop only).
         A round undo button sits below the bar (TV f_001); it is
         wired by page.tsx via onUndo/canUndo and disabled until then.
         Rendered only after mount (deskFloatPos null on the server). */}
     {deskFloatPos !== null && (
     <div
       data-drawing-bar
+      ref={deskOuterRef}
       data-testid="desktop-floating-tools"
-      className="fixed z-30 hidden w-10 flex-col items-center md:flex"
+      data-orientation={deskOrientation}
+      className={
+        deskHorizontal
+          ? 'fixed z-30 hidden w-auto flex-row items-start md:flex'
+          : 'fixed z-30 hidden w-10 flex-col items-center md:flex'
+      }
       style={{ left: deskFloatPos.x, top: deskFloatPos.y, touchAction: 'none' }}
     >
       <div
         ref={deskFloatBarRef}
-        className="flex w-10 flex-col items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#000000]/75 py-1 shadow-2xl backdrop-blur-xl"
+        className={
+          deskHorizontal
+            ? 'flex h-10 w-auto flex-row items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#000000]/75 px-1 shadow-2xl backdrop-blur-xl'
+            : 'flex w-10 flex-col items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#000000]/75 py-1 shadow-2xl backdrop-blur-xl'
+        }
         onPointerDown={onDeskFloatBarPointerDown}
         onPointerMove={onDeskFloatBarPointerMove}
         onPointerUp={onDeskFloatBarPointerUp}
@@ -1974,7 +2122,11 @@ export default function DrawingBar({
           role="button"
           aria-label="拖動工具列"
           title="拖動工具列"
-          className="flex h-5 w-full cursor-grab touch-none items-center justify-center text-[#787b86] active:cursor-grabbing"
+          className={
+            deskHorizontal
+              ? 'flex h-full w-5 shrink-0 cursor-grab touch-none items-center justify-center text-[#787b86] active:cursor-grabbing'
+              : 'flex h-5 w-full cursor-grab touch-none items-center justify-center text-[#787b86] active:cursor-grabbing'
+          }
         >
           <GripIcon />
         </div>
@@ -1988,10 +2140,10 @@ export default function DrawingBar({
             activeTool === null ? 'bg-tv-active text-tv-accent' : ''
           }`}
         >
-          {activeTool === null && <ActiveBar />}
+          {activeTool === null && <ActiveBar horizontal={deskHorizontal} />}
           <CursorModeIcon mode={cursorMode} />
         </button>
-        <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
+        <span className={deskSepClass} />
         {compactTools.map((id) => {
           const tool = TOOL_BY_ID.get(id);
           if (!tool) return null;
@@ -2009,12 +2161,12 @@ export default function DrawingBar({
                 active ? 'bg-[#2a2e39] text-[#2962ff]' : ''
               }`}
             >
-              {active && <ActiveBar />}
+              {active && <ActiveBar horizontal={deskHorizontal} />}
               <ToolIcon tool={id} />
             </button>
           );
         })}
-        <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
+        <span className={deskSepClass} />
         <button
           onClick={cycleMagnet}
           title={`磁吸：${MAGNET_LABELS[magnet]}（點擊切換，關 → 弱 → 強）`}
@@ -2092,7 +2244,7 @@ export default function DrawingBar({
         >
           <ClearIcon />
         </button>
-        <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
+        <span className={deskSepClass} />
         <button
           onClick={() => setDeskPanelOpen(true)}
           title="全部畫線工具"
@@ -2102,17 +2254,42 @@ export default function DrawingBar({
         >
           <DotsIcon />
         </button>
+        {/* TV UI parity batch 1, item 5: favorites-bar direction
+            toggle (desktop only). The icon shows the current
+            direction; the choice persists under
+            `ptt:favorites-orientation`. */}
+        <button
+          onClick={toggleDeskOrientation}
+          title={
+            deskHorizontal
+              ? '收藏列方向：橫向（點擊切換為直向）'
+              : '收藏列方向：直向（點擊切換為橫向）'
+          }
+          aria-label="切換收藏列方向"
+          aria-pressed={deskHorizontal}
+          data-testid="desktop-floating-orientation"
+          className={`${FLOAT_BUTTON_BASE} ${
+            deskHorizontal ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+          }`}
+        >
+          <OrientationIcon horizontal={deskHorizontal} />
+        </button>
       </div>
       {/* Round undo button below the bar (TV f_001, desktop only —
-          mobile uses in-bar undo/redo). Disabled until page.tsx
-          wires onUndo + canUndo. */}
+          mobile uses in-bar undo/redo). Beside the bar when the bar
+          is horizontal. Disabled until page.tsx wires onUndo +
+          canUndo. */}
       <button
         onClick={() => onUndo?.()}
         disabled={!canUndo}
         title="復原"
         aria-label="復原"
         data-testid="desktop-floating-undo"
-        className="mt-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]"
+        className={
+          deskHorizontal
+            ? 'ml-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]'
+            : 'mt-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]'
+        }
       >
         <UndoIcon />
       </button>
@@ -2148,7 +2325,9 @@ export default function DrawingBar({
         onSelect={handleSelect}
         onToggleFavorite={toggleFavorite}
         onClose={() => setDeskPanelOpen(false)}
-        anchorLeft={deskFloatPos.x + FLOAT_W + 6}
+        anchorLeft={
+          deskFloatPos.x + (deskHorizontal ? deskOuterW : FLOAT_W) + 6
+        }
         anchorTop={deskFloatPos.y}
       />
     )}
