@@ -349,6 +349,24 @@ export type { InteractionMode } from '@/lib/chart-interaction-mode';
  */
 const TOUCH_FALLBACK_WAIT_MS = 150;
 /**
+ * Touch tap-to-select radii (mobile deselect fix, Ryan 2026-12-09).
+ * New selection keeps the forgiving 24px search (a fingertip cannot
+ * land on a thin line); keeping an existing selection uses the
+ * desktop 6px radius instead — a tap 15px past the selected line
+ * is blank space, not a tap on the line, and must deselect it.
+ */
+const TOUCH_SELECT_RADIUS_PX = 24;
+const TOUCH_KEEP_RADIUS_PX = 6;
+/**
+ * Touch tap movement allowance (mobile deselect fix, Ryan
+ * 2026-12-09). A real fingertip tap often drifts >10px, which the
+ * old threshold rejected outright — the tap never reached the
+ * fallback, so the selection could never be cancelled that way.
+ * 20px still excludes real pans/drags (the mode check in the
+ * timer callback skips those anyway).
+ */
+const TOUCH_TAP_MAX_MOVE_PX = 20;
+/**
  * SelectedOverlayState lives in lib/drawing-controller.ts (Phase 3
  * Step 7); re-exported here so existing importers keep working.
  */
@@ -545,6 +563,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const touchFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  /**
+   * Overlay id selected when the current touch press began
+   * (captured in onContainerPointerDown, before the library's tap
+   * synthesis can deselect it). The fallback timer compares its
+   * 24px hit against this, not against the selection at timer
+   * time — by then the library may already have deselected the
+   * overlay, and re-selecting it from the stale 24px hit is the
+   * desync that left the floating bar open with no control points.
+   */
+  const touchTapSelectedRef = useRef<string | null>(null);
   /** Previous touch tap, for the double-tap-to-open-dialog gesture. */
   const lastTouchTapRef = useRef<{ x: number; y: number; time: number } | null>(
     null,
@@ -2112,6 +2140,40 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   };
 
   /**
+   * The overlay id the chart itself currently holds as clicked
+   * (klinecharts' internal click record), or null when it holds
+   * none. Returns undefined when the internal cannot be read.
+   * Guarded like lineStatsVisible in lib/chart-theme.ts:
+   * getChartStore is not in the public types (10.1.1), so a
+   * missing internal silently means "unknown" instead of throwing.
+   * The record is what drives the library's default control-point
+   * figures, so it is the source of truth for whether the chart
+   * still considers an overlay selected — the React selection can
+   * disagree after a tap the library treated as a miss (touch
+   * fallback timer), which is the desync this fix closes.
+   */
+  const getChartClickOverlayId = (): string | null | undefined => {
+    const chart = engineRef.current?.getChart() ?? null;
+    if (!chart) return undefined;
+    try {
+      const store = (
+        chart as unknown as {
+          getChartStore?: () => {
+            getClickOverlayInfo?: () => {
+              overlay?: { id?: string } | null;
+            };
+          };
+        }
+      ).getChartStore?.();
+      const info = store?.getClickOverlayInfo?.();
+      if (!info) return undefined;
+      return info.overlay?.id ?? null;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /**
    * Closest visible overlay to a tap (client coords), within
    * `radiusPx`. Anchor polyline, segment distance; single-point
    * tools count as a point. Skipped: the transient measure overlay,
@@ -2629,7 +2691,8 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
    * Touch tap-to-select fallback (mobile only — mouse/pen never take
    * this path; klinecharts only calls preventDefault, never
    * stopPropagation, so these React pointer handlers still fire).
-   * A tap is pointerdown -> pointerup, <10px movement, <500ms, with
+   * A tap is pointerdown -> pointerup, <20px movement
+   * (TOUCH_TAP_MAX_MOVE_PX — a fingertip drifts), <500ms, with
    * no tool armed and no drawing in progress. The chart's own click
    * handling gets TOUCH_FALLBACK_WAIT_MS to select something first
    * (its ±2px hit test wins when it lands); only then do we search
@@ -2641,7 +2704,12 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
    * and the callback itself only skips while a drag or an overlay
    * state owns the interaction. A tap on empty space clears the
    * selection — the fallback never re-selects the overlay it just
-   * cleared, because the search runs once per tap.
+   * cleared, because the search runs once per tap. Keeping an
+   * existing selection is stricter than making a new one: a tap
+   * near the overlay selected at press time only keeps it when the
+   * chart still holds it (its click record) or the tap is within
+   * the desktop 6px keep radius — otherwise the library already
+   * deselected it and React follows instead of re-selecting it.
    */
   const onContainerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     // A new press on the chart ends the measure-just-drawn mark (see
@@ -2659,6 +2727,12 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         y: e.clientY,
         time: Date.now(),
       };
+      // Snapshot the selection now: the library's tap synthesis
+      // runs after touchend and may deselect before pointerup, so
+      // the pointerup-time selection cannot tell the timer what
+      // this tap started from.
+      touchTapSelectedRef.current =
+        drawingController.getSelected()?.id ?? null;
       return;
     }
     // P3: record the mouse press start for the click fallback
@@ -2680,7 +2754,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     touchTapStartRef.current = null;
     if (!start || e.pointerType !== 'touch' || e.pointerId !== start.pointerId)
       return;
-    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) >= 10) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) >= TOUCH_TAP_MAX_MOVE_PX) return;
     if (Date.now() - start.time >= 500) return;
     // A tool is armed or a drawing is in progress: the tap belongs
     // to the drawing flow, not selection.
@@ -2711,6 +2785,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     if (touchFallbackTimerRef.current) {
       clearTimeout(touchFallbackTimerRef.current);
     }
+    // Selection this tap started from (pointerdown snapshot — the
+    // library may already have deselected by pointerup).
+    const selectedAtTap = touchTapSelectedRef.current;
     touchFallbackTimerRef.current = setTimeout(() => {
       touchFallbackTimerRef.current = null;
       // Mode is the arbiter now, but only for the cases the timer
@@ -2734,12 +2811,35 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       ) {
         return;
       }
-      const near = nearestOverlayAt(tap.x, tap.y, 24);
-      if (near) {
-        if (near.id !== drawingController.getSelected()?.id)
-          drawingController.refreshSelected(near.id);
-      } else if (drawingController.getSelected() !== null) {
-        drawingController.deselect();
+      const near = nearestOverlayAt(tap.x, tap.y, TOUCH_SELECT_RADIUS_PX);
+      const selectedNow = drawingController.getSelected();
+      if (!near) {
+        if (selectedNow !== null) drawingController.deselect();
+        return;
+      }
+      if (near.id === selectedAtTap) {
+        // Tap near the overlay that was selected when the tap
+        // began. The library has had its say by now: keep the
+        // selection only if the chart still holds it (its click
+        // record points at it) or the tap is effectively on the
+        // line (within the desktop 6px keep radius). Otherwise
+        // the library treated this tap as a miss and deselected
+        // it — React must follow, or the floating bar stays open
+        // while the chart's control points are gone (desync).
+        // An unreadable internal (undefined) fails open: keep
+        // the old behaviour instead of over-deselecting.
+        const chartClickId = getChartClickOverlayId();
+        if (
+          chartClickId !== undefined &&
+          chartClickId !== near.id &&
+          near.dist > TOUCH_KEEP_RADIUS_PX
+        ) {
+          drawingController.deselect();
+        }
+        return;
+      }
+      if (near.id !== selectedNow?.id) {
+        drawingController.refreshSelected(near.id);
       }
     }, TOUCH_FALLBACK_WAIT_MS);
   };
