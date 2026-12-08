@@ -26,6 +26,12 @@
  * the server merges its id set, then filters the stored
  * watchlists doc by it, so a deleted list actually leaves the
  * stored row instead of being re-added by a stale client's push.
+ * The favorites deleted-ids key (`favorites:deleted`) works the
+ * same way for unfavorited tools / intervals (2026-12-09,
+ * favorites deletion propagation) — plus the revival handling
+ * that only favorites needs: a favorite's id is fixed, so
+ * re-favoriting removes it from the tombstone instead of minting
+ * a fresh id (see resolveFavoritesDeletion in lib/sync-merge.ts).
  *
  * Auth is the proxy (ptt_session HMAC cookie), same as /api/sync/pull.
  *
@@ -49,14 +55,18 @@ import {
 import {
   cleanDeletedIds,
   cleanDrawingsList,
+  cleanFavorites,
   drawingsDeletedSymbolKey,
   drawingsListSymbolKey,
+  FAVORITES_DELETED_KEY,
+  filterDeletedFavorites,
   filterDeletedOverlays,
   filterDeletedWatchlists,
   isSyncDocKey,
   isSyncEnvelope,
   mergeDeletedIds,
   mergeSyncDoc,
+  resolveFavoritesDeletion,
   WATCHLISTS_DELETED_KEY,
   type SyncEnvelope,
 } from '@/lib/sync-merge';
@@ -212,6 +222,90 @@ export async function POST(request: NextRequest) {
         const f = filterWatchlistsDoc(stored['watchlists']);
         if (f !== null) merged['watchlists'] = f;
       }
+    }
+    // Favorites deletion reconciliation (2026-12-09): same rule
+    // as watchlists, plus the revival handling that only
+    // favorites needs. The merged tombstone set is the union of
+    // the incoming doc and the stored doc, minus any id the
+    // incoming favorites doc revives (see resolveFavoritesDeletion
+    // — a re-favorite is only honoured when the incoming
+    // favorites envelope is newer than the stored tombstone, so a
+    // stale client's copy can never resurrect an unfavorite).
+    // The merged (and stored, if not in this batch) favorites doc
+    // is filtered by the effective set, so an unfavorited tool
+    // actually leaves the stored row instead of being re-added by
+    // a stale client's push. The tombstone row is written back
+    // whenever a revival cleared ids — the incoming doc may have
+    // been absent entirely (an empty local set is not pushed) —
+    // so the stored row converges instead of re-adding them, and
+    // its stamp advances past the revival so other devices drop
+    // their stale local tombstone for the id.
+    const incomingFavDeleted =
+      FAVORITES_DELETED_KEY in incoming
+        ? cleanDeletedIds(incoming[FAVORITES_DELETED_KEY].data)
+        : [];
+    const storedFavDeleted =
+      FAVORITES_DELETED_KEY in stored &&
+      stored[FAVORITES_DELETED_KEY] !== null
+        ? cleanDeletedIds(stored[FAVORITES_DELETED_KEY].data)
+        : [];
+    const storedFavDeletedUpdatedAt =
+      FAVORITES_DELETED_KEY in stored &&
+      stored[FAVORITES_DELETED_KEY] !== null
+        ? stored[FAVORITES_DELETED_KEY].updated_at
+        : 0;
+    const incomingFavDeletedUpdatedAt =
+      FAVORITES_DELETED_KEY in incoming
+        ? incoming[FAVORITES_DELETED_KEY].updated_at
+        : 0;
+    const incomingFavUpdatedAt =
+      'favorites' in incoming ? incoming['favorites'].updated_at : 0;
+    const mergedFavDeleted = mergeDeletedIds(
+      incomingFavDeleted,
+      storedFavDeleted,
+    );
+    let effectiveFavDeleted = mergedFavDeleted;
+    if ('favorites' in merged && mergedFavDeleted.length > 0) {
+      const resolved = resolveFavoritesDeletion(
+        cleanFavorites(merged['favorites'].data),
+        incomingFavUpdatedAt,
+        incomingFavDeleted,
+        storedFavDeleted,
+        storedFavDeletedUpdatedAt,
+      );
+      effectiveFavDeleted = resolved.deleted;
+      merged['favorites'] = {
+        v: 1,
+        updated_at: merged['favorites'].updated_at,
+        data: resolved.fav,
+      };
+    }
+    if ('favorites' in stored && !('favorites' in merged)) {
+      const before = cleanFavorites(stored['favorites'].data);
+      const filtered = filterDeletedFavorites(before, effectiveFavDeleted);
+      if (
+        filtered.tools.length !== before.tools.length ||
+        filtered.intervals.length !== before.intervals.length
+      ) {
+        merged['favorites'] = {
+          v: 1,
+          updated_at: stored['favorites'].updated_at,
+          data: filtered,
+        };
+      }
+    }
+    const favRevivedCount =
+      mergedFavDeleted.length - effectiveFavDeleted.length;
+    if ('favorites:deleted' in merged || favRevivedCount > 0) {
+      merged[FAVORITES_DELETED_KEY] = {
+        v: 1,
+        updated_at: Math.max(
+          incomingFavDeletedUpdatedAt,
+          storedFavDeletedUpdatedAt,
+          favRevivedCount > 0 ? incomingFavUpdatedAt : 0,
+        ),
+        data: effectiveFavDeleted,
+      };
     }
     const saved = await upsertSyncDocs(merged);
     return NextResponse.json({ docs: saved });

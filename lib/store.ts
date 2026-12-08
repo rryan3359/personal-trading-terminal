@@ -45,6 +45,16 @@ export const STORAGE_KEYS = {
    *  so without them a list deleted on one device is re-added
    *  from the other device's copy on the next sync. */
   watchlistsDeleted: 'ptt:watchlists-deleted',
+  /** Deleted favorite ids (tool + interval ids, one shared set —
+   *  the two id spaces never overlap) — the tombstones that make
+   *  unfavorites propagate across devices (see lib/sync-merge.ts).
+   *  Same rule as drawings / watchlists: the sync merge is an
+   *  additive union, so without them a tool unfavorited on one
+   *  device is re-added from the other device's copy on the next
+   *  sync. Unlike drawings / watchlists, a favorite's id is fixed,
+   *  so re-favoriting REMOVES the id from this set
+   *  (removeDeletedFavorite) instead of minting a fresh id. */
+  favoritesDeleted: 'ptt:favorites-deleted',
   indicators: 'ptt:indicators',
   lastSymbol: 'ptt:last-symbol',
   lastInterval: 'ptt:last-interval',
@@ -610,6 +620,72 @@ export function recordDeletedWatchlist(id: string): void {
   if (cur.includes(id)) return;
   cur.push(id);
   saveDeletedWatchlists(cur);
+}
+
+/**
+ * Deleted favorite ids (tool + interval ids, one shared set).
+ * The tombstones that make unfavorites propagate: the sync merge
+ * is an additive union, so without them a tool unfavorited on
+ * one device is re-added from the other device's copy on the
+ * next sync (the server still holds it). When the user
+ * unfavorites a tool / interval, its id is appended here; the
+ * sync merge unions the sets across devices and filters the
+ * merged favorites by them (lib/sync-merge.ts
+ * resolveFavoritesDeletion, lib/sync-engine.ts, and the server
+ * push route all apply the same rule).
+ *
+ * Unlike drawings / watchlists, a favorite's id is FIXED, so the
+ * set is NOT append-only: re-favoriting a tool removes its id
+ * from the set (removeDeletedFavorite), otherwise the tombstone
+ * would filter the re-favorite out again on the next sync. The
+ * merge still converges: a re-favorite is only honoured when the
+ * re-favoriting side's favorites envelope is newer than the
+ * tombstone it revives (resolveFavoritesDeletion), so a stale
+ * copy can never resurrect an unfavorite.
+ */
+export function loadDeletedFavorites(): string[] {
+  const v = loadJSON<unknown>(STORAGE_KEYS.favoritesDeleted, []);
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const id of v) {
+    if (typeof id !== 'string' || id === '' || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+export function saveDeletedFavorites(ids: string[]): void {
+  saveJSON(STORAGE_KEYS.favoritesDeleted, ids);
+}
+
+/**
+ * Record one favorite id as unfavorited. Appends to the
+ * tombstone set (deduped). Called by the user-facing unfavorite
+ * paths (DrawingBar toggleFavorite, MobileCapsules
+ * toggleFavoriteInterval); the sync engine picks the set up and
+ * syncs it as `favorites:deleted`.
+ */
+export function recordDeletedFavorite(id: string): void {
+  if (typeof id !== 'string' || id === '') return;
+  const cur = loadDeletedFavorites();
+  if (cur.includes(id)) return;
+  cur.push(id);
+  saveDeletedFavorites(cur);
+}
+
+/**
+ * Remove one favorite id from the tombstone set. Called when the
+ * user re-favorites a tool / interval: the fixed id must leave
+ * the tombstone or the next sync filters the re-favorite out
+ * again. A no-op when the id is not in the set.
+ */
+export function removeDeletedFavorite(id: string): void {
+  if (typeof id !== 'string' || id === '') return;
+  const cur = loadDeletedFavorites();
+  const next = cur.filter((x) => x !== id);
+  if (next.length !== cur.length) saveDeletedFavorites(next);
 }
 
 /**

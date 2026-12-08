@@ -82,6 +82,8 @@ import ClearFlyout, { type ClearScope } from '@/components/ClearFlyout';
 import type { GlobalDrawingFlags } from '@/lib/drawing-global-state';
 import {
   getMagnetMode,
+  recordDeletedFavorite,
+  removeDeletedFavorite,
   saveMagnetMode,
   type MagnetMode,
 } from '@/lib/store';
@@ -2053,10 +2055,18 @@ export default function DrawingBar({
 
   const toggleFavorite = (id: DrawingTool) => {
     setFavorites((prev) => {
-      const next = prev.includes(id)
+      const wasFavorite = prev.includes(id);
+      const next = wasFavorite
         ? prev.filter((f) => f !== id)
         : [...prev, id];
       saveFavoriteTools(next);
+      // Deletion propagation (2026-12-09): the sync merge is an
+      // additive union, so unfavoriting must record a tombstone
+      // or the server copy re-adds the tool on the next cycle.
+      // Re-favoriting removes the id again — a favorite's id is
+      // fixed, so its own tombstone would filter it out.
+      if (wasFavorite) recordDeletedFavorite(id);
+      else removeDeletedFavorite(id);
       return next;
     });
   };

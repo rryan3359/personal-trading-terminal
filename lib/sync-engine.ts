@@ -25,10 +25,12 @@ import { normalizeAppearance } from '@/lib/chart-appearance';
 import {
   getChartAppearance,
   loadDeletedDrawings,
+  loadDeletedFavorites,
   loadDeletedWatchlists,
   loadDrawingsStore,
   saveChartAppearance,
   saveDeletedDrawings,
+  saveDeletedFavorites,
   saveDeletedWatchlists,
   saveDrawingsStore,
   STORAGE_KEYS,
@@ -48,6 +50,7 @@ import {
   drawingsDeletedKey,
   drawingsDeletedSymbolKey,
   drawingsListSymbolKey,
+  FAVORITES_DELETED_KEY,
   filterDeletedOverlays,
   filterDeletedWatchlists,
   hashValue,
@@ -58,6 +61,7 @@ import {
   mergeDrawingsShard,
   mergeDrawingsSymbolLists,
   mergeSyncDoc,
+  resolveFavoritesDeletion,
   splitDrawingsList,
   WATCHLISTS_DELETED_KEY,
   type FavoritesDoc,
@@ -635,6 +639,83 @@ export class SyncEngine {
             saveDeletedWatchlists(mergedDeletedIds);
           }
         }
+        if (key === 'favorites') {
+          // Deletion propagation (tombstones), same shape as
+          // watchlists — plus the revival handling that only
+          // favorites needs: a favorite's id is fixed, so
+          // re-favoriting removes it from the tombstone instead
+          // of minting a fresh id (see resolveFavoritesDeletion).
+          const localDeletedEnv = local[FAVORITES_DELETED_KEY];
+          const serverDeletedEnv =
+            serverEnvs[FAVORITES_DELETED_KEY] ?? null;
+          const localDeletedInfo =
+            localDeletedEnv !== undefined &&
+            localDeletedEnv !== null &&
+            localDeletedEnv !== 'skip'
+              ? {
+                  ids: cleanDeletedIds(localDeletedEnv.data),
+                  updatedAt: localDeletedEnv.updated_at,
+                }
+              : null;
+          const localDeletedUpdatedAt = localDeletedInfo?.updatedAt ?? 0;
+          const serverDeletedUpdatedAt =
+            serverDeletedEnv?.updated_at ?? 0;
+          let localDeleted = localDeletedInfo?.ids ?? [];
+          const serverDeleted =
+            serverDeletedEnv !== null
+              ? cleanDeletedIds(serverDeletedEnv.data)
+              : [];
+          // The server tombstone is newer than anything this
+          // device has recorded: another device removed ids (a
+          // re-favorite) after this device last changed its set
+          // — trust the server set instead of unioning the stale
+          // local ids back in. Only when the local set is
+          // non-empty: an empty local set means this device
+          // itself removed the ids (a revival, carried by the
+          // favorites doc below), and must not be overwritten.
+          if (
+            serverDeletedEnv !== null &&
+            localDeletedInfo !== null &&
+            serverDeletedUpdatedAt > localDeletedUpdatedAt
+          ) {
+            localDeleted = serverDeleted;
+            saveDeletedFavorites(serverDeleted);
+          }
+          const localFavUpdatedAt =
+            localEnv !== undefined && localEnv !== null
+              ? localEnv.updated_at
+              : 0;
+          const resolved = resolveFavoritesDeletion(
+            cleanFavorites(m.data),
+            localFavUpdatedAt,
+            localDeleted,
+            serverDeleted,
+            serverDeletedUpdatedAt,
+          );
+          m = { v: 1, updated_at: m.updated_at, data: resolved.fav };
+          // Write the tombstone back whenever tombstone state
+          // exists: a revival that emptied the set must still be
+          // pushed (as an empty doc) so the server row clears
+          // instead of re-adding the id on the next pull.
+          const mergedDeletedIds = mergeDeletedIds(
+            localDeleted,
+            serverDeleted,
+          );
+          if (mergedDeletedIds.length > 0) {
+            const deletedUpdatedAt = Math.max(
+              localDeletedUpdatedAt,
+              serverDeletedUpdatedAt,
+              resolved.deleted.length !== mergedDeletedIds.length
+                ? localFavUpdatedAt
+                : 0,
+            );
+            merged[FAVORITES_DELETED_KEY] = makeEnvelope(
+              resolved.deleted,
+              deletedUpdatedAt,
+            );
+            saveDeletedFavorites(resolved.deleted);
+          }
+        }
         merged[key] = m;
         if (
           localEnv === undefined ||
@@ -915,6 +996,23 @@ function readLocalEnvelopes(meta: SyncMeta): {
     docs[WATCHLISTS_DELETED_KEY] = makeEnvelope(
       [...deletedWatchlists],
       stampFor(hashValue(deletedWatchlists), entry),
+    );
+  }
+  // Deleted-ids (tombstone) doc for favorites, when the local set
+  // is non-empty. Same rule as watchlists: read from the separate
+  // localStorage key (independent of the favorites JSON, so a
+  // corrupt favorites store does not block tombstone sync — and a
+  // tombstone must keep syncing even after its tool is gone from
+  // the local store). An empty set is deliberately NOT pushed: a
+  // revival is signalled by the favorites doc itself (the
+  // re-favorited id is back in it with a newer stamp), and the
+  // engine cycle + server resolve it from there.
+  const deletedFavorites = loadDeletedFavorites();
+  if (deletedFavorites.length > 0) {
+    const entry = meta[FAVORITES_DELETED_KEY];
+    docs[FAVORITES_DELETED_KEY] = makeEnvelope(
+      [...deletedFavorites],
+      stampFor(hashValue(deletedFavorites), entry),
     );
   }
   return { docs, drawingsSkipped: skipped };

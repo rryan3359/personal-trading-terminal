@@ -90,6 +90,10 @@ import {
   type Interval,
 } from '@/lib/types';
 import type { SavedLayout } from '@/lib/store';
+import {
+  recordDeletedFavorite,
+  removeDeletedFavorite,
+} from '@/lib/store';
 import { addSyncAppliedListener } from '@/lib/sync-engine';
 import type { WatchlistEntry } from '@/lib/watchlists';
 import CryptoIcon from '@/components/CryptoIcon';
@@ -1605,10 +1609,16 @@ export default function MobileBottomBar({
   );
   const toggleFavoriteInterval = (iv: Interval) => {
     setFavoriteIntervals((prev) => {
-      const next = prev.includes(iv)
+      const wasFavorite = prev.includes(iv);
+      const next = wasFavorite
         ? prev.filter((x) => x !== iv)
         : [...prev, iv];
       saveFavoriteIntervals(next);
+      // Deletion propagation (2026-12-09): same tombstone rule
+      // as tools — unfavoriting records the id, re-favoriting
+      // removes it again (interval ids are fixed too).
+      if (wasFavorite) recordDeletedFavorite(iv);
+      else removeDeletedFavorite(iv);
       return next;
     });
   };

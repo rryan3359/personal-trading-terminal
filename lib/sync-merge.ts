@@ -185,6 +185,36 @@ export function isWatchlistsDeletedKey(key: string): boolean {
   return key === WATCHLISTS_DELETED_KEY;
 }
 
+/**
+ * Deleted-ids (tombstone) key for favorites (2026-12-09,
+ * favorites deletion propagation): one row, `favorites:deleted`,
+ * envelope data = the string[] of unfavorited tool / interval ids.
+ * Same rule as the drawings and watchlists tombstones — the merge
+ * is an additive union, so without it a tool unfavorited on one
+ * device is re-added from the other device's copy on the next
+ * sync. Tools and intervals share one set: their ids never
+ * overlap (tool ids like `rectangle`, interval ids like `15m`),
+ * and one row keeps the engine and the push route simple.
+ *
+ * Unlike drawings / watchlists, a favorite's id is FIXED: the
+ * same tool is re-favorited under the same id, so a plain
+ * append-only tombstone would filter the re-favorite out again.
+ * Re-favoriting therefore REMOVES the id from the tombstone
+ * (lib/store.ts removeDeletedFavorite, called by toggleFavorite
+ * / toggleFavoriteInterval), and the merge below exempts an id
+ * the pushing side just re-favorited — see
+ * resolveFavoritesDeletion. A tombstone entry can still be
+ * re-asserted by a device that has not synced the revival yet;
+ * that only ever loses a re-favorite (never resurrects an
+ * unfavorite), and the user re-favorites again.
+ */
+export const FAVORITES_DELETED_KEY = 'favorites:deleted';
+
+/** True for the favorites deleted-ids key (`favorites:deleted`). */
+export function isFavoritesDeletedKey(key: string): boolean {
+  return key === FAVORITES_DELETED_KEY;
+}
+
 /** The `${source}:${symbol}` for a shard or chunk key, or null. */
 export function drawingsListSymbolKey(key: string): string | null {
   return isDrawingsShardKey(key)
@@ -193,16 +223,17 @@ export function drawingsListSymbolKey(key: string): string | null {
 }
 
 /** True for any key the push route accepts: a fixed doc key, a
- *  drawings shard / chunk key, a drawings deleted-ids key, or the
- *  watchlists deleted-ids key. The legacy `drawings` key is
- *  included (it is in SYNC_DOC_KEYS) so old stored rows keep
- *  validating. */
+ *  drawings shard / chunk key, a drawings deleted-ids key, the
+ *  watchlists deleted-ids key, or the favorites deleted-ids key.
+ *  The legacy `drawings` key is included (it is in SYNC_DOC_KEYS)
+ *  so old stored rows keep validating. */
 export function isSyncDocKey(key: string): boolean {
   return (
     (SYNC_DOC_KEYS as readonly string[]).includes(key) ||
     isDrawingsListKey(key) ||
     isDrawingsDeletedKey(key) ||
-    isWatchlistsDeletedKey(key)
+    isWatchlistsDeletedKey(key) ||
+    isFavoritesDeletedKey(key)
   );
 }
 
@@ -641,6 +672,86 @@ export function mergeFavorites(
   };
 }
 
+/**
+ * Remove from a favorites doc any tool / interval id in the
+ * deleted set. The filter is by id: a re-favorited tool has its
+ * id removed from the tombstone first (removeDeletedFavorite),
+ * so it is never caught by its own tombstone. Returns the input
+ * doc unchanged (same reference) when the set is empty.
+ */
+export function filterDeletedFavorites(
+  doc: FavoritesDoc,
+  deletedIds: string[],
+): FavoritesDoc {
+  if (deletedIds.length === 0) return doc;
+  const dead = new Set(deletedIds);
+  return {
+    tools: doc.tools.filter((t) => !dead.has(t)),
+    intervals: doc.intervals.filter((i) => !dead.has(i)),
+  };
+}
+
+/**
+ * Resolve one favorites merge against the tombstone sets.
+ * Pure helper shared by the client engine and the server push
+ * route so both sides apply exactly the same rule.
+ *
+ * `fav` is the union-merged favorites doc; `favUpdatedAt` is the
+ * pushing side's favorites envelope stamp (the time it last
+ * changed its favorites); `ownDeleted` is the pushing side's
+ * tombstone set; `otherDeleted` / `otherDeletedUpdatedAt` are the
+ * other side's tombstone set and its envelope stamp.
+ *
+ * - mergedDeleted = union(ownDeleted, otherDeleted).
+ * - A "revival" is an id in `fav` that is in mergedDeleted but
+ *   NOT in ownDeleted, where favUpdatedAt is newer than
+ *   otherDeletedUpdatedAt: the pushing side re-favorited it after
+ *   the other side recorded the unfavorite (it removed the id
+ *   from its own tombstone when re-favoriting), so the revival
+ *   wins and the id leaves the merged tombstone. A stale copy
+ *   fails the stamp check — its favorites envelope predates the
+ *   tombstone — so it can never resurrect an unfavorite.
+ * - Returns the favorites doc filtered by the effective deleted
+ *   set, and that effective set (which the caller writes back so
+ *   the tombstone row converges instead of re-adding the id).
+ *
+ * Known race (narrow, self-limiting): a device that unfavorites
+ * an unrelated id within one sync cycle of another device's
+ * revival, without an intervening pull, re-asserts the revived
+ * id from its stale local tombstone. The revival is then undone
+ * once (both devices converge to "unfavorited", never diverge);
+ * the user re-favorites and it sticks.
+ */
+export function resolveFavoritesDeletion(
+  fav: FavoritesDoc,
+  favUpdatedAt: number,
+  ownDeleted: string[],
+  otherDeleted: string[],
+  otherDeletedUpdatedAt: number,
+): { fav: FavoritesDoc; deleted: string[] } {
+  const mergedDeleted = mergeDeletedIds(ownDeleted, otherDeleted);
+  if (mergedDeleted.length === 0) return { fav, deleted: [] };
+  const ownSet = new Set(ownDeleted);
+  const revived = new Set<string>();
+  for (const id of [...fav.tools, ...fav.intervals]) {
+    if (
+      mergedDeleted.includes(id) &&
+      !ownSet.has(id) &&
+      favUpdatedAt > otherDeletedUpdatedAt
+    ) {
+      revived.add(id);
+    }
+  }
+  const effectiveDeleted =
+    revived.size === 0
+      ? mergedDeleted
+      : mergedDeleted.filter((id) => !revived.has(id));
+  return {
+    fav: filterDeletedFavorites(fav, effectiveDeleted),
+    deleted: effectiveDeleted,
+  };
+}
+
 /** One toolbar position with its own change stamp. */
 export interface ToolbarPos {
   x: number;
@@ -731,11 +842,18 @@ export function mergeSyncDoc(
   if (remote === null) return local;
   const updated_at = Math.max(local.updated_at, remote.updated_at);
   // Deleted-ids (tombstone) key: union of the two id sets. The
-  // drawings lists (and the watchlists) themselves are filtered
-  // by the merged set in the sync engine and the server push route
-  // (mergeSyncDoc sees one key at a time, so the cross-key filter
-  // lives there).
-  if (isDrawingsDeletedKey(key) || isWatchlistsDeletedKey(key)) {
+  // drawings lists (and the watchlists, and the favorites) are
+  // filtered by the merged set in the sync engine and the server
+  // push route (mergeSyncDoc sees one key at a time, so the
+  // cross-key filter lives there). For favorites the union is
+  // then narrowed by resolveFavoritesDeletion in those places —
+  // a re-favorite removes the id from the merged tombstone —
+  // because a favorite's id is fixed and re-favoriting must win.
+  if (
+    isDrawingsDeletedKey(key) ||
+    isWatchlistsDeletedKey(key) ||
+    isFavoritesDeletedKey(key)
+  ) {
     return {
       v: 1,
       updated_at,
