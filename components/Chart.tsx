@@ -1875,17 +1875,17 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const effectiveCursorMode: CursorMode =
     activeTool !== null || zoomArmed ? 'cross' : cursorMode;
 
-  // Stage B: crosshair lines follow the effective cursor. Declared
-  // after the appearance effect and depending on `appearance`, so an
-  // appearance change (whose effect always writes show: true) is
-  // re-corrected by this effect running after it.
-  useEffect(() => {
-    const chart = engineRef.current?.getChart() ?? null;
-    if (!chart) return;
-    chart.setStyles({
-      crosshair: { show: effectiveCursorMode === 'cross' },
-    });
-  }, [effectiveCursorMode, appearance]);
+  // 2026-12-08 (Ryan: crosshair should always show): the Stage B
+  // effect that used to hide the crosshair lines unless the
+  // effective cursor mode was 'cross' is deleted. The appearance
+  // effect above already writes crosshair.show: true, and this was
+  // the only place that ever wrote false — so the lines (plus the
+  // axis price/time labels) are now always drawn, in every cursor
+  // mode (Cross/Dot/Arrow/Eraser) and with or without an armed
+  // tool. Deliberate deviation from strict TV cursor groups:
+  // effectiveCursorMode still drives the pointer shape
+  // (data-cursor-mode), the eraser click-delete and the resize
+  // guards below; only the line visibility is decoupled.
 
   // Stage C (parity pass): apply the global hide/lock flags whenever
   // they change (toggle, hydration, symbol/interval restore). The
