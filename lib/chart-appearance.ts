@@ -27,13 +27,32 @@
 
 import type { DeepPartial, Styles } from 'klinecharts';
 
+/** Y-axis scale type (klinecharts axis `name`): 'normal' = price,
+ *  'percentage' = % change from the first visible bar's close,
+ *  'logarithm' = log scale (the library's registered name is
+ *  'logarithm', not 'log'). Applied via chart.overrideYAxis, NOT
+ *  via setStyles — Styles has no y-axis-type field. */
+export type YAxisType = 'normal' | 'percentage' | 'logarithm';
+
+export const Y_AXIS_TYPES: { value: YAxisType; label: string }[] = [
+  { value: 'normal', label: '一般' },
+  { value: 'percentage', label: '百分比' },
+  { value: 'logarithm', label: '對數' },
+];
+
 export interface AppearanceSettings {
   /** Chart background (container div, klinecharts has no bg style). */
   background: string;
-  /** Show the grid. */
-  gridShow: boolean;
+  /** Show horizontal grid lines. */
+  gridShowH: boolean;
+  /** Show vertical grid lines. */
+  gridShowV: boolean;
   /** Grid line colour (horizontal + vertical). */
   gridColor: string;
+  /** Candle colour rule: false = colour by open vs close (TV
+   *  default off state), true = colour by close vs previous close
+   *  (TV 商品「K線顏色基於前一收盤價」). */
+  candleComparePreviousClose: boolean;
   /** Candle fill colour, up (close >= open). */
   candleUpColor: string;
   /** Candle fill colour, down. */
@@ -58,6 +77,18 @@ export interface AppearanceSettings {
   crosshairColor: string;
   /** Pane separator colour. */
   separatorColor: string;
+  /** Y-axis scale type (TV 比例和線條「坐標值」). */
+  yAxisType: YAxisType;
+  /** Show the visible-range high price mark (TV 比例和線條
+   *  「高價和低價線」). */
+  priceMarkHighShow: boolean;
+  /** Show the visible-range low price mark. */
+  priceMarkLowShow: boolean;
+  /** Show the watermark overlay (TV 版面「浮水印」): a low-contrast
+   *  DOM layer with the symbol name over the chart. */
+  watermarkShow: boolean;
+  /** Watermark text; empty = the current symbol. */
+  watermarkText: string;
 }
 
 /**
@@ -73,8 +104,10 @@ export interface AppearanceSettings {
  */
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   background: '#000000',
-  gridShow: true,
+  gridShowH: true,
+  gridShowV: true,
   gridColor: '#1e222d',
+  candleComparePreviousClose: false,
   candleUpColor: '#26a69a',
   candleDownColor: '#ef5350',
   candleUpBorderColor: '#26a69a',
@@ -87,6 +120,11 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   axisLineColor: '#2a2e39',
   crosshairColor: '#758696',
   separatorColor: '#2a2e39',
+  yAxisType: 'normal',
+  priceMarkHighShow: false,
+  priceMarkLowShow: false,
+  watermarkShow: false,
+  watermarkText: '',
 };
 
 /** Font sizes offered in the appearance dialog. */
@@ -97,7 +135,10 @@ const HEX_RE = /^#[0-9a-f]{6}$/i;
 /** Clamp a loaded value to a valid appearance: bad hex falls back to
  *  the default, the font size is clamped to the offered range, and a
  *  non-boolean grid flag falls back to true. Unknown extra fields are
- *  dropped, so a future field never breaks an old save. */
+ *  dropped, so a future field never breaks an old save.
+ *  Back-compat: saves from before the H/V grid split carry a single
+ *  `gridShow` boolean — when neither gridShowH nor gridShowV is
+ *  present, both inherit it. */
 export function normalizeAppearance(
   saved: Partial<AppearanceSettings>,
 ): AppearanceSettings {
@@ -105,6 +146,18 @@ export function normalizeAppearance(
     typeof v === 'string' && HEX_RE.test(v.trim())
       ? v.trim().toLowerCase()
       : fallback;
+  const bool = (v: unknown, fallback: boolean): boolean =>
+    typeof v === 'boolean' ? v : fallback;
+  // Legacy single grid flag (pre item-6 saves).
+  const legacyGridShow = (saved as { gridShow?: unknown }).gridShow;
+  const gridFallback =
+    typeof legacyGridShow === 'boolean'
+      ? legacyGridShow
+      : DEFAULT_APPEARANCE.gridShowH;
+  const yAxisType =
+    saved.yAxisType === 'percentage' || saved.yAxisType === 'logarithm'
+      ? saved.yAxisType
+      : DEFAULT_APPEARANCE.yAxisType;
   const size =
     typeof saved.axisTextSize === 'number' &&
     Number.isFinite(saved.axisTextSize)
@@ -118,11 +171,13 @@ export function normalizeAppearance(
       : DEFAULT_APPEARANCE.axisTextSize;
   return {
     background: color(saved.background, DEFAULT_APPEARANCE.background),
-    gridShow:
-      typeof saved.gridShow === 'boolean'
-        ? saved.gridShow
-        : DEFAULT_APPEARANCE.gridShow,
+    gridShowH: bool(saved.gridShowH, gridFallback),
+    gridShowV: bool(saved.gridShowV, gridFallback),
     gridColor: color(saved.gridColor, DEFAULT_APPEARANCE.gridColor),
+    candleComparePreviousClose: bool(
+      saved.candleComparePreviousClose,
+      DEFAULT_APPEARANCE.candleComparePreviousClose,
+    ),
     candleUpColor: color(
       saved.candleUpColor,
       DEFAULT_APPEARANCE.candleUpColor,
@@ -168,6 +223,23 @@ export function normalizeAppearance(
       saved.separatorColor,
       DEFAULT_APPEARANCE.separatorColor,
     ),
+    yAxisType,
+    priceMarkHighShow: bool(
+      saved.priceMarkHighShow,
+      DEFAULT_APPEARANCE.priceMarkHighShow,
+    ),
+    priceMarkLowShow: bool(
+      saved.priceMarkLowShow,
+      DEFAULT_APPEARANCE.priceMarkLowShow,
+    ),
+    watermarkShow: bool(
+      saved.watermarkShow,
+      DEFAULT_APPEARANCE.watermarkShow,
+    ),
+    watermarkText:
+      typeof saved.watermarkText === 'string'
+        ? saved.watermarkText.slice(0, 40)
+        : DEFAULT_APPEARANCE.watermarkText,
   };
 }
 
@@ -176,8 +248,11 @@ export function normalizeAppearance(
  * bar/area/priceMark, both axes, crosshair and separator — every
  * field DARK_STYLES sets in those sections, plus border/wick colours
  * and the axis text size. Deliberately does NOT include candle.type
- * (the chart-type effect owns it) or the overlay styles (DARK_STYLES
- * owns them; init spreads both, setStyles deep-merges).
+ * (the chart-type effect owns it), the y-axis scale type
+ * (yAxisType is an axis `name`, applied via chart.overrideYAxis in
+ * Chart.tsx / chart-engine.ts — Styles has no such field), or the
+ * overlay styles (DARK_STYLES owns them; init spreads both,
+ * setStyles deep-merges).
  * The background colour is NOT in Styles — Chart.tsx puts it on the
  * container div.
  */
@@ -193,12 +268,17 @@ export function buildAppearanceStyles(
   });
   return {
     grid: {
-      show: s.gridShow,
-      horizontal: { color: s.gridColor },
-      vertical: { color: s.gridColor },
+      // Master switch: the library draws nothing when show is
+      // false, even if a direction is on — so it is the OR of both.
+      show: s.gridShowH || s.gridShowV,
+      horizontal: { show: s.gridShowH, color: s.gridColor },
+      vertical: { show: s.gridShowV, color: s.gridColor },
     },
     candle: {
       bar: {
+        compareRule: s.candleComparePreviousClose
+          ? 'previous_close'
+          : 'current_open',
         upColor: s.candleUpColor,
         downColor: s.candleDownColor,
         noChangeColor: '#888888',
@@ -217,6 +297,10 @@ export function buildAppearanceStyles(
         backgroundColor: 'transparent',
       },
       priceMark: {
+        // High/low marks use the axis text colour (no separate
+        // colour control — TV shows them in the axis text colour).
+        high: { show: s.priceMarkHighShow, color: s.axisTextColor },
+        low: { show: s.priceMarkLowShow, color: s.axisTextColor },
         last: {
           upColor: s.candleUpColor,
           downColor: s.candleDownColor,

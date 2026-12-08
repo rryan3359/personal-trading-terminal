@@ -3,41 +3,49 @@
 /**
  * DrawingBar.tsx — drawing toolbar (TradingView-style).
  *
- * Desktop (>=md) and mobile (<md) each get the same draggable
- * floating favorites bar (Ryan 2026-11-26 mobile, 2026-11-28
- * desktop): narrow 40px, dark, icon-only, grip on top; only the
- * starred tools show (defaults when nothing is starred yet); drag
- * from anywhere on the bar (2026-12-03: delayed capture + 6px
- * threshold so taps still click the buttons), position persists in
- * localStorage — mobile under `ptt:mobile-tools-pos`, desktop under
- * its own key `ptt:floating-tools-pos-desktop` (viewports differ, so
- * the keys must not be shared). The cursor button exits drawing mode; ⋯
- * opens the full tool list (mobile: bottom sheet; desktop:
- * frosted panel anchored to the bar's right). A round undo button
- * sits below the desktop bar (TV f_001), wired by page.tsx via
- * onUndo/canUndo; the mobile bar has in-bar undo/redo instead
- * (Ryan 2026-12-01: the mobile round button was removed). The mobile bar also carries magnet + in-bar
- * undo/redo; desktop keeps magnet + clear + Keep drawing on the
- * bar (they lived on the old fixed rail).
+ * Desktop (>=md): a FIXED left rail (TV UI parity batch 2, item 4 —
+ * Ryan 2026-12-08, overturning the 2026-11-28 floating-bar decision).
+ * The rail is in-flow (40px wide, the chart row reserves its width),
+ * never floats over the chart: cursor button on top, then the
+ * starred favorites, then one button per tool group (11 groups,
+ * 46 tools), then magnet / Keep drawing / hide-all / lock-all /
+ * zoom / clear, with the round undo button at the bottom. Each
+ * group button shows that group's last-used tool (persisted
+ * `ptt:last-used-tools`, default = the group's first tool); its
+ * small bottom-right triangle opens a small flyout at the rail's
+ * right with that group's tools (star to favorite, same pick /
+ * double-click-continuous behaviour as the old panel). No grip,
+ * no drag, no direction toggle on desktop.
+ *
+ * Mobile (<md): the draggable floating favorites bar is untouched
+ * (grip, drag, position in `ptt:mobile-tools-pos`, in-bar undo/redo,
+ * ⋯ opens the bottom sheet).
+ *
+ * The cursor button exits drawing mode; the mobile bar has in-bar
+ * undo/redo (Ryan 2026-12-01: the mobile round button was removed).
+ * The desktop rail's round undo is wired by page.tsx via
+ * onUndo/canUndo.
  *
  * Favorites (`ptt:favorite-tools`) persist in localStorage; the
  * key is defined here in DrawingBar.tsx only, never in
- * lib/store.ts. (Stage D removed the per-group last-used writes
- * (`ptt:last-used-tools`): written but never read since the fixed
- * rail went away.)
- * The favorites list is shared between the desktop and mobile
- * bars (one state); both bars show them in group order.
+ * lib/store.ts. Per-group last-used tools (`ptt:last-used-tools`,
+ * same place) drive the rail group buttons' icons: Stage D had
+ * removed the writes when the fixed rail went away; item 4
+ * restores them because the rail is back.
+ * The favorites list is shared between the desktop rail and the
+ * mobile bar (one state); both show them in group order.
  *
- * The full tool list (both surfaces) has 7 tabs covering all 11
- * groups (46 tools; the 3 vertical-line tools are hidden per
- * Ryan's decision, see below), each tool with a star to toggle
- * favorite; picking one arms it and closes the panel/sheet.
+ * The full tool list: mobile uses the bottom sheet below, desktop
+ * uses one small flyout per group (GroupFlyout), each tool with a
+ * star to toggle favorite; picking one arms it and closes the
+ * flyout.
  * Double-click (or Shift+click) arms in continuous mode (Phase A
  * P1: the first click arms single and the panel stays open for a
  * 300ms double-click window instead of closing at once, so the
  * second click cannot fall through to the chart). The floating
- * bars also have a Keep drawing toggle (pencil + lock): when on,
- * finishing any drawing re-arms the tool instead of disarming.
+ * mobile bar also has a Keep drawing toggle (pencil + lock): when on,
+ * finishing any drawing re-arms the tool instead of disarming;
+ * desktop keeps the same toggle on the rail.
  *
  * Vertical lines (verticalStraightLine, verticalSegment,
  * verticalRayLine) are NOT on this toolbar: removed 2026-11-25 by
@@ -62,11 +70,8 @@ import CursorFlyout, { CursorModeIcon } from '@/components/CursorFlyout';
 import ClearFlyout, { type ClearScope } from '@/components/ClearFlyout';
 import type { GlobalDrawingFlags } from '@/lib/drawing-global-state';
 import {
-  getFavoritesOrientation,
   getMagnetMode,
-  saveFavoritesOrientation,
   saveMagnetMode,
-  type FavoritesOrientation,
   type MagnetMode,
 } from '@/lib/store';
 import { addSyncAppliedListener } from '@/lib/sync-engine';
@@ -121,12 +126,51 @@ const TOOLBAR_HIDDEN_TOOLS: ReadonlySet<DrawingTool> = new Set([
 ]);
 
 /** Phase 2 Step 2 localStorage key — defined here only, never in
- *  lib/store.ts. Favorites: array of tool ids, in starred order.
- *  (Stage D removed the `ptt:last-used-tools` dead writes: the
- *  group-last-picked map was written but never read since the
- *  fixed rail went away. Stored values in localStorage are left
- *  untouched.) */
+ *  lib/store.ts. Favorites: array of tool ids, in starred order. */
 const FAVORITE_TOOLS_KEY = 'ptt:favorite-tools';
+
+/** Per-group last-used tool (TV UI parity batch 2, item 4): what
+ *  each rail group button shows. Defined here only, never in
+ *  lib/store.ts (same convention as the favorites key). Stored as
+ *  `{ "<group index>": "<tool id>" }`; a group with no entry shows
+ *  its first tool. Entries naming a hidden tool or a tool outside
+ *  the group are dropped on load. */
+const LAST_USED_TOOLS_KEY = 'ptt:last-used-tools';
+type LastUsedTools = Partial<Record<number, DrawingTool>>;
+
+function loadLastUsedTools(): LastUsedTools {
+  try {
+    const raw = window.localStorage.getItem(LAST_USED_TOOLS_KEY);
+    if (raw === null) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) return {};
+    const known = new Set(DRAWING_TOOLS.map((t) => t.id));
+    const out: LastUsedTools = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const gi = Number(k);
+      if (!Number.isInteger(gi) || gi < 0 || gi >= TOOL_GROUPS.length) continue;
+      if (
+        typeof v === 'string' &&
+        known.has(v as DrawingTool) &&
+        !TOOLBAR_HIDDEN_TOOLS.has(v as DrawingTool) &&
+        TOOL_GROUPS[gi].ids.includes(v as DrawingTool)
+      ) {
+        out[gi] = v as DrawingTool;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveLastUsedTools(map: LastUsedTools): void {
+  try {
+    window.localStorage.setItem(LAST_USED_TOOLS_KEY, JSON.stringify(map));
+  } catch {
+    // Storage full / unavailable (private mode) — non-fatal.
+  }
+}
 
 function loadFavoriteTools(): DrawingTool[] {
   try {
@@ -192,7 +236,7 @@ export interface DrawingBarProps {
    *  backdrop, Esc, or a tool pick). Always called, controlled or not. */
   onSheetOpenChange?: (open: boolean) => void;
   /** Undo for the floating bars' undo buttons (mobile in-bar,
-   *  desktop round button below the bar). Wired by page.tsx to
+   *  desktop rail bottom). Wired by page.tsx to
    *  chart undo; when omitted the buttons render disabled and do
    *  nothing. */
   onUndo?: () => void;
@@ -800,35 +844,6 @@ function GripIcon() {
   );
 }
 
-/** Favorites-bar direction icon (TV UI parity batch 1, item 5):
- *  three blocks in a row when horizontal, in a column when
- *  vertical — the icon shows the bar's current direction. */
-function OrientationIcon({ horizontal }: { horizontal: boolean }) {
-  return (
-    <svg
-      width={16}
-      height={16}
-      viewBox="0 0 20 20"
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      {horizontal ? (
-        <>
-          <rect x="2" y="8" width="4.5" height="4" rx="1" />
-          <rect x="7.75" y="8" width="4.5" height="4" rx="1" />
-          <rect x="13.5" y="8" width="4.5" height="4" rx="1" />
-        </>
-      ) : (
-        <>
-          <rect x="8" y="2" width="4" height="4.5" rx="1" />
-          <rect x="8" y="7.75" width="4" height="4.5" rx="1" />
-          <rect x="8" y="13.5" width="4" height="4.5" rx="1" />
-        </>
-      )}
-    </svg>
-  );
-}
-
 /** Mobile compact bar: tools shown when nothing is starred yet. */
 const DEFAULT_COMPACT_TOOLS: DrawingTool[] = [
   'segment',
@@ -900,83 +915,6 @@ function clampFloatPos(
     ),
   };
   return next.x === p.x && next.y === p.y ? p : next;
-}
-
-/** Floating tools bar position (desktop), persisted in localStorage
- *  under its own key (Ryan 2026-11-28: desktop gets the same
- *  draggable favorites bar as mobile). Never shared with the
- *  mobile key: the viewports differ, so a stored mobile position
- *  would park the desktop bar in the wrong place. */
-const DESK_FLOATING_TOOLS_POS_KEY = 'ptt:floating-tools-pos-desktop';
-
-function loadDeskFloatingToolsPos(): { x: number; y: number } | null {
-  try {
-    const raw = window.localStorage.getItem(DESK_FLOATING_TOOLS_POS_KEY);
-    if (!raw) return null;
-    const p = JSON.parse(raw) as { x?: unknown; y?: unknown };
-    if (typeof p.x !== 'number' || typeof p.y !== 'number') return null;
-    return { x: p.x, y: p.y };
-  } catch {
-    return null;
-  }
-}
-
-function saveDeskFloatingToolsPos(p: { x: number; y: number }): void {
-  try {
-    window.localStorage.setItem(DESK_FLOATING_TOOLS_POS_KEY, JSON.stringify(p));
-  } catch {
-    // Storage full / unavailable — non-fatal.
-  }
-}
-
-/** Clamp a desktop floating-bar position into the viewport, keeping
- *  the whole bar visible: y stays below the top toolbar (44px) and
- *  above the bottom bars (RangeBar + StatusBar), using the bar's
- *  measured height (400px estimate before the first render, when
- *  the height is still unknown). The x clamp uses the bar's width
- *  (40px vertical; the measured / estimated width when horizontal —
- *  a wide horizontal bar must not hang off the right edge).
- *  Returns the same object when nothing changed, so re-clamp
- *  effects never loop. */
-function clampDeskFloatPos(
-  p: { x: number; y: number },
-  barH: number,
-  barW: number = FLOAT_W,
-): { x: number; y: number } {
-  const h = barH > 0 ? barH : 400;
-  const w = barW > 0 ? barW : FLOAT_W;
-  const nx = Math.min(Math.max(0, p.x), Math.max(0, window.innerWidth - w));
-  const ny = Math.min(
-    Math.max(44, p.y),
-    Math.max(44, window.innerHeight - h - 8),
-  );
-  return nx === p.x && ny === p.y ? p : { x: nx, y: ny };
-}
-
-/** Horizontal desktop bar width estimate (px) before the first
- *  render measures it: one 32px slot per bar button + the grip +
- *  separators / padding. The post-mount re-clamp corrects it with
- *  the real width. Vertical is always FLOAT_W. */
-function deskBarWidthEstimate(
-  orientation: FavoritesOrientation,
-  toolCount: number,
-): number {
-  if (orientation === 'vertical') return FLOAT_W;
-  return (toolCount + 8) * 32 + 52;
-}
-
-/** Outer wrapper width estimate: the horizontal bar puts the round
- *  undo button beside it (36px + 8px gap), so the wrapper is wider
- *  than the bar itself; vertical keeps undo below, so the wrapper
- *  is the bar width. The x clamp and the panel anchor must use
- *  this, or the undo button hangs off the viewport / under the
- *  panel. */
-function deskOuterWidthEstimate(
-  orientation: FavoritesOrientation,
-  toolCount: number,
-): number {
-  const barW = deskBarWidthEstimate(orientation, toolCount);
-  return orientation === 'horizontal' ? barW + 44 : barW;
 }
 
 /** Display order for compact-bar favorites: group order, then tool
@@ -1290,17 +1228,21 @@ function FullToolsSheet({
 }
 
 /**
- * Desktop full tool list panel (Ryan 2026-11-28: the desktop
- * floating bar's ⋯ opens this instead of the mobile bottom sheet).
- * Same tabs / search / star toggles as FullToolsSheet (reuses
- * SHEET_TAB_DEFS + sheetTabToolIds), but a desktop frosted panel
- * anchored to the right of the floating bar (like GroupFlyout was):
- * fixed, 380px wide, max 72vh, scrollable grid. Closes on the
- * backdrop press, Esc, resize, or a tool pick: a single pick arms
- * and closes 300ms later (the double-click window, Phase A P1),
- * a double-click / Shift+click arms continuous and closes at once.
+ * Desktop rail group flyout (TV UI parity batch 2, item 4): the
+ * small flyout at the rail's right for one tool group — title +
+ * one row per tool (icon + label, star top-right toggles favorite),
+ * no tabs, no search (a group has at most 6 tools). Fixed-position
+ * portal anchored to the group button's rect (anchorLeft/anchorTop
+ * from the button, clamped into the viewport once the height is
+ * known). Closes on the backdrop press, Esc, resize, or a tool
+ * pick: a single pick arms and closes 300ms later (the
+ * double-click window, Phase A P1), a double-click / Shift+click
+ * arms continuous and closes at once. Replaces the 380px
+ * DesktopToolsPanel.
  */
-function DesktopToolsPanel({
+function GroupFlyout({
+  groupIndex,
+  group,
   favorites,
   activeTool,
   onSelect,
@@ -1309,6 +1251,8 @@ function DesktopToolsPanel({
   anchorLeft,
   anchorTop,
 }: {
+  groupIndex: number;
+  group: { title: string; ids: DrawingTool[] };
   favorites: DrawingTool[];
   activeTool: DrawingTool | null;
   onSelect: (tool: DrawingTool, continuous: boolean) => void;
@@ -1317,28 +1261,23 @@ function DesktopToolsPanel({
   anchorLeft: number;
   anchorTop: number;
 }) {
-  const [tabId, setTabId] = useState<string>(() =>
-    favorites.length > 0 ? 'favorites' : 'trend',
-  );
-  const [query, setQuery] = useState('');
   const panelRef = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(anchorTop);
-  // Phase A P1 double-click: the panel owns closing (onSelect only
-  // arms — the parent no longer closes on every pick), so the first
-  // click can arm single while the panel stays open for the
-  // double-click window instead of the second click falling through
-  // to the chart and dropping point 1 (audit R1).
+  // Phase A P1 double-click: the flyout owns closing (onSelect only
+  // arms), so the first click can arm single while the flyout stays
+  // open for the double-click window instead of the second click
+  // falling through to the chart and dropping point 1 (audit R1).
   const { pendingRef, clearPending } = usePendingPick();
-  const closePanel = useCallback(() => {
+  const closeFlyout = useCallback(() => {
     clearPending();
     onClose();
   }, [clearPending, onClose]);
   /** First click arms single and starts the 300ms double-click
-   *  window (panel closes when it expires); a second click on the
-   *  same card inside the window is skipped here and handled by
-   *  onDoubleClick; a click on another card arms it single and
+   *  window (flyout closes when it expires); a second click on the
+   *  same row inside the window is skipped here and handled by
+   *  onDoubleClick; a click on another row arms it single and
    *  closes at once; Shift+click arms continuous and closes. */
-  const handleCardClick = (id: DrawingTool, shiftKey: boolean) => {
+  const handleRowClick = (id: DrawingTool, shiftKey: boolean) => {
     if (shiftKey) {
       clearPending();
       onSelect(id, true);
@@ -1346,7 +1285,7 @@ function DesktopToolsPanel({
       return;
     }
     const p = pendingRef.current;
-    // Second click on the same card inside the 300ms window (the
+    // Second click on the same row inside the 300ms window (the
     // pending entry only exists inside the window — the timer
     // clears it on expiry): skip the single-click path; the
     // dblclick handler arms continuous.
@@ -1364,14 +1303,14 @@ function DesktopToolsPanel({
     }, 300);
     pendingRef.current = { id, timer };
   };
-  const handleCardDoubleClick = (id: DrawingTool) => {
+  const handleRowDoubleClick = (id: DrawingTool) => {
     clearPending();
     onSelect(id, true);
     onClose();
   };
 
-  // Clamp the panel inside the viewport once its height is known
-  // (same pattern as GroupFlyout).
+  // Clamp the flyout inside the viewport once its height is known
+  // (same pattern as the old DesktopToolsPanel).
   useEffect(() => {
     const el = panelRef.current;
     if (!el) return;
@@ -1382,177 +1321,95 @@ function DesktopToolsPanel({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closePanel();
+      if (e.key === 'Escape') closeFlyout();
     };
-    const onResize = () => closePanel();
+    const onResize = () => closeFlyout();
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', onResize);
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', onResize);
     };
-  }, [closePanel]);
+  }, [closeFlyout]);
 
-  const q = query.trim().toLowerCase();
-  // Searching overrides the active tab: match label or tool id.
-  const visibleIds: DrawingTool[] =
-    q === ''
-      ? sheetTabToolIds(tabId, favorites)
-      : DRAWING_TOOLS.filter(
-          (t) =>
-            !TOOLBAR_HIDDEN_TOOLS.has(t.id) &&
-            (t.label.toLowerCase().includes(q) || t.id.toLowerCase().includes(q)),
-        ).map((t) => t.id);
   return createPortal(
     <>
       <div
         className="fixed inset-0 z-40 bg-black/40"
-        onClick={closePanel}
+        onClick={closeFlyout}
         aria-hidden="true"
       />
       <div
         ref={panelRef}
-        data-desktop-tools-panel
-        role="dialog"
-        aria-label="繪圖"
-        data-testid="desktop-tools-panel"
-        className="fixed z-50 flex w-[380px] max-w-[calc(100vw-16px)] flex-col rounded-md border border-tv-border bg-tv-panel/80 shadow-tv-menu backdrop-blur-xl"
-        style={{ left: anchorLeft, top, maxHeight: '72vh' }}
+        role="menu"
+        aria-label={group.title}
+        data-testid={`desktop-rail-group-flyout-${groupIndex}`}
+        className="fixed z-50 w-56 overflow-y-auto rounded-md border border-tv-border bg-tv-panel/95 shadow-tv-menu backdrop-blur-xl"
+        style={{ left: anchorLeft, top, maxHeight: 'calc(100vh - 16px)' }}
       >
-        <div className="relative flex shrink-0 items-center justify-between px-3 pb-1 pt-2.5">
-          <span className="text-[13px] font-medium text-tv-text-strong">繪圖</span>
-          <button
-            onClick={closePanel}
-            aria-label="關閉"
-            data-testid="desktop-tools-panel-close"
-            className="flex h-7 w-7 items-center justify-center rounded text-tv-muted hover:bg-tv-elevated hover:text-tv-text-strong"
-          >
-            ✕
-          </button>
+        <div className="border-b border-tv-border px-3 py-2 text-[13px] font-medium text-tv-text-strong">
+          {group.title}
         </div>
-        <div className="relative mx-3 mb-2 shrink-0">
-          <span
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-tv-muted"
-            aria-hidden="true"
-          >
-            <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-              <circle cx="9" cy="9" r="5.5" />
-              <line x1="13.5" y1="13.5" x2="17" y2="17" />
-            </svg>
-          </span>
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜尋"
-            aria-label="搜尋繪圖工具"
-            data-testid="desktop-tools-panel-search"
-            className="h-8 w-full rounded-md border border-tv-border bg-tv-workspace pl-9 pr-3 text-[16px] text-tv-text placeholder-tv-muted outline-none focus:border-tv-accent"
-          />
-        </div>
-        <div
-          role="tablist"
-          aria-label="繪圖工具分類"
-          className="mb-2 flex shrink-0 gap-1 overflow-x-auto px-3"
-          style={{ scrollbarWidth: 'none' }}
-        >
-          {SHEET_TAB_DEFS.map((tab) => {
-            const active = q === '' && tabId === tab.id;
+        <div className="p-1">
+          {group.ids.map((id) => {
+            const tool = TOOL_BY_ID.get(id);
+            if (!tool) return null;
+            const active = activeTool === id;
+            const isFavorite = favorites.includes(id);
             return (
-              <button
-                key={tab.id}
-                role="tab"
-                aria-selected={active}
-                data-testid={`desktop-tools-panel-tab-${tab.id}`}
-                onClick={() => {
-                  setTabId(tab.id);
-                  setQuery('');
-                }}
-                className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-[12px] ${
-                  active
-                    ? 'bg-tv-active font-medium text-tv-text-strong'
-                    : 'text-tv-muted hover:text-tv-text'
+              <div
+                key={id}
+                className={`relative rounded-sm ${
+                  active ? 'bg-tv-active' : ''
                 }`}
               >
-                {tab.label}
-              </button>
+                <button
+                  role="menuitemradio"
+                  aria-checked={active}
+                  onClick={(e) => handleRowClick(id, e.shiftKey)}
+                  onDoubleClick={() => handleRowDoubleClick(id)}
+                  data-testid={`desktop-rail-group-tool-${id}`}
+                  aria-label={tool.label}
+                  title={`${tool.label}（雙擊或 Shift+點選：連續繪製${hotkeySuffix(id)}）`}
+                  className={`flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated ${
+                    active ? 'text-[#2962ff]' : 'text-[#d1d4dc]'
+                  }`}
+                >
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                    <ToolIcon tool={id} />
+                  </span>
+                  <span className="flex-1">{tool.label}</span>
+                  {active && <span aria-hidden="true">✓</span>}
+                </button>
+                <button
+                  type="button"
+                  aria-label={
+                    isFavorite
+                      ? `取消收藏 ${tool.label}`
+                      : `收藏 ${tool.label}`
+                  }
+                  aria-pressed={isFavorite}
+                  title={
+                    isFavorite
+                      ? `取消收藏 ${tool.label}`
+                      : `收藏 ${tool.label}`
+                  }
+                  data-testid={`desktop-rail-group-star-${id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleFavorite(id);
+                  }}
+                  className={`absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded hover:bg-tv-elevated ${
+                    isFavorite
+                      ? 'text-tv-star'
+                      : 'text-tv-muted hover:text-tv-text-strong'
+                  }`}
+                >
+                  <StarIcon filled={isFavorite} size={13} />
+                </button>
+              </div>
             );
           })}
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-          {visibleIds.length === 0 ? (
-            <div className="py-8 text-center text-[13px] text-tv-muted">
-              {q !== ''
-                ? `找不到符合「${query.trim()}」的工具`
-                : tabId === 'favorites'
-                  ? '尚未收藏，點卡片右上角的星號收藏'
-                  : '此分類沒有工具'}
-            </div>
-          ) : (
-            <div
-              className="grid grid-cols-3 gap-2"
-              data-testid="desktop-tools-panel-grid"
-            >
-              {visibleIds.map((id) => {
-                const tool = TOOL_BY_ID.get(id);
-                if (!tool) return null;
-                const active = activeTool === id;
-                const isFavorite = favorites.includes(id);
-                return (
-                  <div
-                    key={id}
-                    className={`relative rounded-md border ${
-                      active
-                        ? 'border-tv-accent bg-tv-active'
-                        : 'border-tv-border bg-tv-workspace'
-                    }`}
-                  >
-                    <button
-                      onClick={(e) => handleCardClick(id, e.shiftKey)}
-                      onDoubleClick={() => handleCardDoubleClick(id)}
-                      data-testid={`desktop-tools-panel-card-${id}`}
-                      aria-label={tool.label}
-                      title={`${tool.label}（雙擊或 Shift+點選：連續繪製${hotkeySuffix(id)}）`}
-                      className="flex w-full flex-col items-center gap-1.5 px-1 py-3 text-tv-text"
-                    >
-                      <span className="flex h-6 w-6 items-center justify-center">
-                        <ToolIcon tool={id} />
-                      </span>
-                      <span className="text-center text-[12px] leading-tight">
-                        {tool.label}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={
-                        isFavorite
-                          ? `取消收藏 ${tool.label}`
-                          : `收藏 ${tool.label}`
-                      }
-                      aria-pressed={isFavorite}
-                      title={
-                        isFavorite
-                          ? `取消收藏 ${tool.label}`
-                          : `收藏 ${tool.label}`
-                      }
-                      data-testid={`desktop-tools-panel-star-${id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleFavorite(id);
-                      }}
-                      className={`absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded hover:bg-tv-elevated ${
-                        isFavorite
-                          ? 'text-tv-star'
-                          : 'text-tv-muted hover:text-tv-text-strong'
-                      }`}
-                    >
-                      <StarIcon filled={isFavorite} size={13} />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </div>
       </div>
     </>,
@@ -1674,52 +1531,80 @@ export default function DrawingBar({
   } | null>(null);
   const floatBarRef = useRef<HTMLDivElement | null>(null);
 
-  /** Desktop floating tools bar (Ryan 2026-11-28: the desktop rail
-   *  is replaced by the same draggable favorites bar as mobile).
-   *  Own position state + storage key (ptt:floating-tools-pos-desktop),
-   *  own drag refs; the mobile bar above is untouched. Null until
-   *  mounted (same one-time mount-sync pattern as the mobile bar). */
-  const [deskFloatPos, setDeskFloatPos] = useState<{ x: number; y: number } | null>(
-    null,
+  /** Desktop rail mount gate: the rail renders only after mount,
+   *  with a static 40px placeholder reserving its space until
+   *  then. The rail's buttons depend on localStorage (favorites /
+   *  last-used / magnet), which the server cannot know — rendering
+   *  them during SSR would hydrate-mismatch on every reload with
+   *  persisted state (React error #418, verified against the old
+   *  tree: its mount-gated floating bar had zero such errors).
+   *  The placeholder keeps the chart at x=40 from the first paint,
+   *  so nothing shifts when the rail pops in (same pattern as the
+   *  mobile bar's floatPos mount gate). */
+  const [railMounted, setRailMounted] = useState(false);
+  /* eslint-disable react-hooks/set-state-in-effect -- one-time mount
+     sync (external system: hydration boundary); see above. */
+  useEffect(() => {
+    setRailMounted(true);
+  }, []);
+  /* eslint-enable react-hooks/set-state-in-effect */
+  /** Per-group last-used tool (TV UI parity batch 2, item 4): what
+   *  each desktop rail group button shows. The lazy initializer is
+   *  safe (loadLastUsedTools try/catches the missing window on the
+   *  server, same as loadFavoriteTools); its value only reaches the
+   *  DOM after the rail mount gate above, so it cannot
+   *  hydrate-mismatch. Updated whenever any tool is armed (see the
+   *  activeTool effect below), so bar picks, flyout picks and
+   *  hotkeys all keep the group icons current. */
+  const [lastUsed, setLastUsed] = useState<LastUsedTools>(() =>
+    loadLastUsedTools(),
   );
-  const deskFloatPosRef = useRef<{ x: number; y: number }>({
-    x: 0,
-    y: 0,
-  });
-  const deskFloatDragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
-    /** True once the pointer moved past the drag threshold (the drag
-     *  started and the bar captured the pointer). False = still a
-     *  possible tap; the press must not disturb button clicks. */
-    started: boolean;
+  const recordLastUsed = useCallback((tool: DrawingTool) => {
+    const gi = TOOL_GROUPS.findIndex((g) => g.ids.includes(tool));
+    if (gi < 0) return;
+    setLastUsed((prev) => {
+      if (prev[gi] === tool) return prev;
+      const next = { ...prev, [gi]: tool };
+      saveLastUsedTools(next);
+      return next;
+    });
+  }, []);
+  // Any arming (rail button, group flyout, favorite, hotkey,
+  // context menu) makes the tool its group's last-used, so the
+  // group button shows it next time. Disarming (null) records
+  // nothing. recordLastUsed returns the previous state unchanged
+  // when the value is already current, so this never loops.
+  /* eslint-disable react-hooks/set-state-in-effect -- syncing the
+     persisted last-used map when the page-owned activeTool prop
+     (an external system from this component's view) changes;
+     the setter is a no-op when the value is already current. */
+  useEffect(() => {
+    if (activeTool !== null) recordLastUsed(activeTool);
+  }, [activeTool, recordLastUsed]);
+  /* eslint-enable react-hooks/set-state-in-effect */
+  /** Desktop rail group flyout open: which group + the anchor rect
+   *  (viewport px) of its button, for the fixed-position portal.
+   *  Null = closed. Scrolling the rail's middle section closes it
+   *  (the anchor would go stale). */
+  const [openGroup, setOpenGroup] = useState<{
+    gi: number;
+    left: number;
+    top: number;
   } | null>(null);
-  const deskFloatBarRef = useRef<HTMLDivElement | null>(null);
-  /** Desktop full tool list panel (DesktopToolsPanel) open. */
-  const [deskPanelOpen, setDeskPanelOpen] = useState(false);
-  /** Desktop favorites bar direction (TV UI parity batch 1, item 5):
-   *  'vertical' (default) or 'horizontal', persisted under
-   *  `ptt:favorites-orientation`. Desktop only — the mobile bar is
-   *  untouched. 'vertical' until mount so the server render matches
-   *  (same one-time mount-sync pattern as the bar position). */
-  const [deskOrientation, setDeskOrientation] =
-    useState<FavoritesOrientation>('vertical');
-  /** Outer wrapper ref + measured width (bar + the beside-it undo
-   *  button when horizontal). The x clamp and the full-list panel
-   *  anchor use this so the whole wrapper — not just the bar —
-   *  stays in the viewport / clear of the panel. Read in an effect
-   *  below, never during render (react-hooks/refs); the panel only
-   *  opens on a click, after this has settled. */
-  const deskOuterRef = useRef<HTMLDivElement | null>(null);
-  const [deskOuterW, setDeskOuterW] = useState(FLOAT_W);
-  const toggleDeskOrientation = () => {
-    const next: FavoritesOrientation =
-      deskOrientation === 'vertical' ? 'horizontal' : 'vertical';
-    setDeskOrientation(next);
-    saveFavoritesOrientation(next);
+  const closeGroupFlyout = useCallback(() => setOpenGroup(null), []);
+  const toggleGroupFlyout = (
+    gi: number,
+    anchor: { left: number; top: number },
+  ) => {
+    setOpenGroup((prev) =>
+      prev !== null && prev.gi === gi
+        ? null
+        : { gi, left: anchor.left, top: anchor.top },
+    );
+    // Opening a group flyout closes the cursor / clear flyouts
+    // (only one flyout at a time, same as before).
+    setCursorFlyoutOpen(false);
+    setClearFlyoutOpen(false);
   };
 
   // Position the floating bar on mount (saved position, else the
@@ -1771,84 +1656,6 @@ export default function DrawingBar({
     );
   }, [floatPos, favorites.length]);
 
-  // Desktop floating bar: position on mount (saved position, else
-  // the LEFT-edge default at ~35% down, same as mobile), clamped
-  // into the viewport; keep it inside on resize / rotation. Left
-  // edge by default because the price axis occupies the right edge.
-  /* eslint-disable react-hooks/set-state-in-effect -- one-time mount
-     sync from localStorage + viewport size (external systems); a
-     lazy initializer would read window during SSR and mismatch
-     hydration (same as the mobile bar). */
-  useEffect(() => {
-    const orientation = getFavoritesOrientation();
-    setDeskOrientation(orientation);
-    const storedFavs = loadFavoriteTools();
-    const toolCount =
-      storedFavs.length > 0 ? storedFavs.length : DEFAULT_COMPACT_TOOLS.length;
-    const initial = clampDeskFloatPos(
-      loadDeskFloatingToolsPos() ?? {
-        x: 8,
-        y: Math.round(window.innerHeight * 0.35),
-      },
-      0,
-      deskOuterWidthEstimate(orientation, toolCount),
-    );
-    deskFloatPosRef.current = initial;
-    setDeskFloatPos(initial);
-  }, []);
-  /* eslint-enable react-hooks/set-state-in-effect */
-
-  // Keep the desktop floating bar inside the viewport on resize /
-  // rotation; a resize also closes the full-list panel (its anchor
-  // moves with the bar).
-  useEffect(() => {
-    const onResize = () => {
-      setDeskFloatPos((prev) =>
-        prev
-          ? clampDeskFloatPos(
-              prev,
-              deskFloatBarRef.current?.offsetHeight ?? 0,
-              deskOuterRef.current?.offsetWidth ??
-                deskFloatBarRef.current?.offsetWidth ??
-                FLOAT_W,
-            )
-          : prev,
-      );
-      setDeskPanelOpen(false);
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  // Re-clamp the desktop bar once its height is known (after the
-  // first render) and whenever the favorites change (the bar grows
-  // / shrinks with the tool count) or its direction changes (a
-  // horizontal bar is wide, so its x clamp differs).
-  // clampDeskFloatPos returns the same object when nothing changed,
-  // so this never loops.
-  useEffect(() => {
-    setDeskFloatPos((prev) =>
-      prev
-        ? clampDeskFloatPos(
-            prev,
-            deskFloatBarRef.current?.offsetHeight ?? 0,
-            deskOuterRef.current?.offsetWidth ??
-              deskFloatBarRef.current?.offsetWidth ??
-              FLOAT_W,
-          )
-        : prev,
-    );
-  }, [deskFloatPos, favorites.length, deskOrientation]);
-
-  // Measure the desktop outer wrapper's width for the full-list
-  // panel anchor and the x clamp (horizontal: the wrapper is wider
-  // than the bar — it also holds the beside-it undo button).
-  // Same triggers as the re-clamp above.
-  useEffect(() => {
-    const ow = deskOuterRef.current?.offsetWidth ?? FLOAT_W;
-    setDeskOuterW((prev) => (prev === ow ? prev : ow));
-  }, [deskFloatPos, favorites.length, deskOrientation]);
-
   // Cross-device sync live-apply: when the sync engine merges remote
   // favorites / toolbar positions into localStorage, re-read them.
   // Values are only applied when they actually changed (JSON
@@ -1873,24 +1680,6 @@ export default function DrawingBar({
             );
             floatPosRef.current = clamped;
             setFloatPos((prev) =>
-              prev !== null && prev.x === clamped.x && prev.y === clamped.y
-                ? prev
-                : clamped,
-            );
-          }
-        }
-        if (deskFloatDragRef.current === null) {
-          const next = loadDeskFloatingToolsPos();
-          if (next !== null) {
-            const clamped = clampDeskFloatPos(
-              next,
-              deskFloatBarRef.current?.offsetHeight ?? 0,
-              deskOuterRef.current?.offsetWidth ??
-                deskFloatBarRef.current?.offsetWidth ??
-                FLOAT_W,
-            );
-            deskFloatPosRef.current = clamped;
-            setDeskFloatPos((prev) =>
               prev !== null && prev.x === clamped.x && prev.y === clamped.y
                 ? prev
                 : clamped,
@@ -1956,73 +1745,12 @@ export default function DrawingBar({
     saveFloatingToolsPos(floatPosRef.current);
   };
 
-  /** Desktop whole-bar drag: same delayed-capture + 6px threshold as
-   *  the mobile bar, own refs / storage key. Starting a drag closes
-   *  the full-list panel (its anchor moves with the bar). Position
-   *  persists on release, only if a drag started. */
-  const onDeskFloatBarPointerDown = (e: React.PointerEvent) => {
-    deskFloatDragRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: deskFloatPosRef.current.x,
-      origY: deskFloatPosRef.current.y,
-      started: false,
-    };
-  };
-  const onDeskFloatBarPointerMove = (e: React.PointerEvent) => {
-    const d = deskFloatDragRef.current;
-    if (!d || e.pointerId !== d.pointerId) return;
-    if (!d.started) {
-      if (
-        Math.hypot(e.clientX - d.startX, e.clientY - d.startY) <=
-        FLOAT_DRAG_THRESHOLD_PX
-      )
-        return;
-      const el = deskFloatBarRef.current;
-      if (el) {
-        try {
-          el.setPointerCapture(e.pointerId);
-        } catch {
-          // Pointer already gone; the drag still tracks by pointerId.
-        }
-      }
-      d.started = true;
-      setDeskPanelOpen(false);
-    }
-    const next = clampDeskFloatPos(
-      {
-        x: d.origX + e.clientX - d.startX,
-        y: d.origY + e.clientY - d.startY,
-      },
-      deskFloatBarRef.current?.offsetHeight ?? 0,
-      deskOuterRef.current?.offsetWidth ??
-        deskFloatBarRef.current?.offsetWidth ??
-        FLOAT_W,
-    );
-    deskFloatPosRef.current = next;
-    setDeskFloatPos(next);
-  };
-  const onDeskFloatBarPointerUp = (e: React.PointerEvent) => {
-    const d = deskFloatDragRef.current;
-    if (!d || e.pointerId !== d.pointerId) return;
-    deskFloatDragRef.current = null;
-    if (!d.started) return; // Plain tap: the click goes to the button.
-    saveDeskFloatingToolsPos(deskFloatPosRef.current);
-  };
   /** Mobile compact bar: starred tools in group order, or the 3
    *  defaults when nothing is starred yet. */
   const compactTools =
     favorites.length > 0
       ? sortToolsByGroup(favorites)
       : DEFAULT_COMPACT_TOOLS;
-  /** Desktop bar layout follows its stored direction. */
-  const deskHorizontal = deskOrientation === 'horizontal';
-  /** Desktop bar separator: horizontal rule in a vertical bar,
-   *  vertical rule in a horizontal bar. */
-  const deskSepClass = deskHorizontal
-    ? 'mx-0.5 h-6 w-px shrink-0 bg-[#2a2e39]'
-    : 'my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]';
   const cycleMagnet = () => {
     const next =
       MAGNET_ORDER[(MAGNET_ORDER.indexOf(magnet) + 1) % MAGNET_ORDER.length];
@@ -2077,73 +1805,52 @@ export default function DrawingBar({
 
   return (
     <>
-    {/* Desktop (>=md): floating draggable favorites bar (Ryan
-        2026-11-28 — the fixed left rail is replaced by the same
-        draggable favorites bar as mobile). Narrow 40px, dark,
-        icon-only, grip on top; only the starred tools show
-        (defaults when nothing is starred yet); drag from anywhere
-        on the bar (2026-12-03), position persists in localStorage
-        under its own key (ptt:floating-tools-pos-desktop). The cursor button exits
-        drawing mode; magnet / clear stay on the bar (they lived on
-        the old rail); ⋯ opens the desktop full tool list panel.
-        The bar flips vertical / horizontal with the direction
-        toggle next to ⋯ (TV UI parity batch 1, item 5; persisted
-        under `ptt:favorites-orientation`, desktop only).
-        A round undo button sits below the bar (TV f_001); it is
-        wired by page.tsx via onUndo/canUndo and disabled until then.
-        Rendered only after mount (deskFloatPos null on the server). */}
-    {deskFloatPos !== null && (
+    {/* Desktop (>=md): fixed left rail (TV UI parity batch 2,
+        item 4 — Ryan 2026-12-08, overturning the 2026-11-28
+        floating-bar decision). In-flow: 40px wide, the chart row
+        reserves its width (no overlay, no drag, no grip, no
+        direction toggle). Cursor pinned on top; favorites + the
+        11 group buttons scroll in the middle; magnet / Keep
+        drawing / hide-all / lock-all / zoom / clear + the round
+        undo button pinned at the bottom. Each group button shows
+        its last-used tool (default: the group's first tool); its
+        small bottom-right triangle opens that group's flyout at
+        the rail's right. The rail is `relative` so the cursor /
+        clear flyouts anchor to its right edge. */}
+    {railMounted ? (
     <div
       data-drawing-bar
-      ref={deskOuterRef}
-      data-testid="desktop-floating-tools"
-      data-orientation={deskOrientation}
-      className={
-        deskHorizontal
-          ? 'fixed z-30 hidden w-auto flex-row items-start md:flex'
-          : 'fixed z-30 hidden w-10 flex-col items-center md:flex'
-      }
-      style={{ left: deskFloatPos.x, top: deskFloatPos.y, touchAction: 'none' }}
+      data-testid="desktop-drawing-rail"
+      className="relative hidden w-10 shrink-0 flex-col border-r border-[#2a2e39] bg-[#000000] md:flex"
     >
-      <div
-        ref={deskFloatBarRef}
-        className={
-          deskHorizontal
-            ? 'flex h-10 w-auto flex-row items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#000000]/75 px-1 shadow-2xl backdrop-blur-xl'
-            : 'flex w-10 flex-col items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#000000]/75 py-1 shadow-2xl backdrop-blur-xl'
-        }
-        onPointerDown={onDeskFloatBarPointerDown}
-        onPointerMove={onDeskFloatBarPointerMove}
-        onPointerUp={onDeskFloatBarPointerUp}
-        onPointerCancel={onDeskFloatBarPointerUp}
-      >
-        <div
-          data-testid="desktop-floating-handle"
-          role="button"
-          aria-label="拖動工具列"
-          title="拖動工具列"
-          className={
-            deskHorizontal
-              ? 'flex h-full w-5 shrink-0 cursor-grab touch-none items-center justify-center text-[#787b86] active:cursor-grabbing'
-              : 'flex h-5 w-full cursor-grab touch-none items-center justify-center text-[#787b86] active:cursor-grabbing'
-          }
-        >
-          <GripIcon />
-        </div>
+      {/* Pinned top: cursor button (+ flyout). */}
+      <div className="flex shrink-0 flex-col items-center gap-0.5 py-1">
         <button
           title={`游標：${cursorLabel}（點按選擇游標；Alt+C 十字線工具）`}
           aria-label={`游標：${cursorLabel}`}
           aria-expanded={cursorFlyoutOpen}
-          data-testid="desktop-cursor-button"
-          onClick={toggleCursorFlyout}
+          data-testid="desktop-rail-cursor"
+          onClick={() => {
+            closeGroupFlyout();
+            toggleCursorFlyout();
+          }}
           className={`${FLOAT_BUTTON_BASE} ${
             activeTool === null ? 'bg-tv-active text-tv-accent' : ''
           }`}
         >
-          {activeTool === null && <ActiveBar horizontal={deskHorizontal} />}
+          {activeTool === null && <ActiveBar />}
           <CursorModeIcon mode={cursorMode} />
         </button>
-        <span className={deskSepClass} />
+      </div>
+      {/* Scrollable middle: favorites + group buttons. Scrolling
+          closes the open group flyout (its fixed anchor would go
+          stale). */}
+      <div
+        className="flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto py-0.5"
+        style={{ scrollbarWidth: 'none' }}
+        onScroll={closeGroupFlyout}
+      >
+        <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
         {compactTools.map((id) => {
           const tool = TOOL_BY_ID.get(id);
           if (!tool) return null;
@@ -2154,25 +1861,87 @@ export default function DrawingBar({
               title={hotkeyTitle(id, tool.label)}
               aria-label={tool.label}
               aria-pressed={active}
-              data-testid={`desktop-floating-tool-${id}`}
+              data-testid={`desktop-rail-favorite-${id}`}
               onClick={(e) => handleSelect(id, e.shiftKey)}
               onDoubleClick={() => handleSelect(id, true)}
               className={`${FLOAT_BUTTON_BASE} ${
                 active ? 'bg-[#2a2e39] text-[#2962ff]' : ''
               }`}
             >
-              {active && <ActiveBar horizontal={deskHorizontal} />}
+              {active && <ActiveBar />}
               <ToolIcon tool={id} />
             </button>
           );
         })}
-        <span className={deskSepClass} />
+        <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
+        {TOOL_GROUPS.map((g, gi) => {
+          const last = lastUsed[gi] ?? g.ids[0];
+          const tool = TOOL_BY_ID.get(last);
+          if (!tool) return null;
+          const groupActive =
+            activeTool !== null && g.ids.includes(activeTool);
+          const flyoutOpen = openGroup !== null && openGroup.gi === gi;
+          return (
+            <div key={g.title} className="relative shrink-0">
+              <button
+                title={`${g.title}：${tool.label}（點按啟用；右下角小三角開選單）`}
+                aria-label={`${g.title}：${tool.label}`}
+                aria-pressed={groupActive}
+                aria-expanded={flyoutOpen}
+                data-testid={`desktop-rail-group-${gi}`}
+                onClick={(e) => {
+                  closeGroupFlyout();
+                  handleSelect(last, e.shiftKey);
+                }}
+                onDoubleClick={() => handleSelect(last, true)}
+                className={`${FLOAT_BUTTON_BASE} ${
+                  groupActive ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+                }`}
+              >
+                {groupActive && <ActiveBar />}
+                <ToolIcon tool={last} />
+              </button>
+              <button
+                type="button"
+                title={`${g.title}選單`}
+                aria-label={`${g.title}選單`}
+                aria-expanded={flyoutOpen}
+                data-testid={`desktop-rail-group-flyout-btn-${gi}`}
+                onClick={(e) => {
+                  const rect =
+                    e.currentTarget.parentElement?.getBoundingClientRect();
+                  if (!rect) return;
+                  toggleGroupFlyout(gi, {
+                    left: Math.round(rect.right) + 8,
+                    top: Math.round(rect.top),
+                  });
+                }}
+                className="absolute bottom-0 right-0 flex h-3.5 w-3.5 items-center justify-center text-[#787b86] hover:text-white"
+              >
+                <svg
+                  width="7"
+                  height="7"
+                  viewBox="0 0 8 8"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M0 8 L8 8 L8 0 Z" />
+                </svg>
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      {/* Pinned bottom: magnet / Keep drawing / hide-all /
+          lock-all / zoom / clear + the round undo button (TV
+          f_001). Disabled until page.tsx wires onUndo + canUndo. */}
+      <div className="flex shrink-0 flex-col items-center gap-0.5 border-t border-[#2a2e39] py-1">
         <button
           onClick={cycleMagnet}
           title={`磁吸：${MAGNET_LABELS[magnet]}（點擊切換，關 → 弱 → 強）`}
           aria-label={`磁吸：${MAGNET_LABELS[magnet]}`}
           aria-pressed={magnet !== 'off'}
-          data-testid="desktop-floating-magnet"
+          data-testid="desktop-rail-magnet"
           className={`${FLOAT_BUTTON_BASE} ${
             magnet !== 'off' ? 'bg-[#2a2e39] text-[#2962ff]' : ''
           }`}
@@ -2184,7 +1953,7 @@ export default function DrawingBar({
           title="連續繪製：開啟後畫完不解除工具（雙擊或 Shift+點選也有相同效果）"
           aria-label="連續繪製"
           aria-pressed={keepDrawing}
-          data-testid="desktop-floating-keep-drawing"
+          data-testid="desktop-rail-keep-drawing"
           className={`${FLOAT_BUTTON_BASE} ${
             keepDrawing ? 'bg-[#2a2e39] text-[#2962ff]' : ''
           }`}
@@ -2198,7 +1967,7 @@ export default function DrawingBar({
           title={globalDrawing.hideAll ? '顯示全部繪圖' : '隱藏全部繪圖'}
           aria-label={globalDrawing.hideAll ? '顯示全部繪圖' : '隱藏全部繪圖'}
           aria-pressed={globalDrawing.hideAll}
-          data-testid="desktop-floating-hide-all"
+          data-testid="desktop-rail-hide-all"
           className={`${FLOAT_BUTTON_BASE} ${
             globalDrawing.hideAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
           }`}
@@ -2210,7 +1979,7 @@ export default function DrawingBar({
           title={globalDrawing.lockAll ? '解鎖全部繪圖' : '鎖定全部繪圖'}
           aria-label={globalDrawing.lockAll ? '解鎖全部繪圖' : '鎖定全部繪圖'}
           aria-pressed={globalDrawing.lockAll}
-          data-testid="desktop-floating-lock-all"
+          data-testid="desktop-rail-lock-all"
           className={`${FLOAT_BUTTON_BASE} ${
             globalDrawing.lockAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
           }`}
@@ -2225,7 +1994,7 @@ export default function DrawingBar({
           title={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
           aria-label={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
           aria-pressed={zoomArmed}
-          data-testid="desktop-floating-zoom"
+          data-testid="desktop-rail-zoom"
           className={`${FLOAT_BUTTON_BASE} ${
             zoomArmed ? 'bg-[#2a2e39] text-[#2962ff]' : ''
           }`}
@@ -2235,65 +2004,30 @@ export default function DrawingBar({
         {/* Stage C: the bare clear button is now a flyout trigger
             (scope + confirm, one history step, undoable). */}
         <button
-          onClick={() => setClearFlyoutOpen((v) => !v)}
+          onClick={() => {
+            closeGroupFlyout();
+            setClearFlyoutOpen((v) => !v);
+          }}
           title="移除繪圖"
           aria-label="移除繪圖"
           aria-expanded={clearFlyoutOpen}
-          data-testid="desktop-floating-clear"
+          data-testid="desktop-rail-clear"
           className={`${FLOAT_BUTTON_BASE} hover:text-[#ef5350]`}
         >
           <ClearIcon />
         </button>
-        <span className={deskSepClass} />
         <button
-          onClick={() => setDeskPanelOpen(true)}
-          title="全部畫線工具"
-          aria-label="全部畫線工具"
-          data-testid="desktop-floating-all-tools"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#262b38] text-[#b2b5be] hover:text-white"
+          onClick={() => onUndo?.()}
+          disabled={!canUndo}
+          title="復原"
+          aria-label="復原"
+          data-testid="desktop-rail-undo"
+          className="mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]"
         >
-          <DotsIcon />
-        </button>
-        {/* TV UI parity batch 1, item 5: favorites-bar direction
-            toggle (desktop only). The icon shows the current
-            direction; the choice persists under
-            `ptt:favorites-orientation`. */}
-        <button
-          onClick={toggleDeskOrientation}
-          title={
-            deskHorizontal
-              ? '收藏列方向：橫向（點擊切換為直向）'
-              : '收藏列方向：直向（點擊切換為橫向）'
-          }
-          aria-label="切換收藏列方向"
-          aria-pressed={deskHorizontal}
-          data-testid="desktop-floating-orientation"
-          className={`${FLOAT_BUTTON_BASE} ${
-            deskHorizontal ? 'bg-[#2a2e39] text-[#2962ff]' : ''
-          }`}
-        >
-          <OrientationIcon horizontal={deskHorizontal} />
+          <UndoIcon />
         </button>
       </div>
-      {/* Round undo button below the bar (TV f_001, desktop only —
-          mobile uses in-bar undo/redo). Beside the bar when the bar
-          is horizontal. Disabled until page.tsx wires onUndo +
-          canUndo. */}
-      <button
-        onClick={() => onUndo?.()}
-        disabled={!canUndo}
-        title="復原"
-        aria-label="復原"
-        data-testid="desktop-floating-undo"
-        className={
-          deskHorizontal
-            ? 'ml-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]'
-            : 'mt-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]'
-        }
-      >
-        <UndoIcon />
-      </button>
-      {/* Stage B: cursor-group flyout, anchored to the right of the bar. */}
+      {/* Stage B: cursor-group flyout, anchored to the right of the rail. */}
       {cursorFlyoutOpen && (
         <CursorFlyout
           idPrefix="desktop"
@@ -2302,7 +2036,7 @@ export default function DrawingBar({
           onClose={() => setCursorFlyoutOpen(false)}
         />
       )}
-      {/* Stage C: clear flyout, anchored to the right of the bar. */}
+      {/* Stage C: clear flyout, anchored to the right of the rail. */}
       {clearFlyoutOpen && (
         <ClearFlyout
           idPrefix="desktop"
@@ -2315,20 +2049,24 @@ export default function DrawingBar({
         />
       )}
     </div>
+    ) : (
+      /* Pre-mount placeholder: reserves the rail's 40px so the chart
+         never shifts when the rail pops in (see railMounted above). */
+      <div aria-hidden="true" className="hidden w-10 shrink-0 md:block" />
     )}
-    {deskPanelOpen && deskFloatPos && (
-      <DesktopToolsPanel
+    {openGroup !== null && (
+      <GroupFlyout
+        groupIndex={openGroup.gi}
+        group={TOOL_GROUPS[openGroup.gi]}
         favorites={favorites}
         activeTool={activeTool}
-        // The panel owns closing (Phase A P1 double-click window);
+        // The flyout owns closing (Phase A P1 double-click window);
         // onSelect only arms.
         onSelect={handleSelect}
         onToggleFavorite={toggleFavorite}
-        onClose={() => setDeskPanelOpen(false)}
-        anchorLeft={
-          deskFloatPos.x + (deskHorizontal ? deskOuterW : FLOAT_W) + 6
-        }
-        anchorTop={deskFloatPos.y}
+        onClose={closeGroupFlyout}
+        anchorLeft={openGroup.left}
+        anchorTop={openGroup.top}
       />
     )}
     {fullSheetOpen && (

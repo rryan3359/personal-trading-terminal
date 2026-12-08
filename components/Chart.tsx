@@ -87,6 +87,7 @@ import {
   type CrosshairController,
 } from '@/lib/chart-crosshair';
 import {
+  applyPriceAxisType,
   createChartEngine,
   type ChartEngine,
   type ReplayState,
@@ -1858,11 +1859,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   // setStyles is a recursive deep merge (klinecharts bundle merge()),
   // so this never clobbers the candle type or the tooltip showRule
   // set above. The background colour is not a Styles field — it lives
-  // on the container div (see the render below).
+  // on the container div (see the render below). The y-axis scale
+  // type is not a Styles field either — it is the axis `name`, so it
+  // goes through overrideYAxis (lib/chart-engine applyPriceAxisType);
+  // same-name calls are a no-op merge, so this is safe on every
+  // appearance change.
   useEffect(() => {
     const chart = engineRef.current?.getChart() ?? null;
     if (!chart) return;
     chart.setStyles(buildAppearanceStyles(appearance));
+    applyPriceAxisType(chart, appearance.yAxisType);
   }, [appearance]);
 
   // Stage B (parity pass): effective cursor mode. An armed tool
@@ -2799,6 +2805,23 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
             height: Math.abs(zoomRect.y2 - zoomRect.y1),
           }}
         />
+      )}
+      {/* Item 6 (TV 版面「浮水印」): a low-contrast DOM overlay
+          with the symbol name, centred over the chart. klinecharts
+          has no built-in watermark, so this is a plain div —
+          pointer-events-none, never intercepts a press, and it sits
+          under the legend / zoom rect (z-10). Empty custom text
+          falls back to the current symbol. */}
+      {appearance.watermarkShow && (
+        <div
+          aria-hidden
+          data-testid="chart-watermark"
+          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center overflow-hidden"
+        >
+          <span className="select-none whitespace-nowrap text-[11vw] font-bold tracking-wide text-white/[0.05] md:text-[84px]">
+            {appearance.watermarkText.trim() || symbol}
+          </span>
+        </div>
       )}
       <ChartLegend
         symbol={symbol}

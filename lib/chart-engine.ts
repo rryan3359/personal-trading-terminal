@@ -95,6 +95,7 @@ import {
 import {
   buildAppearanceStyles,
   type AppearanceSettings,
+  type YAxisType,
 } from '@/lib/chart-appearance';
 import type { CrosshairController } from '@/lib/chart-crosshair';
 import type { InteractionMode } from './chart-interaction-mode';
@@ -391,6 +392,33 @@ const NULL_ENGINE: ChartEngine = {
   isReplayPlaying: () => false,
   dispose: () => {},
 };
+
+/**
+ * Apply the appearance y-axis scale type to the candle pane's price
+ * axis (every y-axis there except the VOL axis). The type is the
+ * axis `name` — klinecharts registers 'normal' / 'percentage' /
+ * 'logarithm'; overrideYAxis recreates the axis widget only when
+ * the name actually changes, otherwise it just merges + lays out,
+ * so calling this on every appearance change is safe. A type switch
+ * recreates the axis, which drops a held manual price range
+ * (createRange) — the next drag re-applies it; acceptable for a
+ * settings change.
+ * Used at engine init (initialAppearance) and by Chart's appearance
+ * effect on later changes. The VOL axis is never touched (targeted
+ * by id, not by pane).
+ */
+export function applyPriceAxisType(chart: Chart, type: YAxisType): void {
+  const axis =
+    chart
+      .getYAxes({ paneId: CANDLE_PANE_ID })
+      .find((a) => a.id !== VOL_AXIS_ID) ?? null;
+  if (!axis) return;
+  chart.overrideYAxis({
+    id: axis.id,
+    paneId: CANDLE_PANE_ID,
+    name: type,
+  });
+}
 
 export function createChartEngine(
   container: HTMLDivElement,
@@ -1145,6 +1173,12 @@ export function createChartEngine(
   // otherwise land in the candle pane now that VOL is overlaid
   // there. Sub-pane (RSI/MACD) values stay visible via the legend.
   chart.setStyles({ indicator: { tooltip: { showRule: 'none' } } });
+
+  // Y-axis scale type from the saved appearance (item 6): the
+  // Styles object has no y-axis-type field, so it goes through
+  // overrideYAxis here; later changes go through Chart's
+  // appearance effect via the same helper.
+  applyPriceAxisType(chart, opts.initialAppearance.yAxisType);
 
   // Legend follows the crosshair (TradingView behaviour): while the
   // mouse hovers a candle the legend shows that candle; when the
