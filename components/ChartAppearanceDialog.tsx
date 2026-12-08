@@ -15,15 +15,12 @@
  * rest of the page UI is dark, a light chart would clash.
  *
  * Layout (item 6, TV parity): left nav tabs on desktop, a horizontal
- * tab row on mobile — 商品 (symbol) / 狀態列 (status bar = legend) /
- * 比例和線條 (scale & lines) / 版面 (layout + watermark). No
- * 交易 / 事件 / 快訊 tabs (the terminal has no trading feature) and
- * no 範本 dropdown / 取消-確認 (live apply is kept, per Ryan
- * 2026-12-08). The 狀態列 tab has no controls: every TV status-bar
- * field was excluded by Ryan (時區 / 收益率 / 前日收盤線 / 利益率 /
- * logo / 開市狀態 / 成交量 / 最後一天變化 / 買賣按鈕), and the
- * legend itself is fixed — the tab only states what the legend
- * shows, so the nav still matches TV.
+ * tab row on mobile — 商品 (symbol) / 比例和線條 (scale & lines) /
+ * 版面 (layout + watermark). No 交易 / 事件 / 快訊 tabs (the
+ * terminal has no trading feature) and no 範本 dropdown / 取消-確認
+ * (live apply is kept, per Ryan 2026-12-08). The 狀態列 tab was
+ * removed 2026-12-09 per Ryan （先刪掉）: it had no controls, only
+ * an explanatory note, and Ryan decided not to add legend options.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -50,11 +47,10 @@ const TEXT_INPUT =
   'w-full rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-base text-[#d1d4dc] outline-none focus:border-[#2962ff] placeholder:text-[#787b86]';
 const CHECK_ROW = 'flex cursor-pointer items-center gap-2 text-sm';
 
-type TabId = 'symbol' | 'status' | 'scale' | 'layout';
+type TabId = 'symbol' | 'scale' | 'layout';
 
 const TABS: { id: TabId; label: string }[] = [
   { id: 'symbol', label: '商品' },
-  { id: 'status', label: '狀態列' },
   { id: 'scale', label: '比例和線條' },
   { id: 'layout', label: '版面' },
 ];
@@ -300,17 +296,6 @@ export default function ChartAppearanceDialog({
                   {colorRow('candleUpBorderColor', '漲邊框')}
                   {colorRow('candleDownBorderColor', '跌邊框')}
                   {colorRow('areaLineColor', '線形圖線色')}
-                </Section>
-              </div>
-            )}
-
-            {tab === 'status' && (
-              <div className="space-y-4">
-                <Section title="狀態列（圖例）">
-                  <p className="text-xs leading-relaxed text-[#787b86]">
-                    狀態列目前固定顯示商品、週期、來源與
-                    OHLC（開／高／低／收）及指標數值，尚無可調整項目。
-                  </p>
                 </Section>
               </div>
             )}
