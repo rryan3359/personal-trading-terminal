@@ -135,6 +135,40 @@ export function drawingsChunkIndex(chunkKey: string): number | null {
   return Number.isInteger(n) && n >= 0 ? n : null;
 }
 
+/**
+ * Deleted-ids (tombstone) keys (2026-12-08, deletion propagation):
+ * one row per symbol, `drawings:${source}:${symbol}:deleted`,
+ * envelope data = the string[] of deleted overlay ids for that
+ * symbol. The merge unions the sets across devices and the merged
+ * drawings list is filtered by them — without this, the additive
+ * union merge re-adds a deleted drawing from the other device's
+ * copy on the next sync. A deleted key is NOT a drawings list key
+ * (its data is ids, not overlays), so it is deliberately excluded
+ * from isDrawingsListKey.
+ */
+export function isDrawingsDeletedKey(key: string): boolean {
+  if (!key.startsWith(DRAWINGS_SHARD_PREFIX)) return false;
+  const parts = key.slice(DRAWINGS_SHARD_PREFIX.length).split(':');
+  return (
+    parts.length === 3 &&
+    parts[0] !== '' &&
+    parts[1] !== '' &&
+    parts[2] === 'deleted'
+  );
+}
+
+/** Deleted-ids row key for one symbol-key (`${source}:${symbol}`). */
+export function drawingsDeletedKey(symbolKey: string): string {
+  return `${DRAWINGS_SHARD_PREFIX}${symbolKey}:deleted`;
+}
+
+/** The `${source}:${symbol}` part of a deleted key, or null. */
+export function drawingsDeletedSymbolKey(deletedKey: string): string | null {
+  if (!isDrawingsDeletedKey(deletedKey)) return null;
+  const rest = deletedKey.slice(DRAWINGS_SHARD_PREFIX.length);
+  return rest.slice(0, rest.lastIndexOf(':'));
+}
+
 /** The `${source}:${symbol}` for a shard or chunk key, or null. */
 export function drawingsListSymbolKey(key: string): string | null {
   return isDrawingsShardKey(key)
@@ -142,14 +176,15 @@ export function drawingsListSymbolKey(key: string): string | null {
     : drawingsChunkSymbolKey(key);
 }
 
-/** True for any key the push route accepts: a fixed doc key or a
- *  drawings shard / chunk key. The legacy `drawings` key is
- *  included (it is in SYNC_DOC_KEYS) so old stored rows keep
- *  validating. */
+/** True for any key the push route accepts: a fixed doc key, a
+ *  drawings shard / chunk key, or a drawings deleted-ids key. The
+ *  legacy `drawings` key is included (it is in SYNC_DOC_KEYS) so
+ *  old stored rows keep validating. */
 export function isSyncDocKey(key: string): boolean {
   return (
     (SYNC_DOC_KEYS as readonly string[]).includes(key) ||
-    isDrawingsListKey(key)
+    isDrawingsListKey(key) ||
+    isDrawingsDeletedKey(key)
   );
 }
 
@@ -406,6 +441,37 @@ export function mergeDrawingsShard(
   return mergeOverlayLists(cleanDrawingsList(local), cleanDrawingsList(remote));
 }
 
+/** Validate a deleted-ids set: deduped, non-empty strings only. */
+export function cleanDeletedIds(v: unknown): string[] {
+  return cleanStringArray(v);
+}
+
+/**
+ * Merge two deleted-ids sets: plain union (deduped, local order
+ * first). A tombstone is never dropped by the merge — once any
+ * device has deleted an overlay, every device must keep filtering
+ * it out, or the other device's copy resurrects it.
+ */
+export function mergeDeletedIds(local: unknown, remote: unknown): string[] {
+  return unionStrings(cleanDeletedIds(local), cleanDeletedIds(remote));
+}
+
+/**
+ * Remove from an overlay list any overlay whose id is in the
+ * deleted set. The filter is by id, NOT by geometry: a genuinely
+ * new drawing with the same geometry gets a fresh id, so it is
+ * never caught by a tombstone for the old one. Returns the input
+ * list unchanged (same reference) when the set is empty.
+ */
+export function filterDeletedOverlays(
+  list: SavedOverlay[],
+  deletedIds: string[],
+): SavedOverlay[] {
+  if (deletedIds.length === 0) return list;
+  const dead = new Set(deletedIds);
+  return list.filter((o) => !dead.has(o.id));
+}
+
 /**
  * Drawings merge: per symbol-key union, reusing the app's own
  * mergeOverlayLists (same-id + same fingerprint skips, same-id +
@@ -612,6 +678,17 @@ export function mergeSyncDoc(
   if (local === null) return remote;
   if (remote === null) return local;
   const updated_at = Math.max(local.updated_at, remote.updated_at);
+  // Deleted-ids (tombstone) key: union of the two id sets. The
+  // drawings lists themselves are filtered by the merged set in
+  // the sync engine and the server push route (mergeSyncDoc sees
+  // one key at a time, so the cross-key filter lives there).
+  if (isDrawingsDeletedKey(key)) {
+    return {
+      v: 1,
+      updated_at,
+      data: mergeDeletedIds(local.data, remote.data),
+    };
+  }
   // Drawings shard or chunk: overlay-list union for one symbol
   // (or one slice of a symbol).
   if (isDrawingsListKey(key)) {

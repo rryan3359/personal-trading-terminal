@@ -33,6 +33,12 @@ export const STORAGE_KEYS = {
   watchlists: 'ptt:watchlists-v1',
   drawings: 'ptt:drawings',
   drawingsVersion: 'ptt:drawings-version',
+  /** Deleted overlay ids per symbol-key — the tombstones that make
+   *  deletions propagate across devices (see lib/sync-merge.ts).
+   *  The sync merge is an additive union, so without them a drawing
+   *  deleted on one device is re-added from the other device's copy
+   *  on the next sync (the server still holds it). */
+  drawingsDeleted: 'ptt:drawings-deleted',
   indicators: 'ptt:indicators',
   lastSymbol: 'ptt:last-symbol',
   lastInterval: 'ptt:last-interval',
@@ -457,6 +463,69 @@ export function loadDrawingsStore(): DrawingsStore {
 
 export function saveDrawingsStore(store: DrawingsStore): void {
   saveJSON(STORAGE_KEYS.drawings, store);
+}
+
+/**
+ * Deleted overlay ids, keyed by `${source}:${symbol}` (v4). The
+ * tombstones that make deletions propagate: the sync merge is an
+ * additive union, so without them a drawing deleted on one device
+ * is re-added from the other device's copy on the next sync (the
+ * server still holds it). When the user deletes an overlay, its id
+ * is appended here; the sync merge unions the sets across devices
+ * and filters the merged drawings list by them (lib/sync-merge.ts
+ * filterDeletedOverlays, lib/sync-engine.ts, and the server push
+ * route all apply the same rule).
+ *
+ * The set is append-only and deliberately NOT pruned: an id may
+ * only be dropped once it is absent from every drawings list any
+ * device has seen, and a device that has not synced yet could
+ * still hold the overlay — dropping the tombstone early would let
+ * that device resurrect it. Each id is ~25 bytes, so even 1,000
+ * deletions are ~25KB, far under the 256KB per-doc cap; the set
+ * stays small for a single user. A genuinely new drawing with the
+ * same geometry gets a fresh id, so it is never caught by a
+ * tombstone for the old one.
+ *
+ * Known limitation: undoing a deletion does not remove the
+ * tombstone (the union merge cannot express "un-delete"), so a
+ * drawing restored by undo disappears again on the next sync.
+ * Re-drawing the same line works — it gets a fresh id.
+ */
+export type DeletedDrawingsStore = Record<string, string[]>;
+
+export function loadDeletedDrawings(): DeletedDrawingsStore {
+  return loadJSON<DeletedDrawingsStore>(STORAGE_KEYS.drawingsDeleted, {});
+}
+
+export function saveDeletedDrawings(store: DeletedDrawingsStore): void {
+  saveJSON(STORAGE_KEYS.drawingsDeleted, store);
+}
+
+/**
+ * Record overlay ids as deleted for one symbol-key. Appends to the
+ * symbol's tombstone set (deduped). Called by the user-facing
+ * delete paths in lib/drawing-controller.ts; the sync engine picks
+ * the set up and syncs it as `drawings:<source>:<symbol>:deleted`.
+ */
+export function recordDeletedDrawingIds(
+  symbolKey: string,
+  ids: string[],
+): void {
+  if (ids.length === 0) return;
+  const store = loadDeletedDrawings();
+  const cur = store[symbolKey] ?? [];
+  const seen = new Set(cur);
+  let changed = false;
+  for (const id of ids) {
+    if (typeof id !== 'string' || id === '' || seen.has(id)) continue;
+    seen.add(id);
+    cur.push(id);
+    changed = true;
+  }
+  if (changed) {
+    store[symbolKey] = cur;
+    saveDeletedDrawings(store);
+  }
 }
 
 /**

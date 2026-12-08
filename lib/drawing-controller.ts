@@ -169,6 +169,7 @@ import {
   drawingsKey,
   loadDrawingsStore,
   newOverlayId,
+  recordDeletedDrawingIds,
   saveDrawingsStore,
   saveLastOverlayStyleForTool,
   saveLastPositionInputs,
@@ -4306,6 +4307,10 @@ export function createDrawingController(
     pushHistory();
     // groupId removes the main line and its text annotation together.
     chart.removeOverlay({ groupId: cur.id });
+    // Deletion propagation (tombstone): record the id so the sync
+    // merge filters it out on every device instead of re-adding it
+    // from the server copy on the next sync.
+    recordDeletedDrawingIds(storeKeyFor(deps.getSymbol()), [cur.id]);
     // Stage C: the primary is gone — the multi-selection falls back
     // to its last remaining member, or clears entirely.
     deps.multiSelect?.remove(cur.id);
@@ -4897,6 +4902,10 @@ export function createDrawingController(
     } else {
       patchStoredOverlay(id, () => null);
     }
+    // Deletion propagation (tombstone): record the id so the sync
+    // merge filters it out on every device instead of re-adding it
+    // from the server copy on the next sync.
+    recordDeletedDrawingIds(storeKeyFor(deps.getSymbol()), [id]);
     // Stage C: keep the multi-selection in sync (same fallback as
     // deleteSelected: last remaining member, or clear).
     deps.multiSelect?.remove(id);
@@ -4965,7 +4974,13 @@ export function createDrawingController(
       action === 'delete' &&
       selectedRef.current !== null &&
       ids.includes(selectedRef.current.id);
-    if (action === 'delete') deps.multiSelect?.removeMany(ids);
+    if (action === 'delete') {
+      // Deletion propagation (tombstones): record every id (live
+      // and stored-only) so the sync merge filters them out on
+      // every device instead of re-adding them from the server.
+      recordDeletedDrawingIds(storeKeyFor(deps.getSymbol()), ids);
+      deps.multiSelect?.removeMany(ids);
+    }
     if (selectedDeleted) {
       // Stage C: fall back to the multi-selection's last remaining
       // member instead of clearing the selection outright.
@@ -4996,6 +5011,9 @@ export function createDrawingController(
       const live = chart.getOverlays({ id })[0];
       if (live) chart.removeOverlay({ groupId: id });
     }
+    // Deletion propagation (tombstones): record every id so the
+    // sync merge filters them out on every device.
+    recordDeletedDrawingIds(storeKeyFor(deps.getSymbol()), ids);
     deps.multiSelect?.removeMany(ids);
     const cur = selectedRef.current;
     if (cur && ids.includes(cur.id)) {

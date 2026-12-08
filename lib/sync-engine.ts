@@ -24,10 +24,13 @@
 import { normalizeAppearance } from '@/lib/chart-appearance';
 import {
   getChartAppearance,
+  loadDeletedDrawings,
   loadDrawingsStore,
   saveChartAppearance,
+  saveDeletedDrawings,
   saveDrawingsStore,
   STORAGE_KEYS,
+  type DeletedDrawingsStore,
 } from '@/lib/store';
 import {
   loadWatchlists,
@@ -35,15 +38,20 @@ import {
   saveWatchlists,
 } from '@/lib/watchlists';
 import {
+  cleanDeletedIds,
   cleanDrawingsStore,
   cleanFavorites,
   cleanToolbar,
   drawingsChunkIndex,
+  drawingsDeletedKey,
+  drawingsDeletedSymbolKey,
   drawingsListSymbolKey,
+  filterDeletedOverlays,
   hashValue,
   isDrawingsChunkKey,
   isSyncEnvelope,
   makeEnvelope,
+  mergeDeletedIds,
   mergeDrawingsShard,
   mergeDrawingsSymbolLists,
   mergeSyncDoc,
@@ -589,17 +597,21 @@ export class SyncEngine {
       // Drawings: per-symbol merge. A symbol's data is one shard
       // row when it fits, or chunk rows when it does not. The symbol
       // set is the union of local keys, server keys, and legacy-row
-      // symbols. For each symbol, the local rows, the server rows,
-      // and the legacy list are unioned into one list (never drops
-      // an overlay), then re-split into rows for the push.
+      // symbols — including symbols that only have a deleted-ids
+      // doc (all of their drawings were deleted). For each symbol,
+      // the local rows, the server rows, and the legacy list are
+      // unioned into one list (never drops an overlay), then
+      // re-split into rows for the push.
       if (!drawingsSkipped) {
         const symbols = new Set<string>();
         for (const key of Object.keys(local)) {
-          const s = drawingsListSymbolKey(key);
+          const s =
+            drawingsListSymbolKey(key) ?? drawingsDeletedSymbolKey(key);
           if (s !== null) symbols.add(s);
         }
         for (const key of Object.keys(serverEnvs)) {
-          const s = drawingsListSymbolKey(key);
+          const s =
+            drawingsListSymbolKey(key) ?? drawingsDeletedSymbolKey(key);
           if (s !== null) symbols.add(s);
         }
         for (const symbolKey of Object.keys(legacyStore)) {
@@ -607,6 +619,7 @@ export class SyncEngine {
         }
 
         const mergedDrawings: DrawingsStore = {};
+        const mergedDeleted: DeletedDrawingsStore = {};
         let drawingsChanged = false;
         for (const symbolKey of symbols) {
           const localList = mergeDrawingsSymbolLists(
@@ -620,6 +633,46 @@ export class SyncEngine {
           const legacyList = legacyStore[symbolKey];
           if (legacyList !== undefined) {
             mergedList = mergeDrawingsShard(mergedList, legacyList);
+          }
+          // Deletion propagation (tombstones): union the
+          // deleted-ids sets (local + server) and drop any overlay
+          // whose id is in the merged set — without this, the
+          // additive union above re-adds a drawing deleted on
+          // another device, because the server still holds it. The
+          // filter is by id, so a genuinely new drawing with the
+          // same geometry (fresh id) is kept.
+          const deletedKey = drawingsDeletedKey(symbolKey);
+          const localDeletedEnv = local[deletedKey];
+          const serverDeletedEnv = serverEnvs[deletedKey] ?? null;
+          const localDeleted =
+            localDeletedEnv !== undefined &&
+            localDeletedEnv !== null &&
+            localDeletedEnv !== 'skip'
+              ? cleanDeletedIds(localDeletedEnv.data)
+              : [];
+          const serverDeleted =
+            serverDeletedEnv !== null
+              ? cleanDeletedIds(serverDeletedEnv.data)
+              : [];
+          const mergedDeletedIds = mergeDeletedIds(
+            localDeleted,
+            serverDeleted,
+          );
+          mergedList = filterDeletedOverlays(mergedList, mergedDeletedIds);
+          if (mergedDeletedIds.length > 0) {
+            mergedDeleted[symbolKey] = mergedDeletedIds;
+            const deletedUpdatedAt = Math.max(
+              localDeletedEnv !== undefined &&
+                localDeletedEnv !== null &&
+                localDeletedEnv !== 'skip'
+                ? localDeletedEnv.updated_at
+                : 0,
+              serverDeletedEnv?.updated_at ?? 0,
+            );
+            merged[deletedKey] = makeEnvelope(
+              mergedDeletedIds,
+              deletedUpdatedAt,
+            );
           }
           const updatedAt = Math.max(
             drawingsSymbolUpdatedAt(local, symbolKey),
@@ -636,13 +689,15 @@ export class SyncEngine {
             drawingsSymbolDocLists(local, symbolKey).length > 0;
           if (
             !hasLocalDocs ||
-            hashValue(mergedList) !== hashValue(localList)
+            hashValue(mergedList) !== hashValue(localList) ||
+            hashValue(mergedDeletedIds) !== hashValue(localDeleted)
           ) {
             drawingsChanged = true;
           }
         }
         if (drawingsChanged) {
           writeLocalDoc('drawings', mergedDrawings);
+          saveDeletedDrawings(mergedDeleted);
           applied.push('drawings');
         }
       }
@@ -772,7 +827,8 @@ export class SyncEngine {
 }
 
 function readLocalEnvelopes(meta: SyncMeta): {
-  /** Flat map: fixed doc keys + per-symbol drawings shard keys. */
+  /** Flat map: fixed doc keys + per-symbol drawings shard keys +
+   *  per-symbol deleted-ids keys. */
   docs: Record<string, LocalEnvelope>;
   /** True when the local drawings JSON is corrupt (all drawing
    *  shards are skipped that cycle). */
@@ -784,6 +840,18 @@ function readLocalEnvelopes(meta: SyncMeta): {
   }
   const { shards, skipped } = readLocalDrawingShards(meta);
   for (const [k, v] of Object.entries(shards)) docs[k] = v;
+  // Deleted-ids (tombstone) docs, one per symbol with a non-empty
+  // set. Read from the separate localStorage key (independent of
+  // the drawings JSON, so a corrupt drawings store does not block
+  // tombstone sync — and a tombstone must keep syncing even after
+  // its symbol's drawings list is empty).
+  const deletedStore = loadDeletedDrawings();
+  for (const [symbolKey, ids] of Object.entries(deletedStore)) {
+    if (ids.length === 0) continue;
+    const docKey = drawingsDeletedKey(symbolKey);
+    const entry = meta[docKey];
+    docs[docKey] = makeEnvelope([...ids], stampFor(hashValue(ids), entry));
+  }
   return { docs, drawingsSkipped: skipped };
 }
 

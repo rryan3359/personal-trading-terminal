@@ -16,7 +16,11 @@
  * key is the legacy single-document format and is still accepted
  * + merged for back-compat, but no client writes it anymore
  * (2026-12-07, push 413 root fix: the single drawings doc grew
- * past 256KB).
+ * past 256KB). Deleted-ids (tombstone) keys
+ * (`drawings:${source}:${symbol}:deleted`) are also accepted: the
+ * server merges their id sets, then filters every drawings doc
+ * for the symbol by the merged set, so a deleted drawing actually
+ * leaves the stored rows (2026-12-08, deletion propagation).
  *
  * Auth is the proxy (ptt_session HMAC cookie), same as /api/sync/pull.
  *
@@ -38,6 +42,11 @@ import {
   upsertSyncDocs,
 } from '@/lib/sync-server';
 import {
+  cleanDeletedIds,
+  cleanDrawingsList,
+  drawingsDeletedSymbolKey,
+  drawingsListSymbolKey,
+  filterDeletedOverlays,
   isSyncDocKey,
   isSyncEnvelope,
   mergeSyncDoc,
@@ -108,6 +117,51 @@ export async function POST(request: NextRequest) {
     const merged: Record<string, SyncEnvelope> = {};
     for (const [key, env] of Object.entries(incoming)) {
       merged[key] = mergeSyncDoc(key, env, stored[key] ?? null) ?? env;
+    }
+    // Deletion reconciliation (2026-12-08): a drawings shard/chunk
+    // merged by union can still hold an overlay another device
+    // deleted — the deleted-ids doc for the symbol carries the
+    // tombstone, but the per-key merge above never sees it. After
+    // the per-key merges, filter every drawings doc for each symbol
+    // by that symbol's merged deleted set, so the stored rows
+    // actually drop deleted overlays instead of keeping them
+    // forever (and re-adding them to any device that pulls). This
+    // also covers stored drawings docs that were not in this batch
+    // — e.g. the tombstone arrived in a later batch than the shard,
+    // or the client pushes in <=800KB batches — by filtering and
+    // upserting them here too.
+    const deletedBySymbol = new Map<string, string[]>();
+    for (const [key, env] of Object.entries(merged)) {
+      const s = drawingsDeletedSymbolKey(key);
+      if (s !== null) deletedBySymbol.set(s, cleanDeletedIds(env.data));
+    }
+    for (const [key, env] of Object.entries(stored)) {
+      const s = drawingsDeletedSymbolKey(key);
+      if (s !== null && !deletedBySymbol.has(s) && env !== null) {
+        deletedBySymbol.set(s, cleanDeletedIds(env.data));
+      }
+    }
+    for (const [symbolKey, deletedIds] of deletedBySymbol) {
+      if (deletedIds.length === 0) continue;
+      const filterDoc = (
+        key: string,
+        env: SyncEnvelope,
+      ): SyncEnvelope | null => {
+        if (drawingsListSymbolKey(key) !== symbolKey) return null;
+        const list = cleanDrawingsList(env.data);
+        const filtered = filterDeletedOverlays(list, deletedIds);
+        if (filtered.length === list.length) return null;
+        return { v: 1, updated_at: env.updated_at, data: filtered };
+      };
+      for (const [key, env] of Object.entries(merged)) {
+        const f = filterDoc(key, env);
+        if (f !== null) merged[key] = f;
+      }
+      for (const [key, env] of Object.entries(stored)) {
+        if (env === null || key in merged) continue;
+        const f = filterDoc(key, env);
+        if (f !== null) merged[key] = f;
+      }
     }
     const saved = await upsertSyncDocs(merged);
     return NextResponse.json({ docs: saved });
