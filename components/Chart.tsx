@@ -1934,6 +1934,37 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   // timestamp: the click that completes a measure draw
   // (measureJustDrawnRef) must not dismiss the measure it just
   // created — at that moment mode is already Idle.
+  /** Right-click cancels an armed drawing tool instead of opening
+   *  the menu (Ryan 2026-12-08: after selecting a tool, right-click
+   *  deselects it). No menu pops up: the quick cancel gesture must
+   *  not be interrupted by it. With no tool armed (and no draw in
+   *  progress) the menu opens exactly as before.
+   *
+   *  Mid-draw right-click cancels the whole draw (the unfinished
+   *  overlay is discarded) AND disarms the tool — one gesture back
+   *  to a clean state. Deliberately NOT Esc's finishDrawing for
+   *  path/pen: right-click is a cancel gesture, finishing would
+   *  create an object instead of cancelling.
+   *
+   *  Touch long-press keeps the menu (mobile is out of scope): a
+   *  touch press is still down when its contextmenu fires, so
+   *  touchTapStartRef is non-null exactly then; a mouse right-click
+   *  never sets it. */
+  const handleContainerContextMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (touchTapStartRef.current === null) {
+      if (
+        activeToolRef.current !== null ||
+        drawingController.getDrawingId() !== null
+      ) {
+        e.preventDefault();
+        drawingController.cancelDrawing();
+        onToolDoneRef.current();
+        return;
+      }
+    }
+    contextMenuController.handleContainerContextMenu(e);
+  };
+
   const handleContainerClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     // Stage D: the click that ends a zoom drag must not select /
     // deselect anything. The window click capture normally swallows
@@ -2738,7 +2769,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       <div
         ref={containerRef}
         onClick={handleContainerClick}
-        onContextMenu={contextMenuController.handleContainerContextMenu}
+        onContextMenu={handleContainerContextMenu}
         onPointerDown={onContainerPointerDown}
         onPointerUp={onContainerPointerUp}
         onPointerMove={handleContainerPointerMove}
