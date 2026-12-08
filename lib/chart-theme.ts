@@ -818,7 +818,11 @@ export function markRayDragEnd(id: string): number | null {
  * click selection (p0->p1 segment only) covers the visible ray.
  * verbatim: the ray figure (anchor to the pane edge), the
  * vertical-only body drag (both points' values follow the pointer)
- * and the default point figures (anchor dot). A saved ray whose
+ * and a p0-only anchor handle (rayLine pattern — the library's
+ * default points draw one dot per coordinate, so they are off).
+ * No X-axis figures: the direction point's date is anchor+100
+ * bars, not a real date, so its axis label and the p0->p1 range
+ * rect are noise. A saved ray whose
  * direction point sits LEFT of its anchor keeps extending left —
  * the old two-click direction is preserved, not flipped.
  */
@@ -830,10 +834,19 @@ export function registerHorizontalRayOverlay(): void {
     name: 'horizontalRayLine',
     onRightClick: preventOverlayRightClickDelete,
     totalStep: 2,
-    needDefaultPointFigure: true,
-    needDefaultXAxisFigure: true,
+    // 2026-12-08 (Ryan: ray shows two dots + bottom red box):
+    // needDefaultPointFigure off — the library draws one big dot
+    // per coordinate and cannot be limited to p0, so the anchor
+    // handle is drawn by hand below (rayLine pattern, p0 only).
+    // needDefaultXAxisFigure off — the library draws one date
+    // label per point plus a rect spanning them on the time axis;
+    // the direction point's date is anchor+100 bars (not real),
+    // so both the labels and the rect are noise. The Y-axis price
+    // label stays (both points share the price, so it is one).
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ coordinates, bounding, overlay }) => {
+    createPointFigures: ({ chart, coordinates, bounding, overlay }) => {
       if (coordinates.length < 1) return [];
       // G2 baseline: remember the rendered anchor/direction
       // timestamps so the drag hook can tell how far the anchor
@@ -870,6 +883,20 @@ export function registerHorizontalRayOverlay(): void {
             coordinates: [anchor, { x: endX, y: anchor.y }],
           },
         },
+        // p0-only anchor handle, shared with rayLine
+        // (rayLinePointFigures: white ring r=6 + line-coloured
+        // centre r=5 + transparent r=13 hit circle keyed
+        // `overlay_figure_point_0`, which is what the controller
+        // recognises as a point drag for markRayDragStart). The
+        // direction point gets no handle and can never be grabbed.
+        // A handle press routes through eventPressedOtherMove
+        // (rigid translate of both points), so the p0->p1 offset
+        // is preserved and the ray can never flip; the G2 hook in
+        // performEventPressedMove only runs for default-point
+        // presses and dialog/restore overrides now. The handle
+        // goes last so its hit circle wins the library's
+        // reverse-order hit test over the line itself.
+        ...rayLinePointFigures(chart, overlay, coordinates),
       ] as never;
     },
     performEventPressedMove: ({ points, performPoint }) => {
