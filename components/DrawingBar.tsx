@@ -4,18 +4,29 @@
  * DrawingBar.tsx — drawing toolbar (TradingView-style).
  *
  * Desktop (>=md): a FIXED left rail (TV UI parity batch 2, item 4 —
- * Ryan 2026-12-08, overturning the 2026-11-28 floating-bar decision).
- * The rail is in-flow (40px wide, the chart row reserves its width),
- * never floats over the chart: cursor button on top, then the
- * starred favorites, then one button per tool group (11 groups,
- * 46 tools), then magnet / Keep drawing / hide-all / lock-all /
- * zoom / clear, with the round undo button at the bottom. Each
- * group button shows that group's last-used tool (persisted
- * `ptt:last-used-tools`, default = the group's first tool); its
- * small bottom-right triangle opens a small flyout at the rail's
- * right with that group's tools (star to favorite, same pick /
- * double-click-continuous behaviour as the old panel). No grip,
- * no drag, no direction toggle on desktop.
+ * Ryan 2026-12-08, overturning the 2026-11-28 floating-bar decision;
+ * reordered to TV rail order 2026-12-09) PLUS a horizontal floating
+ * favorites bar at the bottom (Ryan 2026-12-09 — restored alongside
+ * the rail, not instead of it). The rail is in-flow (40px wide, the
+ * chart row reserves its width), never floats over the chart: cursor
+ * button on top, then one button per tool group (6 TV-ordered
+ * groups, 46 tools, flyouts with TV-style section headers), then
+ * Measure + Zoom, then magnet / Keep drawing / lock-all / hide-all /
+ * clear, with the round undo button and the favorites star at the
+ * bottom. Each group button shows that group's last-used tool
+ * (persisted `ptt:last-used-tools`, default = the group's first
+ * tool); its small bottom-right triangle opens a small flyout at
+ * the rail's right with that group's tools (star to favorite, same
+ * pick / double-click-continuous behaviour as the old panel). The
+ * rail star toggles the floating favorites bar. No grip, no drag,
+ * no direction toggle on the rail itself.
+ *
+ * The desktop floating favorites bar (TV bottom bar): horizontal
+ * row of the starred tools in group order (or the 3 defaults when
+ * nothing is starred yet), draggable from anywhere on the bar,
+ * position in `ptt:desktop-favorites-pos`, visibility in
+ * `ptt:desktop-favorites-visible` (default on, toggled by the rail
+ * star). Desktop only (`hidden md:flex`).
  *
  * Mobile (<md): the draggable floating favorites bar is untouched
  * (grip, drag, position in `ptt:mobile-tools-pos`, in-bar undo/redo,
@@ -32,8 +43,8 @@
  * same place) drive the rail group buttons' icons: Stage D had
  * removed the writes when the fixed rail went away; item 4
  * restores them because the rail is back.
- * The favorites list is shared between the desktop rail and the
- * mobile bar (one state); both show them in group order.
+ * The favorites list is shared between the desktop floating bar
+ * and the mobile bar (one state); both show them in group order.
  *
  * The full tool list: mobile uses the bottom sheet below, desktop
  * uses one small flyout per group (GroupFlyout), each tool with a
@@ -90,25 +101,78 @@ const hotkeyTitle = (id: DrawingTool, label: string): string => {
   return hk ? `${label}（${hk}）` : label;
 };
 
-/** Logical groups for the toolbar, in display order (MASTER TASK §4.2).
- *  Cursor & selection is the separate cursor button above, not a
- *  TOOL_GROUPS entry — so cursor + these 11 groups = 12 groups.
+/** Logical groups for the toolbar, in display order — TradingView
+ *  rail order (Ryan 2026-12-09, video walkthrough). Cursor &
+ *  selection is the separate cursor button above, not a
+ *  TOOL_GROUPS entry — so cursor + these 6 groups = 7 groups.
+ *  TV merges lines + channels + pitchfork into one 趨勢線 flyout
+ *  (sections 線／通道／分叉線), fib + Gann into one flyout, and
+ *  positions + ranges into one 預測和測量 flyout; the brush
+ *  (徒手畫) lives in TV's 幾何形狀 flyout, not in 文字和註解.
  *  49 of the 52 tools are in exactly one group; the 3 vertical-line
  *  tools (see TOOLBAR_HIDDEN_TOOLS) are registered but hidden from
  *  the toolbar per Ryan's decision, so they are in no group. Tool
- *  ids and registration are untouched. */
-const TOOL_GROUPS: Array<{ title: string; ids: DrawingTool[] }> = [
-  { title: '趨勢線', ids: ['segment', 'straightLine', 'rayLine', 'crossLine'] },
-  { title: '水平線', ids: ['horizontalStraightLine', 'horizontalRayLine', 'horizontalSegment', 'priceLine'] },
-  { title: '通道', ids: ['parallelStraightLine', 'priceChannelLine', 'fibChannel'] },
-  { title: '斐波那契', ids: ['fibonacciRetracement', 'fibTimeZones', 'fibFan', 'fibArc', 'fibSpiral', 'fibWedge'] },
-  { title: 'Gann', ids: ['gannFan', 'gannSquare', 'gannBox'] },
-  { title: 'Pitchfork', ids: ['pitchfork', 'schiffPitchfork', 'modifiedSchiffPitchfork', 'insidePitchfork'] },
-  { title: '幾何圖形', ids: ['rectangle', 'ellipse', 'triangle', 'arc', 'curve', 'arrow', 'path', 'pen'] },
-  { title: '形態', ids: ['headShoulders', 'elliottImpulse', 'elliottCorrection', 'abcdPattern', 'xabcdPattern', 'threeDrives'] },
-  { title: '文字與註解', ids: ['brush', 'textAnnotation', 'simpleTag'] },
-  { title: '預測和測量', ids: ['measure', 'dateRange', 'priceRange', 'datePriceRange', 'infoLine', 'trendAngle'] },
-  { title: '部位', ids: ['longPosition', 'shortPosition'] },
+ *  ids and registration are untouched. `sections` drives the
+ *  flyout's section headers (TV style); `ids` stays the flat
+ *  membership list (last-used, sort-by-group, sheet tabs). */
+const TOOL_GROUPS: Array<{
+  title: string;
+  ids: DrawingTool[];
+  sections?: Array<{ label: string; ids: DrawingTool[] }>;
+}> = [
+  {
+    title: '趨勢線',
+    ids: [
+      'segment', 'rayLine', 'infoLine', 'straightLine', 'trendAngle',
+      'horizontalStraightLine', 'horizontalRayLine', 'horizontalSegment',
+      'priceLine', 'crossLine',
+      'parallelStraightLine', 'priceChannelLine',
+      'pitchfork', 'schiffPitchfork', 'modifiedSchiffPitchfork', 'insidePitchfork',
+    ],
+    sections: [
+      { label: '線', ids: ['segment', 'rayLine', 'infoLine', 'straightLine', 'trendAngle', 'horizontalStraightLine', 'horizontalRayLine', 'horizontalSegment', 'priceLine', 'crossLine'] },
+      { label: '通道', ids: ['parallelStraightLine', 'priceChannelLine'] },
+      { label: '分叉線', ids: ['pitchfork', 'schiffPitchfork', 'modifiedSchiffPitchfork', 'insidePitchfork'] },
+    ],
+  },
+  {
+    title: '斐波那契／江恩',
+    ids: [
+      'fibonacciRetracement', 'fibChannel', 'fibTimeZones', 'fibFan',
+      'fibArc', 'fibSpiral', 'fibWedge',
+      'gannBox', 'gannSquare', 'gannFan',
+    ],
+    sections: [
+      { label: '斐波那契', ids: ['fibonacciRetracement', 'fibChannel', 'fibTimeZones', 'fibFan', 'fibArc', 'fibSpiral', 'fibWedge'] },
+      { label: '江恩', ids: ['gannBox', 'gannSquare', 'gannFan'] },
+    ],
+  },
+  {
+    title: '形態',
+    ids: ['xabcdPattern', 'headShoulders', 'abcdPattern', 'threeDrives', 'elliottImpulse', 'elliottCorrection'],
+    sections: [
+      { label: '圖表形態', ids: ['xabcdPattern', 'headShoulders', 'abcdPattern', 'threeDrives'] },
+      { label: '艾略特波浪', ids: ['elliottImpulse', 'elliottCorrection'] },
+    ],
+  },
+  {
+    title: '預測和測量',
+    ids: ['longPosition', 'shortPosition', 'priceRange', 'dateRange', 'datePriceRange', 'measure'],
+    sections: [
+      { label: '預測', ids: ['longPosition', 'shortPosition'] },
+      { label: '測量', ids: ['priceRange', 'dateRange', 'datePriceRange', 'measure'] },
+    ],
+  },
+  {
+    title: '幾何形狀',
+    ids: ['brush', 'pen', 'arrow', 'rectangle', 'path', 'ellipse', 'triangle', 'arc', 'curve'],
+    sections: [
+      { label: '筆刷', ids: ['brush', 'pen'] },
+      { label: '箭頭', ids: ['arrow'] },
+      { label: '形狀', ids: ['rectangle', 'path', 'ellipse', 'triangle', 'arc', 'curve'] },
+    ],
+  },
+  { title: '文字和註解', ids: ['textAnnotation', 'simpleTag'] },
 ];
 const TOOL_BY_ID = new Map(DRAWING_TOOLS.map((t) => [t.id, t]));
 
@@ -891,6 +955,68 @@ function saveFloatingToolsPos(p: { x: number; y: number }): void {
   }
 }
 
+/** Desktop floating favorites bar (TV bottom bar, Ryan 2026-12-09):
+ *  horizontal, draggable, bottom area, coexists with the fixed
+ *  left rail. Position + visibility persist in localStorage
+ *  (local only — not synced; the old Batch-2-deleted desktop
+ *  position key is not reused). */
+const DESK_FAV_POS_KEY = 'ptt:desktop-favorites-pos';
+const DESK_FAV_VISIBLE_KEY = 'ptt:desktop-favorites-visible';
+
+function loadDeskFavPos(): { x: number; y: number } | null {
+  try {
+    const raw = window.localStorage.getItem(DESK_FAV_POS_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as { x?: unknown; y?: unknown };
+    if (typeof p.x !== 'number' || typeof p.y !== 'number') return null;
+    return { x: p.x, y: p.y };
+  } catch {
+    return null;
+  }
+}
+
+function saveDeskFavPos(p: { x: number; y: number }): void {
+  try {
+    window.localStorage.setItem(DESK_FAV_POS_KEY, JSON.stringify(p));
+  } catch {
+    // Storage full / unavailable — non-fatal.
+  }
+}
+
+function loadDeskFavVisible(): boolean {
+  try {
+    return window.localStorage.getItem(DESK_FAV_VISIBLE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+function saveDeskFavVisible(v: boolean): void {
+  try {
+    window.localStorage.setItem(DESK_FAV_VISIBLE_KEY, v ? '1' : '0');
+  } catch {
+    // Storage full / unavailable — non-fatal.
+  }
+}
+
+/** Clamp the desktop favorites bar into the viewport. Width/height
+ *  aware (0 = not measured yet → the 360×40 estimate). Returns the
+ *  same object when nothing changed, so re-clamp effects never
+ *  loop. */
+function clampDeskFavPos(
+  p: { x: number; y: number },
+  barW = 0,
+  barH = 0,
+): { x: number; y: number } {
+  const w = barW > 0 ? barW : 360;
+  const h = barH > 0 ? barH : 40;
+  const next = {
+    x: Math.min(Math.max(0, p.x), Math.max(0, window.innerWidth - w)),
+    y: Math.min(Math.max(0, p.y), Math.max(0, window.innerHeight - h - 8)),
+  };
+  return next.x === p.x && next.y === p.y ? p : next;
+}
+
 /** Clamp a floating-bar position into the viewport (keeps the bar
  *  fully visible and clear of the bottom stack). Height-aware
  *  (2026-12-04 fix: the old clamp only limited the bar's TOP to
@@ -971,12 +1097,12 @@ function usePendingPick() {
  *  toolbar groups. TOOL_GROUPS itself is untouched. */
 const SHEET_TAB_DEFS: Array<{ id: string; label: string; titles: string[] }> = [
   { id: 'favorites', label: '收藏', titles: [] },
-  { id: 'trend', label: '趨勢線工具', titles: ['趨勢線', '水平線', '通道', 'Pitchfork'] },
-  { id: 'fib-gann', label: '江恩和斐波那契', titles: ['斐波那契', 'Gann'] },
+  { id: 'trend', label: '趨勢線工具', titles: ['趨勢線'] },
+  { id: 'fib-gann', label: '江恩和斐波那契', titles: ['斐波那契／江恩'] },
   { id: 'patterns', label: '形態', titles: ['形態'] },
-  { id: 'forecast', label: '預測和測量', titles: ['預測和測量', '部位'] },
-  { id: 'geometry', label: '幾何圖形', titles: ['幾何圖形'] },
-  { id: 'annotation', label: '註解', titles: ['文字與註解'] },
+  { id: 'forecast', label: '預測和測量', titles: ['預測和測量'] },
+  { id: 'geometry', label: '幾何形狀', titles: ['幾何形狀'] },
+  { id: 'annotation', label: '註解', titles: ['文字和註解'] },
 ];
 
 function sheetTabToolIds(tabId: string, favorites: DrawingTool[]): DrawingTool[] {
@@ -1252,7 +1378,11 @@ function GroupFlyout({
   anchorTop,
 }: {
   groupIndex: number;
-  group: { title: string; ids: DrawingTool[] };
+  group: {
+    title: string;
+    ids: DrawingTool[];
+    sections?: Array<{ label: string; ids: DrawingTool[] }>;
+  };
   favorites: DrawingTool[];
   activeTool: DrawingTool | null;
   onSelect: (tool: DrawingTool, continuous: boolean) => void;
@@ -1309,6 +1439,64 @@ function GroupFlyout({
     onClose();
   };
 
+  /** One flyout row: icon + label + active ✓, star toggle on the
+   *  right (TV style — the star favorites the tool into the bottom
+   *  floating favorites bar). Shared by the flat list and the
+   *  sectioned list below. */
+  const renderFlyoutRow = (id: DrawingTool) => {
+    const tool = TOOL_BY_ID.get(id);
+    if (!tool) return null;
+    const active = activeTool === id;
+    const isFavorite = favorites.includes(id);
+    return (
+      <div
+        key={id}
+        className={`relative rounded-sm ${active ? 'bg-tv-active' : ''}`}
+      >
+        <button
+          role="menuitemradio"
+          aria-checked={active}
+          onClick={(e) => handleRowClick(id, e.shiftKey)}
+          onDoubleClick={() => handleRowDoubleClick(id)}
+          data-testid={`desktop-rail-group-tool-${id}`}
+          aria-label={tool.label}
+          title={`${tool.label}（雙擊或 Shift+點選：連續繪製${hotkeySuffix(id)}）`}
+          className={`flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated ${
+            active ? 'text-[#2962ff]' : 'text-[#d1d4dc]'
+          }`}
+        >
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+            <ToolIcon tool={id} />
+          </span>
+          <span className="flex-1">{tool.label}</span>
+          {active && <span aria-hidden="true">✓</span>}
+        </button>
+        <button
+          type="button"
+          aria-label={
+            isFavorite ? `取消收藏 ${tool.label}` : `收藏 ${tool.label}`
+          }
+          aria-pressed={isFavorite}
+          title={
+            isFavorite ? `取消收藏 ${tool.label}` : `收藏 ${tool.label}`
+          }
+          data-testid={`desktop-rail-group-star-${id}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFavorite(id);
+          }}
+          className={`absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded hover:bg-tv-elevated ${
+            isFavorite
+              ? 'text-tv-star'
+              : 'text-tv-muted hover:text-tv-text-strong'
+          }`}
+        >
+          <StarIcon filled={isFavorite} size={13} />
+        </button>
+      </div>
+    );
+  };
+
   // Clamp the flyout inside the viewport once its height is known
   // (same pattern as the old DesktopToolsPanel).
   useEffect(() => {
@@ -1351,65 +1539,16 @@ function GroupFlyout({
           {group.title}
         </div>
         <div className="p-1">
-          {group.ids.map((id) => {
-            const tool = TOOL_BY_ID.get(id);
-            if (!tool) return null;
-            const active = activeTool === id;
-            const isFavorite = favorites.includes(id);
-            return (
-              <div
-                key={id}
-                className={`relative rounded-sm ${
-                  active ? 'bg-tv-active' : ''
-                }`}
-              >
-                <button
-                  role="menuitemradio"
-                  aria-checked={active}
-                  onClick={(e) => handleRowClick(id, e.shiftKey)}
-                  onDoubleClick={() => handleRowDoubleClick(id)}
-                  data-testid={`desktop-rail-group-tool-${id}`}
-                  aria-label={tool.label}
-                  title={`${tool.label}（雙擊或 Shift+點選：連續繪製${hotkeySuffix(id)}）`}
-                  className={`flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated ${
-                    active ? 'text-[#2962ff]' : 'text-[#d1d4dc]'
-                  }`}
-                >
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center">
-                    <ToolIcon tool={id} />
-                  </span>
-                  <span className="flex-1">{tool.label}</span>
-                  {active && <span aria-hidden="true">✓</span>}
-                </button>
-                <button
-                  type="button"
-                  aria-label={
-                    isFavorite
-                      ? `取消收藏 ${tool.label}`
-                      : `收藏 ${tool.label}`
-                  }
-                  aria-pressed={isFavorite}
-                  title={
-                    isFavorite
-                      ? `取消收藏 ${tool.label}`
-                      : `收藏 ${tool.label}`
-                  }
-                  data-testid={`desktop-rail-group-star-${id}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleFavorite(id);
-                  }}
-                  className={`absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded hover:bg-tv-elevated ${
-                    isFavorite
-                      ? 'text-tv-star'
-                      : 'text-tv-muted hover:text-tv-text-strong'
-                  }`}
-                >
-                  <StarIcon filled={isFavorite} size={13} />
-                </button>
-              </div>
-            );
-          })}
+          {group.sections
+            ? group.sections.map((section) => (
+                <div key={section.label}>
+                  <div className="px-3 pb-1 pt-2 text-[11px] font-medium text-[#787b86]">
+                    {section.label}
+                  </div>
+                  {section.ids.map((id) => renderFlyoutRow(id))}
+                </div>
+              ))
+            : group.ids.map((id) => renderFlyoutRow(id))}
         </div>
       </div>
     </>,
@@ -1531,6 +1670,40 @@ export default function DrawingBar({
   } | null>(null);
   const floatBarRef = useRef<HTMLDivElement | null>(null);
 
+  /** Desktop floating favorites bar (TV bottom bar, Ryan 2026-12-09):
+   *  horizontal row of the starred tools, draggable, bottom area.
+   *  Same mount-gate pattern as the mobile bar (position null
+   *  until mounted — the default needs the viewport size). */
+  const [deskFavPos, setDeskFavPos] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const deskFavPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const deskFavDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    started: boolean;
+  } | null>(null);
+  const deskFavBarRef = useRef<HTMLDivElement | null>(null);
+  /** Whether a saved position existed on mount (if not, the bar
+   *  is centered once with its measured width — the mount default
+   *  uses a 360px estimate, but 3 default tools are only ~150px
+   *  wide and would sit left of center). */
+  const deskFavSavedRef = useRef(false);
+  const deskFavCenteredRef = useRef(false);
+  /** Whether the desktop favorites bar is shown (rail star button
+   *  toggles it, TV 「顯示常用繪圖工具列」; persisted, default on). */
+  const [deskFavVisible, setDeskFavVisible] = useState(true);
+  const toggleDeskFavVisible = () => {
+    setDeskFavVisible((v) => {
+      saveDeskFavVisible(!v);
+      return !v;
+    });
+  };
+
   /** Desktop rail mount gate: the rail renders only after mount,
    *  with a static 40px placeholder reserving its space until
    *  then. The rail's buttons depend on localStorage (favorites /
@@ -1628,6 +1801,73 @@ export default function DrawingBar({
     setFloatPos(initial);
   }, []);
   /* eslint-enable react-hooks/set-state-in-effect */
+
+  // Desktop favorites bar: position (saved, else bottom-center)
+  // + visibility, loaded once on mount (same mount-sync pattern
+  // as the mobile bar — a lazy initializer would read window
+  // during SSR and mismatch hydration).
+  /* eslint-disable react-hooks/set-state-in-effect -- one-time mount
+     sync from localStorage + viewport size (external systems). */
+  useEffect(() => {
+    setDeskFavVisible(loadDeskFavVisible());
+    const saved = loadDeskFavPos();
+    deskFavSavedRef.current = saved !== null;
+    const initial = clampDeskFavPos(
+      saved ?? {
+        x: Math.round(window.innerWidth / 2 - 180),
+        y: Math.round(window.innerHeight - 150),
+      },
+    );
+    deskFavPosRef.current = initial;
+    setDeskFavPos(initial);
+  }, []);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  // First render with a default (unsaved) position: center the bar
+  // horizontally with its measured width, once.
+  useEffect(() => {
+    if (!deskFavPos || deskFavSavedRef.current || deskFavCenteredRef.current)
+      return;
+    const barW = deskFavBarRef.current?.offsetWidth ?? 0;
+    if (barW === 0) return;
+    deskFavCenteredRef.current = true;
+    const next = {
+      x: Math.round((window.innerWidth - barW) / 2),
+      y: deskFavPos.y,
+    };
+    deskFavPosRef.current = next;
+    setDeskFavPos(next);
+  }, [deskFavPos]);
+
+  // Keep the desktop favorites bar inside the viewport on resize
+  // / rotation, and re-clamp once its size is known (after the
+  // first render) and whenever the favorites change (the bar grows
+  // / shrinks with the tool count).
+  useEffect(() => {
+    const onResize = () =>
+      setDeskFavPos((prev) =>
+        prev
+          ? clampDeskFavPos(
+              prev,
+              deskFavBarRef.current?.offsetWidth ?? 0,
+              deskFavBarRef.current?.offsetHeight ?? 0,
+            )
+          : prev,
+      );
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  useEffect(() => {
+    setDeskFavPos((prev) =>
+      prev
+        ? clampDeskFavPos(
+            prev,
+            deskFavBarRef.current?.offsetWidth ?? 0,
+            deskFavBarRef.current?.offsetHeight ?? 0,
+          )
+        : prev,
+    );
+  }, [deskFavPos, favorites.length]);
 
   // Keep the floating bar inside the viewport on resize / rotation.
   useEffect(() => {
@@ -1745,6 +1985,59 @@ export default function DrawingBar({
     saveFloatingToolsPos(floatPosRef.current);
   };
 
+  /** Desktop favorites bar drag (same delayed-capture + 6px
+   *  threshold pattern as the mobile bar: a press only becomes a
+   *  drag past the threshold, so plain taps still reach the tool
+   *  buttons as clicks). Position persists on release, only if a
+   *  drag started. */
+  const onDeskFavPointerDown = (e: React.PointerEvent) => {
+    deskFavDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: deskFavPosRef.current.x,
+      origY: deskFavPosRef.current.y,
+      started: false,
+    };
+  };
+  const onDeskFavPointerMove = (e: React.PointerEvent) => {
+    const d = deskFavDragRef.current;
+    if (!d || e.pointerId !== d.pointerId) return;
+    if (!d.started) {
+      if (
+        Math.hypot(e.clientX - d.startX, e.clientY - d.startY) <=
+        FLOAT_DRAG_THRESHOLD_PX
+      )
+        return;
+      const el = deskFavBarRef.current;
+      if (el) {
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {
+          // Pointer already gone; the drag still tracks by pointerId.
+        }
+      }
+      d.started = true;
+    }
+    const next = clampDeskFavPos(
+      {
+        x: d.origX + e.clientX - d.startX,
+        y: d.origY + e.clientY - d.startY,
+      },
+      deskFavBarRef.current?.offsetWidth ?? 0,
+      deskFavBarRef.current?.offsetHeight ?? 0,
+    );
+    deskFavPosRef.current = next;
+    setDeskFavPos(next);
+  };
+  const onDeskFavPointerUp = (e: React.PointerEvent) => {
+    const d = deskFavDragRef.current;
+    if (!d || e.pointerId !== d.pointerId) return;
+    deskFavDragRef.current = null;
+    if (!d.started) return; // Plain tap: the click goes to the button.
+    saveDeskFavPos(deskFavPosRef.current);
+  };
+
   /** Mobile compact bar: starred tools in group order, or the 3
    *  defaults when nothing is starred yet. */
   const compactTools =
@@ -1807,16 +2100,19 @@ export default function DrawingBar({
     <>
     {/* Desktop (>=md): fixed left rail (TV UI parity batch 2,
         item 4 — Ryan 2026-12-08, overturning the 2026-11-28
-        floating-bar decision). In-flow: 40px wide, the chart row
-        reserves its width (no overlay, no drag, no grip, no
-        direction toggle). Cursor pinned on top; favorites + the
-        11 group buttons scroll in the middle; magnet / Keep
-        drawing / hide-all / lock-all / zoom / clear + the round
-        undo button pinned at the bottom. Each group button shows
-        its last-used tool (default: the group's first tool); its
-        small bottom-right triangle opens that group's flyout at
-        the rail's right. The rail is `relative` so the cursor /
-        clear flyouts anchor to its right edge. */}
+        floating-bar decision; reordered to TV rail order 2026-12-09).
+        In-flow: 40px wide, the chart row reserves its width (no
+        overlay, no drag, no grip, no direction toggle). Cursor
+        pinned on top; the 6 TV-ordered group buttons + Measure /
+        Zoom scroll in the middle; magnet / Keep drawing / lock-all
+        / hide-all / clear + round undo + favorites star pinned at
+        the bottom (TV bottom order). Each group button shows its
+        last-used tool (default: the group's first tool); its small
+        bottom-right triangle opens that group's flyout at the
+        rail's right. The favorites bar is a separate horizontal
+        floating bar (see below), toggled by the rail star. The
+        rail is `relative` so the cursor / clear flyouts anchor to
+        its right edge. */}
     {railMounted ? (
     <div
       data-drawing-bar
@@ -1842,38 +2138,15 @@ export default function DrawingBar({
           <CursorModeIcon mode={cursorMode} />
         </button>
       </div>
-      {/* Scrollable middle: favorites + group buttons. Scrolling
-          closes the open group flyout (its fixed anchor would go
-          stale). */}
+      {/* Scrollable middle: the 6 TV-ordered group buttons
+          (favorites live in the bottom floating bar now, not in
+          the rail — TV style). Scrolling closes the open group
+          flyout (its fixed anchor would go stale). */}
       <div
         className="flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto py-0.5"
         style={{ scrollbarWidth: 'none' }}
         onScroll={closeGroupFlyout}
       >
-        <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
-        {compactTools.map((id) => {
-          const tool = TOOL_BY_ID.get(id);
-          if (!tool) return null;
-          const active = activeTool === id;
-          return (
-            <button
-              key={id}
-              title={hotkeyTitle(id, tool.label)}
-              aria-label={tool.label}
-              aria-pressed={active}
-              data-testid={`desktop-rail-favorite-${id}`}
-              onClick={(e) => handleSelect(id, e.shiftKey)}
-              onDoubleClick={() => handleSelect(id, true)}
-              className={`${FLOAT_BUTTON_BASE} ${
-                active ? 'bg-[#2a2e39] text-[#2962ff]' : ''
-              }`}
-            >
-              {active && <ActiveBar />}
-              <ToolIcon tool={id} />
-            </button>
-          );
-        })}
-        <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
         {TOOL_GROUPS.map((g, gi) => {
           const last = lastUsed[gi] ?? g.ids[0];
           const tool = TOOL_BY_ID.get(last);
@@ -1931,6 +2204,39 @@ export default function DrawingBar({
             </div>
           );
         })}
+        <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
+        {/* TV 測量 (standalone — arms the measure tool; the
+            ranges live in the 預測和測量 flyout's 測量 section). */}
+        <button
+          title="量測（拖曳量測價格／時間距離）"
+          aria-label="量測"
+          aria-pressed={activeTool === 'measure'}
+          data-testid="desktop-rail-measure"
+          onClick={(e) => handleSelect('measure', e.shiftKey)}
+          onDoubleClick={() => handleSelect('measure', true)}
+          className={`${FLOAT_BUTTON_BASE} ${
+            activeTool === 'measure' ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+          }`}
+        >
+          {activeTool === 'measure' && <ActiveBar />}
+          <ToolIcon tool="measure" />
+        </button>
+        {/* Stage D: Zoom-in tool (TV magnifier, 放大). Arms the
+            drag-to-zoom tool; stays armed after a zoom, Esc / tool
+            pick / toggle disarms. Moved here from the pinned bottom
+            (TV puts it right after Measure). */}
+        <button
+          onClick={onToggleZoom}
+          title={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
+          aria-label={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
+          aria-pressed={zoomArmed}
+          data-testid="desktop-rail-zoom"
+          className={`${FLOAT_BUTTON_BASE} ${
+            zoomArmed ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+          }`}
+        >
+          <ZoomIcon />
+        </button>
       </div>
       {/* Pinned bottom: magnet / Keep drawing / hide-all /
           lock-all / zoom / clear + the round undo button (TV
@@ -1960,20 +2266,9 @@ export default function DrawingBar({
         >
           <KeepDrawingIcon />
         </button>
-        {/* Stage C: Hide all / Lock all (chart-level flags, page
-            owned, persisted `ptt:drawings-global`). */}
-        <button
-          onClick={onToggleHideAll}
-          title={globalDrawing.hideAll ? '顯示全部繪圖' : '隱藏全部繪圖'}
-          aria-label={globalDrawing.hideAll ? '顯示全部繪圖' : '隱藏全部繪圖'}
-          aria-pressed={globalDrawing.hideAll}
-          data-testid="desktop-rail-hide-all"
-          className={`${FLOAT_BUTTON_BASE} ${
-            globalDrawing.hideAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
-          }`}
-        >
-          <HideAllIcon />
-        </button>
+        {/* Stage C: Lock all / Hide all (chart-level flags, page
+            owned, persisted `ptt:drawings-global`). TV order:
+            magnet → lock → hide → remove. */}
         <button
           onClick={onToggleLockAll}
           title={globalDrawing.lockAll ? '解鎖全部繪圖' : '鎖定全部繪圖'}
@@ -1986,20 +2281,17 @@ export default function DrawingBar({
         >
           <LockAllIcon />
         </button>
-        {/* Stage D: Zoom-in tool (TV magnifier). Arms the drag-to-
-            zoom tool; stays armed after a zoom, Esc / tool pick /
-            toggle disarms. */}
         <button
-          onClick={onToggleZoom}
-          title={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
-          aria-label={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
-          aria-pressed={zoomArmed}
-          data-testid="desktop-rail-zoom"
+          onClick={onToggleHideAll}
+          title={globalDrawing.hideAll ? '顯示全部繪圖' : '隱藏全部繪圖'}
+          aria-label={globalDrawing.hideAll ? '顯示全部繪圖' : '隱藏全部繪圖'}
+          aria-pressed={globalDrawing.hideAll}
+          data-testid="desktop-rail-hide-all"
           className={`${FLOAT_BUTTON_BASE} ${
-            zoomArmed ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+            globalDrawing.hideAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
           }`}
         >
-          <ZoomIcon />
+          <HideAllIcon />
         </button>
         {/* Stage C: the bare clear button is now a flyout trigger
             (scope + confirm, one history step, undoable). */}
@@ -2025,6 +2317,19 @@ export default function DrawingBar({
           className="mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]"
         >
           <UndoIcon />
+        </button>
+        {/* TV 收藏開關（rail 最底）：顯示／隱藏底部浮動收藏列。 */}
+        <button
+          onClick={toggleDeskFavVisible}
+          title={deskFavVisible ? '隱藏常用繪圖工具列' : '顯示常用繪圖工具列'}
+          aria-label={deskFavVisible ? '隱藏常用繪圖工具列' : '顯示常用繪圖工具列'}
+          aria-pressed={deskFavVisible}
+          data-testid="desktop-rail-favorites-toggle"
+          className={`${FLOAT_BUTTON_BASE} ${
+            deskFavVisible ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+          }`}
+        >
+          <StarIcon filled={deskFavVisible} size={16} />
         </button>
       </div>
       {/* Stage B: cursor-group flyout, anchored to the right of the rail. */}
@@ -2068,6 +2373,62 @@ export default function DrawingBar({
         anchorLeft={openGroup.left}
         anchorTop={openGroup.top}
       />
+    )}
+    {/* Desktop (>=md): horizontal floating favorites bar (TV
+        bottom bar, Ryan 2026-12-09 — restored alongside the fixed
+        rail, not instead of it). Shows the starred tools in group
+        order (or the 3 defaults when nothing is starred yet);
+        drag from anywhere on the bar, position persists in
+        localStorage; the rail star button toggles its visibility.
+        Rendered only after mount (deskFavPos null on the server). */}
+    {deskFavPos !== null && deskFavVisible && (
+    <div
+      data-drawing-bar
+      data-testid="desktop-floating-favorites"
+      className="fixed z-30 hidden md:block"
+      style={{ left: deskFavPos.x, top: deskFavPos.y, touchAction: 'none' }}
+    >
+      <div
+        ref={deskFavBarRef}
+        className="flex h-10 flex-row items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#000000]/75 px-1 shadow-2xl backdrop-blur-xl"
+        onPointerDown={onDeskFavPointerDown}
+        onPointerMove={onDeskFavPointerMove}
+        onPointerUp={onDeskFavPointerUp}
+        onPointerCancel={onDeskFavPointerUp}
+      >
+        <div
+          data-testid="desktop-fav-handle"
+          role="button"
+          aria-label="拖動收藏列"
+          title="拖動收藏列"
+          className="flex h-full w-5 shrink-0 cursor-grab touch-none items-center justify-center text-[#787b86] active:cursor-grabbing"
+        >
+          <GripIcon />
+        </div>
+        {compactTools.map((id) => {
+          const tool = TOOL_BY_ID.get(id);
+          if (!tool) return null;
+          const active = activeTool === id;
+          return (
+            <button
+              key={id}
+              title={hotkeyTitle(id, tool.label)}
+              aria-label={tool.label}
+              aria-pressed={active}
+              data-testid={`desktop-fav-tool-${id}`}
+              onClick={(e) => handleSelect(id, e.shiftKey)}
+              onDoubleClick={() => handleSelect(id, true)}
+              className={`${FLOAT_BUTTON_BASE} ${
+                active ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+              }`}
+            >
+              {active && <ActiveBar horizontal />}
+              <ToolIcon tool={id} />
+            </button>
+          );
+        })}
+      </div>
+    </div>
     )}
     {fullSheetOpen && (
       <FullToolsSheet
