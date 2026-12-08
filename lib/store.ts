@@ -39,6 +39,12 @@ export const STORAGE_KEYS = {
    *  deleted on one device is re-added from the other device's copy
    *  on the next sync (the server still holds it). */
   drawingsDeleted: 'ptt:drawings-deleted',
+  /** Deleted watchlist ids — the tombstones that make list
+   *  deletions propagate across devices (see lib/sync-merge.ts).
+   *  Same rule as drawings: the sync merge is an additive union,
+   *  so without them a list deleted on one device is re-added
+   *  from the other device's copy on the next sync. */
+  watchlistsDeleted: 'ptt:watchlists-deleted',
   indicators: 'ptt:indicators',
   lastSymbol: 'ptt:last-symbol',
   lastInterval: 'ptt:last-interval',
@@ -547,6 +553,63 @@ export function recordDeletedDrawingIds(
     store[symbolKey] = cur;
     saveDeletedDrawings(store);
   }
+}
+
+/**
+ * Deleted watchlist ids (flat list — there is only one watchlists
+ * document, not one per symbol). The tombstones that make list
+ * deletions propagate: the sync merge is an additive union, so
+ * without them a list deleted on one device is re-added from the
+ * other device's copy on the next sync (the server still holds
+ * it). When the user deletes a list, its id is appended here; the
+ * sync merge unions the sets across devices and filters the merged
+ * watchlists by them (lib/sync-merge.ts filterDeletedWatchlists,
+ * lib/sync-engine.ts, and the server push route all apply the
+ * same rule).
+ *
+ * The set is append-only and deliberately NOT pruned: an id may
+ * only be dropped once it is absent from every watchlist store
+ * any device has seen, and a device that has not synced yet could
+ * still hold the list — dropping the tombstone early would let
+ * that device resurrect it. Each id is ~36 bytes, so even 1,000
+ * deletions are ~36KB, far under the 256KB per-doc cap. A
+ * genuinely new list gets a fresh id, so it is never caught by a
+ * tombstone for the old one.
+ *
+ * Known limitation: undoing a deletion does not remove the
+ * tombstone (the union merge cannot express "un-delete"), so a
+ * list restored by undo disappears again on the next sync.
+ * Re-creating the list works — it gets a fresh id.
+ */
+export function loadDeletedWatchlists(): string[] {
+  const v = loadJSON<unknown>(STORAGE_KEYS.watchlistsDeleted, []);
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const id of v) {
+    if (typeof id !== 'string' || id === '' || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+export function saveDeletedWatchlists(ids: string[]): void {
+  saveJSON(STORAGE_KEYS.watchlistsDeleted, ids);
+}
+
+/**
+ * Record one watchlist id as deleted. Appends to the tombstone
+ * set (deduped). Called by the user-facing delete path in
+ * app/page.tsx (deleteList); the sync engine picks the set up
+ * and syncs it as `watchlists:deleted`.
+ */
+export function recordDeletedWatchlist(id: string): void {
+  if (typeof id !== 'string' || id === '') return;
+  const cur = loadDeletedWatchlists();
+  if (cur.includes(id)) return;
+  cur.push(id);
+  saveDeletedWatchlists(cur);
 }
 
 /**

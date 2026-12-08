@@ -95,7 +95,7 @@ import {
 // load in the browser. The page itself still prerenders (toolbar +
 // watchlist); the chart mounts on hydration.
 const Chart = dynamic(() => import('@/components/Chart'), { ssr: false });
-import { STORAGE_KEYS, getChartAppearance, getKeepDrawing, loadJSON, loadLayouts, loadString, newOverlayId, saveChartAppearance, saveJSON, saveKeepDrawing, saveLayouts, saveString, type SavedLayout } from '@/lib/store';
+import { STORAGE_KEYS, getChartAppearance, getKeepDrawing, loadJSON, loadLayouts, loadString, newOverlayId, recordDeletedWatchlist, saveChartAppearance, saveJSON, saveKeepDrawing, saveLayouts, saveString, type SavedLayout } from '@/lib/store';
 import { loadCursorMode, saveCursorMode, type CursorMode } from '@/lib/cursor-mode';
 import {
   loadGlobalDrawingState,
@@ -874,9 +874,21 @@ export default function Home() {
   }, []);
 
   const deleteList = useCallback((id: string) => {
+    // The default list (lists[0]) and the last remaining list
+    // can never be deleted. Check the ref first: the tombstone
+    // must only be recorded when the deletion actually takes
+    // effect — recording one for lists[0] would delete it on
+    // every other device at the next sync.
+    const cur = watchlistsRef.current;
+    if (cur.lists.length <= 1) return;
+    if (cur.lists[0].id === id) return;
+    // Record the tombstone BEFORE removing the list, so the
+    // deletion propagates on the next sync instead of being
+    // re-added from the server copy (union merge).
+    recordDeletedWatchlist(id);
     setWatchlists((prev) => {
-      // The default list (lists[0]) and the last remaining list
-      // can never be deleted.
+      // Guards repeated inside the updater (defense in depth):
+      // the ref can lag the state by one render.
       if (prev.lists.length <= 1) return prev;
       if (prev.lists[0].id === id) return prev;
       const lists = prev.lists.filter((l) => l.id !== id);

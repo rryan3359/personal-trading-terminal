@@ -8,8 +8,11 @@
  * 200 { docs: { [key]: SyncEnvelope } } — only keys that exist:
  * the four fixed documents, per-symbol drawings shard rows
  * (`drawings:${source}:${symbol}`), chunk rows for oversized
- * symbols (`drawings:${source}:${symbol}:${index}`), and — until
- * migration completes — the legacy single `drawings` row.
+ * symbols (`drawings:${source}:${symbol}:${index}`), the
+ * per-symbol drawings deleted-ids rows
+ * (`drawings:${source}:${symbol}:deleted`), the watchlists
+ * deleted-ids row (`watchlists:deleted`), and — until migration
+ * completes — the legacy single `drawings` row.
  * 503 { error: 'not_configured' } — SUPABASE_URL / service key unset.
  * 502 { error: 'sync_upstream' } — Supabase unreachable / error.
  */

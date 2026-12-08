@@ -20,7 +20,12 @@
  * (`drawings:${source}:${symbol}:deleted`) are also accepted: the
  * server merges their id sets, then filters every drawings doc
  * for the symbol by the merged set, so a deleted drawing actually
- * leaves the stored rows (2026-12-08, deletion propagation).
+ * leaves the stored rows (2026-12-08, deletion propagation). The
+ * watchlists deleted-ids key (`watchlists:deleted`) works the same
+ * way for whole lists (2026-12-09, list deletion propagation):
+ * the server merges its id set, then filters the stored
+ * watchlists doc by it, so a deleted list actually leaves the
+ * stored row instead of being re-added by a stale client's push.
  *
  * Auth is the proxy (ptt_session HMAC cookie), same as /api/sync/pull.
  *
@@ -47,11 +52,15 @@ import {
   drawingsDeletedSymbolKey,
   drawingsListSymbolKey,
   filterDeletedOverlays,
+  filterDeletedWatchlists,
   isSyncDocKey,
   isSyncEnvelope,
+  mergeDeletedIds,
   mergeSyncDoc,
+  WATCHLISTS_DELETED_KEY,
   type SyncEnvelope,
 } from '@/lib/sync-merge';
+import { parseWatchlists } from '@/lib/watchlists';
 
 const MAX_DOC_BYTES = 256 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024;
@@ -161,6 +170,47 @@ export async function POST(request: NextRequest) {
         if (env === null || key in merged) continue;
         const f = filterDoc(key, env);
         if (f !== null) merged[key] = f;
+      }
+    }
+    // Watchlists deletion reconciliation (2026-12-09): same rule
+    // as drawings. The merged tombstone set is the union of the
+    // incoming doc and the stored doc; filter the merged (and
+    // stored, if not in this batch) watchlists doc by it, so a
+    // list deleted on any device actually leaves the stored row
+    // instead of being re-added by a stale client's push.
+    const mergedWatchlistsDeleted = mergeDeletedIds(
+      WATCHLISTS_DELETED_KEY in merged
+        ? cleanDeletedIds(merged[WATCHLISTS_DELETED_KEY].data)
+        : [],
+      WATCHLISTS_DELETED_KEY in stored
+        ? cleanDeletedIds(stored[WATCHLISTS_DELETED_KEY].data)
+        : [],
+    );
+    if (mergedWatchlistsDeleted.length > 0) {
+      const filterWatchlistsDoc = (
+        env: SyncEnvelope,
+      ): SyncEnvelope | null => {
+        const store = parseWatchlists(env.data);
+        if (store === null) return null;
+        const filtered = filterDeletedWatchlists(
+          store,
+          mergedWatchlistsDeleted,
+        );
+        if (
+          filtered === null ||
+          filtered.lists.length === store.lists.length
+        ) {
+          return null;
+        }
+        return { v: 1, updated_at: env.updated_at, data: filtered };
+      };
+      if ('watchlists' in merged) {
+        const f = filterWatchlistsDoc(merged['watchlists']);
+        if (f !== null) merged['watchlists'] = f;
+      }
+      if ('watchlists' in stored && !('watchlists' in merged)) {
+        const f = filterWatchlistsDoc(stored['watchlists']);
+        if (f !== null) merged['watchlists'] = f;
       }
     }
     const saved = await upsertSyncDocs(merged);

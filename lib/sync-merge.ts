@@ -169,6 +169,22 @@ export function drawingsDeletedSymbolKey(deletedKey: string): string | null {
   return rest.slice(0, rest.lastIndexOf(':'));
 }
 
+/**
+ * Deleted-ids (tombstone) key for watchlists (2026-12-09, list
+ * deletion propagation): one row, `watchlists:deleted`, envelope
+ * data = the string[] of deleted watchlist ids. Same rule as the
+ * drawings tombstones — the merge is an additive union, so without
+ * it a list deleted on one device is re-added from the other
+ * device's copy on the next sync. The key is NOT a watchlists list
+ * key (its data is ids, not lists).
+ */
+export const WATCHLISTS_DELETED_KEY = 'watchlists:deleted';
+
+/** True for the watchlists deleted-ids key (`watchlists:deleted`). */
+export function isWatchlistsDeletedKey(key: string): boolean {
+  return key === WATCHLISTS_DELETED_KEY;
+}
+
 /** The `${source}:${symbol}` for a shard or chunk key, or null. */
 export function drawingsListSymbolKey(key: string): string | null {
   return isDrawingsShardKey(key)
@@ -177,14 +193,16 @@ export function drawingsListSymbolKey(key: string): string | null {
 }
 
 /** True for any key the push route accepts: a fixed doc key, a
- *  drawings shard / chunk key, or a drawings deleted-ids key. The
- *  legacy `drawings` key is included (it is in SYNC_DOC_KEYS) so
- *  old stored rows keep validating. */
+ *  drawings shard / chunk key, a drawings deleted-ids key, or the
+ *  watchlists deleted-ids key. The legacy `drawings` key is
+ *  included (it is in SYNC_DOC_KEYS) so old stored rows keep
+ *  validating. */
 export function isSyncDocKey(key: string): boolean {
   return (
     (SYNC_DOC_KEYS as readonly string[]).includes(key) ||
     isDrawingsListKey(key) ||
-    isDrawingsDeletedKey(key)
+    isDrawingsDeletedKey(key) ||
+    isWatchlistsDeletedKey(key)
   );
 }
 
@@ -493,6 +511,40 @@ export function mergeDrawings(
 }
 
 /**
+ * Remove from a watchlists store any list whose id is in the
+ * deleted set. The filter is by id, NOT by name or content: a
+ * genuinely new list (fresh id) is never caught by a tombstone
+ * for the old one — even when it has the same name and the same
+ * entries. activeId is re-resolved when the active list was
+ * dropped (first remaining list). Returns the input store
+ * unchanged (same reference) when the set is empty, and null
+ * only when the input store is null.
+ *
+ * The store always keeps at least one list: the app invariant
+ * is that lists[0] is never deletable (page.tsx deleteList), so
+ * a merged store is never empty; if every list were tombstoned
+ * (only possible when several devices each deleted the others'
+ * default), the first list is kept — the tombstone stays
+ * recorded, so it drops out as soon as a replacement list
+ * exists.
+ */
+export function filterDeletedWatchlists(
+  store: WatchlistsStore | null,
+  deletedIds: string[],
+): WatchlistsStore | null {
+  if (store === null) return null;
+  if (deletedIds.length === 0) return store;
+  if (store.lists.length === 0) return store;
+  const dead = new Set(deletedIds);
+  const lists = store.lists.filter((l) => !dead.has(l.id));
+  const kept = lists.length > 0 ? lists : [store.lists[0]];
+  const activeId = kept.some((l) => l.id === store.activeId)
+    ? store.activeId
+    : kept[0].id;
+  return { version: 1, lists: kept, activeId };
+}
+
+/**
  * Watchlists merge: union of lists by list id. A list present on
  * both sides keeps the LOCAL name and unions its entries
  * (source:symbol, local order first, remote-only entries appended).
@@ -679,10 +731,11 @@ export function mergeSyncDoc(
   if (remote === null) return local;
   const updated_at = Math.max(local.updated_at, remote.updated_at);
   // Deleted-ids (tombstone) key: union of the two id sets. The
-  // drawings lists themselves are filtered by the merged set in
-  // the sync engine and the server push route (mergeSyncDoc sees
-  // one key at a time, so the cross-key filter lives there).
-  if (isDrawingsDeletedKey(key)) {
+  // drawings lists (and the watchlists) themselves are filtered
+  // by the merged set in the sync engine and the server push route
+  // (mergeSyncDoc sees one key at a time, so the cross-key filter
+  // lives there).
+  if (isDrawingsDeletedKey(key) || isWatchlistsDeletedKey(key)) {
     return {
       v: 1,
       updated_at,

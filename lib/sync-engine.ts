@@ -25,9 +25,11 @@ import { normalizeAppearance } from '@/lib/chart-appearance';
 import {
   getChartAppearance,
   loadDeletedDrawings,
+  loadDeletedWatchlists,
   loadDrawingsStore,
   saveChartAppearance,
   saveDeletedDrawings,
+  saveDeletedWatchlists,
   saveDrawingsStore,
   STORAGE_KEYS,
   type DeletedDrawingsStore,
@@ -47,6 +49,7 @@ import {
   drawingsDeletedSymbolKey,
   drawingsListSymbolKey,
   filterDeletedOverlays,
+  filterDeletedWatchlists,
   hashValue,
   isDrawingsChunkKey,
   isSyncEnvelope,
@@ -56,6 +59,7 @@ import {
   mergeDrawingsSymbolLists,
   mergeSyncDoc,
   splitDrawingsList,
+  WATCHLISTS_DELETED_KEY,
   type FavoritesDoc,
   type SyncDocKey,
   type SyncEnvelope,
@@ -581,8 +585,56 @@ export class SyncEngine {
       for (const key of FIXED_DOC_KEYS) {
         const localEnv = local[key];
         if (localEnv === 'skip') continue;
-        const m = mergeSyncDoc(key, localEnv ?? null, serverEnvs[key] ?? null);
+        let m = mergeSyncDoc(key, localEnv ?? null, serverEnvs[key] ?? null);
         if (m === null) continue;
+        if (key === 'watchlists') {
+          // Deletion propagation (tombstones): union the
+          // deleted-ids sets (local + server) and drop any list
+          // whose id is in the merged set — without this, the
+          // additive union above re-adds a list deleted on
+          // another device, because the server still holds it.
+          // The filter is by id, so a genuinely new list (fresh
+          // id) is kept.
+          const localDeletedEnv = local[WATCHLISTS_DELETED_KEY];
+          const serverDeletedEnv =
+            serverEnvs[WATCHLISTS_DELETED_KEY] ?? null;
+          const localDeleted =
+            localDeletedEnv !== undefined &&
+            localDeletedEnv !== null &&
+            localDeletedEnv !== 'skip'
+              ? cleanDeletedIds(localDeletedEnv.data)
+              : [];
+          const serverDeleted =
+            serverDeletedEnv !== null
+              ? cleanDeletedIds(serverDeletedEnv.data)
+              : [];
+          const mergedDeletedIds = mergeDeletedIds(
+            localDeleted,
+            serverDeleted,
+          );
+          const filtered = filterDeletedWatchlists(
+            parseWatchlists(m.data),
+            mergedDeletedIds,
+          );
+          if (filtered !== null) {
+            m = { v: 1, updated_at: m.updated_at, data: filtered };
+          }
+          if (mergedDeletedIds.length > 0) {
+            const deletedUpdatedAt = Math.max(
+              localDeletedEnv !== undefined &&
+                localDeletedEnv !== null &&
+                localDeletedEnv !== 'skip'
+                ? localDeletedEnv.updated_at
+                : 0,
+              serverDeletedEnv?.updated_at ?? 0,
+            );
+            merged[WATCHLISTS_DELETED_KEY] = makeEnvelope(
+              mergedDeletedIds,
+              deletedUpdatedAt,
+            );
+            saveDeletedWatchlists(mergedDeletedIds);
+          }
+        }
         merged[key] = m;
         if (
           localEnv === undefined ||
@@ -828,7 +880,7 @@ export class SyncEngine {
 
 function readLocalEnvelopes(meta: SyncMeta): {
   /** Flat map: fixed doc keys + per-symbol drawings shard keys +
-   *  per-symbol deleted-ids keys. */
+   *  per-symbol deleted-ids keys + the watchlists deleted-ids key. */
   docs: Record<string, LocalEnvelope>;
   /** True when the local drawings JSON is corrupt (all drawing
    *  shards are skipped that cycle). */
@@ -851,6 +903,19 @@ function readLocalEnvelopes(meta: SyncMeta): {
     const docKey = drawingsDeletedKey(symbolKey);
     const entry = meta[docKey];
     docs[docKey] = makeEnvelope([...ids], stampFor(hashValue(ids), entry));
+  }
+  // Deleted-ids (tombstone) doc for watchlists, when the local set
+  // is non-empty. Read from the separate localStorage key
+  // (independent of the watchlists JSON, so a corrupt watchlists
+  // store does not block tombstone sync — and a tombstone must keep
+  // syncing even after its list is gone from the local store).
+  const deletedWatchlists = loadDeletedWatchlists();
+  if (deletedWatchlists.length > 0) {
+    const entry = meta[WATCHLISTS_DELETED_KEY];
+    docs[WATCHLISTS_DELETED_KEY] = makeEnvelope(
+      [...deletedWatchlists],
+      stampFor(hashValue(deletedWatchlists), entry),
+    );
   }
   return { docs, drawingsSkipped: skipped };
 }
