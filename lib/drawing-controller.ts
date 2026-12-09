@@ -3077,19 +3077,24 @@ export function createDrawingController(
           }
           markRayLineDragStart(e.overlay.id, pointIndex);
         }
-        // Horizontal ray: same mark, so the drag hook can tell a
-        // point drag (direction follows the anchor) apart from a
-        // dialog edit / restore / preset write, which change the
-        // same points but must never translate. Only point presses
-        // are marked — a body press never reaches the hook (the
-        // library's whole-box translate keeps the offset), and a
-        // first press on the anchor dot without prior hover lands
-        // on the line figure, so it is a body drag too (the offset
-        // is preserved either way, no flip possible).
-        if (saved.name === 'horizontalRayLine' && isControlPoint) {
+        // Horizontal ray: mark every press (point AND body), so
+        // the move-end commit can tell a body drag apart from no
+        // drag at all. The point index is the parsed figure key
+        // for a control-point press, null for a body press — the
+        // commit restore treats both as price-only. Marking a body
+        // press cannot affect the drag hook: the ray has no
+        // default point figures, so its performEventPressedMove
+        // never runs for a drag (both anchor and body presses
+        // route through the library's eventPressedOtherMove); the
+        // mark only ever enables the commit restore below. A first
+        // press on the anchor dot without prior hover lands on the
+        // line figure, so it is a body drag too (the offset is
+        // preserved either way, no flip possible).
+        if (saved.name === 'horizontalRayLine') {
           const key = e.figure?.key;
           let pointIndex: number | null = null;
           if (
+            isControlPoint &&
             typeof key === 'string' &&
             key.startsWith('overlay_figure_point_')
           ) {
@@ -3286,10 +3291,47 @@ export function createDrawingController(
         if (!snapshot) return;
         const before = snapshot.find((o) => o.id === e.overlay.id);
         if (!before) return;
-        const live = e.overlay.points as Array<{
+        let live = e.overlay.points as Array<{
           timestamp?: number;
           value?: number;
         }>;
+        // Horizontal ray body drag is price-only, like the anchor
+        // drag — pin the live points' timestamps back to the press
+        // snapshot every frame, so the ray never slides
+        // horizontally while dragging; only the values follow the
+        // pointer. The library's eventPressedOtherMove rigid-
+        // translates both points, and the ray has no default point
+        // figures, so its performEventPressedMove hook never runs
+        // for a drag — this live pin is the only in-drag
+        // protection (the commit restore in onPressedMoveEnd is
+        // the safety net). The render converts points to pixels
+        // from the timestamp first, so pinning the timestamp is
+        // enough to hold the anchor's screen x. Runs before the
+        // Shift axis lock below, so a horizontal Shift lock
+        // (value pinned) freezes the ray and a vertical one moves
+        // it vertically only; followers below then move by the
+        // pinned delta (dtMs 0), i.e. vertically only, matching
+        // the ray.
+        if (saved.name === 'horizontalRayLine') {
+          const beforePts = before.points;
+          let changed = false;
+          const pinned = live.map((p, i) => {
+            const b = beforePts[i];
+            if (
+              typeof p?.timestamp === 'number' &&
+              typeof b?.timestamp === 'number' &&
+              p.timestamp !== b.timestamp
+            ) {
+              changed = true;
+              return { ...p, timestamp: b.timestamp };
+            }
+            return p;
+          });
+          if (changed) {
+            e.chart.overrideOverlay({ id: e.overlay.id, points: pinned });
+            live = pinned;
+          }
+        }
         // Item 5: Shift axis lock, whole drags of non-position tools
         // only. The lock is decided once per drag from the dominant
         // axis of the total press -> pointer displacement; releasing
@@ -3469,12 +3511,18 @@ export function createDrawingController(
           }
         }
         const snapshot = deps.history.takeMoveStartSnapshot();
-        // A horizontal-ray anchor is price-only. Restore both times
-        // from the press snapshot at commit, even if a library move
-        // path or later compensation changed them during the drag.
+        // A horizontal ray is price-only, anchor drag and body
+        // drag alike. Restore both times from the press snapshot
+        // at commit, even if a library move path or later
+        // compensation changed them during the drag. The mark is
+        // 0 for an anchor drag and null for a body drag (marked
+        // at press start); a null with a snapshot can only be a
+        // body drag — the snapshot is consumed at move end, so a
+        // stale one cannot linger into the next gesture.
         if (
           saved.name === 'horizontalRayLine' &&
-          horizontalRayDragPointIndex === 0 &&
+          (horizontalRayDragPointIndex === 0 ||
+            horizontalRayDragPointIndex === null) &&
           snapshot !== null
         ) {
           const before = snapshot.find((o) => o.id === e.overlay.id);
