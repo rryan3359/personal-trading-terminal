@@ -367,12 +367,25 @@ export function dragMagnetRawPressPoint(
 }
 
 /**
- * Position drags: snap a raw cursor value to the nearest OHLC of
- * the cursor's candle under the same gate rule. Returns the value
- * to feed computePoints (the OHLC when engaged, else the raw
- * value) and the updated engaged flag (hysteresis lives in the
- * drag session). Callers pass the already-converted cursor and
- * its pane Y.
+ * Position drags: snap a raw cursor value to the nearest OHLC
+ * price across ALL loaded candles under the same gate rule.
+ * Returns the value to feed computePoints (the OHLC when
+ * engaged, else the raw value) and the updated engaged flag
+ * (hysteresis lives in the drag session). Callers pass the
+ * already-converted cursor and its pane Y.
+ *
+ * The cursor's candle alone is the wrong scope (2026-12-09,
+ * BTCUSDT 4h): a horizontal drag holds the raw value constant
+ * while the cursor crosses bars, so the nearest OHLC of each new
+ * candle jumps non-monotonically (entry 60359 -> 60130 -> 60197
+ * -> 60163 -> 60206 -> 59647 -> 59464 -> 60136 for one straight
+ * horizontal drag) and the entry line's label jumps with it
+ * while the (undragged) ray beside it stays fixed — the 22:28
+ * video. The nearest OHLC in price across all candles is
+ * direction-correct by construction (same fix as the ray anchor
+ * drag, nearestOhlcToValue, bf293215): a horizontal drag holds
+ * one OHLC, a vertical drag tracks the raw value. The press
+ * candle alone would also saturate at its high/low.
  */
 export function snapDragMagnetCursor(
   chart: Chart,
@@ -381,11 +394,12 @@ export function snapDragMagnetCursor(
   liveMode: OverlayMode,
   engaged: boolean,
 ): { value: number; engaged: boolean } {
-  const candle = dragMagnetCandle(chart, cursor.timestamp);
-  const target =
-    candle === null
-      ? null
-      : magnetOhlcGeometry(chart, candle, candle.timestamp, cursorYPx);
+  const target = nearestOhlcToValue(
+    chart,
+    cursor.value,
+    cursorYPx,
+    cursor.timestamp,
+  );
   const next = dragMagnetEngaged(liveMode, target, engaged);
   return {
     value: next && target !== null ? target.ohlc : cursor.value,
