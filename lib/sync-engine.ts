@@ -1,6 +1,16 @@
 /**
  * lib/sync-engine.ts — client sync engine (browser only).
  *
+ * DISABLED 2026-12-09 (Ryan decision): cross-device sync is turned
+ * off entirely pending a re-architecture (repeated sync bugs since
+ * 2026-12-07: JSONB fingerprint duplication, drag fork, tombstone
+ * races, stale local display). SYNC_ENABLED = false below makes
+ * the engine a no-op: no pull, no push, no polling, no merge, no
+ * /api/sync/* traffic. The server data (Supabase sync_docs) is
+ * kept untouched as a backup for the rebuild. Local data stays
+ * per-device in localStorage. To re-enable, flip SYNC_ENABLED and
+ * re-verify the full sync suite first.
+ *
  * Local-first, offline-tolerant: localStorage is always the source of
  * truth for the UI. The engine runs a sync cycle on mount, every
  * 15s, and on focus / visibility / online; each cycle pulls the
@@ -503,6 +513,17 @@ const FETCH_TIMEOUT_MS = 8000;
 const OFF_PROBE_MS = 60000;
 
 /**
+ * Master kill-switch for cross-device sync. FALSE since 2026-12-09
+ * (Ryan decision: remove sync entirely, rebuild after the
+ * architecture is re-discussed; server data kept as backup).
+ * While false the engine never fetches /api/sync/*, never merges,
+ * never pushes, and reports status 'off' (the status bar hides
+ * the sync indicator). Sync code stays in the repo as reference
+ * for the rebuild — do not delete files for this.
+ */
+const SYNC_ENABLED = false;
+
+/**
  * Split a push payload into batches whose summed envelope bytes
  * stay under MAX_PUSH_BATCH_BYTES. The server caps one push
  * request at 1MB total — a large drawings store (~1.2MB on first
@@ -550,6 +571,13 @@ export class SyncEngine {
 
   start(): void {
     if (this.timer !== null) return;
+    if (!SYNC_ENABLED) {
+      // Sync disabled (2026-12-09): report 'off' so the status bar
+      // hides the sync indicator, and never start a cycle, a
+      // timer, or any listener. No /api/sync/* traffic, ever.
+      this.setStatus('off');
+      return;
+    }
     void this.syncNow();
     this.timer = window.setInterval(
       () => void this.syncNow(),
@@ -588,6 +616,7 @@ export class SyncEngine {
   /** One full cycle: pull, merge, push back what changed. Coalesces
    *  concurrent triggers. Never throws. */
   async syncNow(): Promise<void> {
+    if (!SYNC_ENABLED) return;
     if (this.stopped) return;
     if (this.inFlight !== null) return this.inFlight;
     const run = this.cycle();
@@ -1139,6 +1168,7 @@ export class SyncEngine {
    *  Failures are silent — the next load retries. Drawings go out
    *  as per-symbol shards (never the legacy single doc). */
   private flush(): void {
+    if (!SYNC_ENABLED) return;
     try {
       const { docs: local } = readLocalEnvelopes(this.meta);
       const toPush: Record<string, SyncEnvelope> = {};

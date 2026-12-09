@@ -4445,7 +4445,9 @@ export function createDrawingController(
     chart.removeOverlay({ groupId: cur.id });
     // Deletion propagation (tombstone): record the id so the sync
     // merge filters it out on every device instead of re-adding it
-    // from the server copy on the next sync.
+    // from the server copy on the next sync. (Sync disabled
+    // 2026-12-09: tombstone is local-only for now; kept so
+    // propagation works if sync is re-enabled.)
     recordDeletedDrawingIds(storeKeyFor(deps.getSymbol()), [cur.id]);
     // Stage C: the primary is gone — the multi-selection falls back
     // to its last remaining member, or clears entirely.
@@ -5040,7 +5042,9 @@ export function createDrawingController(
     }
     // Deletion propagation (tombstone): record the id so the sync
     // merge filters it out on every device instead of re-adding it
-    // from the server copy on the next sync.
+    // from the server copy on the next sync. (Sync disabled
+    // 2026-12-09: tombstone is local-only for now; kept so
+    // propagation works if sync is re-enabled.)
     recordDeletedDrawingIds(storeKeyFor(deps.getSymbol()), [id]);
     // Stage C: keep the multi-selection in sync (same fallback as
     // deleteSelected: last remaining member, or clear).

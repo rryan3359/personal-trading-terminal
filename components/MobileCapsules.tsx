@@ -1617,6 +1617,8 @@ export default function MobileBottomBar({
       // Deletion propagation (2026-12-09): same tombstone rule
       // as tools — unfavoriting records the id, re-favoriting
       // removes it again (interval ids are fixed too).
+      // (Sync disabled 2026-12-09: tombstone is local-only for
+      // now; kept so propagation works if sync is re-enabled.)
       if (wasFavorite) recordDeletedFavorite(iv);
       else removeDeletedFavorite(iv);
       return next;

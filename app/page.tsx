@@ -240,11 +240,12 @@ export default function Home() {
     useState<BinanceSocketStatus>('closed');
   /** Wall-clock ms of the last live tick (status bar), or null yet. */
   const [lastTickAt, setLastTickAt] = useState<number | null>(null);
-  /** Cross-device sync status (status bar indicator). Starts
-   *  'syncing'; the engine reports 'off' when sync is not configured
-   *  (no Supabase env vars) — the app then works local-only. */
+  /** Cross-device sync status (status bar indicator). Sync is
+   *  DISABLED since 2026-12-09 (Ryan decision: remove sync, rebuild
+   *  after re-architecture) — starts 'off' so the indicator never
+   *  shows; the engine also reports 'off' on start. */
   const [syncStatus, setSyncStatus] = useState<SyncStatusInfo>({
-    status: 'syncing',
+    status: 'off',
     lastSyncedAt: null,
     lastError: null,
   });
@@ -416,10 +417,12 @@ export default function Home() {
   }, [setSourceSync]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  // Cross-device sync (Supabase, Ryan 2026-12-07): start the engine
-  // once on mount. It is a no-op when sync is not configured (no
-  // Supabase env vars): the status goes 'off' and the app works
-  // local-only, exactly as before.
+  // Cross-device sync (Supabase, Ryan 2026-12-07) — DISABLED
+  // 2026-12-09 (Ryan decision: remove sync, rebuild after
+  // re-architecture). The engine is a no-op that reports 'off'
+  // (see SYNC_ENABLED in lib/sync-engine.ts); the app works
+  // local-only, exactly as before. The effect is kept so the
+  // rebuild only has to flip the switch back.
   useEffect(() => {
     const engine = createSyncEngine({ onStatus: setSyncStatus });
     engine.start();
@@ -877,14 +880,15 @@ export default function Home() {
     // The default list (lists[0]) and the last remaining list
     // can never be deleted. Check the ref first: the tombstone
     // must only be recorded when the deletion actually takes
-    // effect — recording one for lists[0] would delete it on
-    // every other device at the next sync.
+    // effect. (Sync is disabled since 2026-12-09, so the
+    // tombstone is local-only for now; kept so deletion
+    // propagation works again if sync is re-enabled.)
     const cur = watchlistsRef.current;
     if (cur.lists.length <= 1) return;
     if (cur.lists[0].id === id) return;
-    // Record the tombstone BEFORE removing the list, so the
-    // deletion propagates on the next sync instead of being
-    // re-added from the server copy (union merge).
+    // Record the tombstone BEFORE removing the list. (Sync
+    // disabled: local effect only for now; kept so deletion
+    // propagation works again if sync is re-enabled.)
     recordDeletedWatchlist(id);
     setWatchlists((prev) => {
       // Guards repeated inside the updater (defense in depth):

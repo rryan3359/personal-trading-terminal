@@ -2065,6 +2065,8 @@ export default function DrawingBar({
       // or the server copy re-adds the tool on the next cycle.
       // Re-favoriting removes the id again — a favorite's id is
       // fixed, so its own tombstone would filter it out.
+      // (Sync disabled 2026-12-09: tombstone is local-only for
+      // now; kept so propagation works if sync is re-enabled.)
       if (wasFavorite) recordDeletedFavorite(id);
       else removeDeletedFavorite(id);
       return next;
