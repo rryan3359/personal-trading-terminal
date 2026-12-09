@@ -3245,7 +3245,8 @@ let fibonacciRegistered = false;
  * from extendData.levels when present, otherwise FIB_LEVELS.
  * Phase 2 dialog options (all in extendData, defaults preserve the old
  * look): levelColors (per-level colours), fibExtend ('left' | 'right' |
- * 'both', default 'both' = full width), fibBackground (fill the 0–100%
+ * 'both', default 'right' = from the fib's left point to the right edge,
+ * TV-style), fibBackground (fill the 0–100%
  * range, default false), showTrendline (diagonal p0 -> p1, default
  * false), fibLevelText (show the level labels, default true).
  */
@@ -3285,7 +3286,7 @@ export function registerFibonacciRetracementOverlay(): void {
       const valueDif = v0 - v1;
       const minX = Math.min(coordinates[0].x, coordinates[1].x);
       const maxX = Math.max(coordinates[0].x, coordinates[1].x);
-      const fibExtend = ext.fibExtend === 'left' ? 'left' : ext.fibExtend === 'right' ? 'right' : 'both';
+      const fibExtend = ext.fibExtend === 'left' ? 'left' : ext.fibExtend === 'both' ? 'both' : 'right';
       const xStart = fibExtend === 'right' ? minX : 0;
       const xEnd = fibExtend === 'left' ? maxX : bounding.width;
       const figures: Array<Record<string, unknown>> = [];
@@ -3935,7 +3936,7 @@ export function registerGeometryOverlays(): void {
  *                  per-tool default below
  *   levelColors -> per-level line colours (fallback: FIB_LEVEL_COLORS)
  *   fibExtend   -> 'left' | 'right' | 'both' (channel / fan only;
- *                  fan defaults to 'right', the rest to 'both')
+ *                  default 'right', TV-style)
  *   fibLevelText -> show the level labels (default true)
  * Levels are data-space ratios: a level r of a price move dv = v1-v0
  * sits at v0 + r*dv. All geometry is computed in pixel space from
@@ -4059,16 +4060,22 @@ export function fibLevelEnabledOf(
   return list[i] !== false;
 }
 
-/** Level-line horizontal extent (channel / fan). Fan defaults to
- *  'right' (rays run forward in time); the rest default to 'both'. */
+/** Level-line horizontal extent (channel / fan). Defaults to
+ *  'right' (level lines run forward in time from the fib's left
+ *  point, TV-style); an explicit stored 'left' / 'both' is kept. */
 export function fibExtendOf(
   overlay: { extendData?: unknown },
   name: string,
 ): 'left' | 'right' | 'both' {
   const ext = (overlay.extendData ?? {}) as Record<string, unknown>;
-  if (ext.fibExtend === 'left' || ext.fibExtend === 'right')
+  if (
+    ext.fibExtend === 'left' ||
+    ext.fibExtend === 'right' ||
+    ext.fibExtend === 'both'
+  )
     return ext.fibExtend;
-  return name === 'fibFan' ? 'right' : 'both';
+  void name;
+  return 'right';
 }
 
 type FibPt = { x: number; y: number };
