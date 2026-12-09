@@ -68,7 +68,9 @@ import {
   FIB_LEVEL_COLORS,
   GANN_FAN_ANGLES,
   cancelRectangleDrag as cancelRectangleDragInTheme,
+  cancelRayDrag as cancelRayDragInTheme,
   computeRectanglePoints,
+  consumeRayDragCancelled,
   consumeRectangleDragCancelled,
   fibExtendOf,
   fibLevelsOf,
@@ -80,6 +82,7 @@ import {
   isPatternTool,
   isPitchforkTool,
   isPositionTool,
+  isRayDragCancelled,
   markPositionDragEnd,
   markPositionDragStart,
   markRayDragEnd,
@@ -611,6 +614,14 @@ export interface DrawingController {
    * constrain. Returns whether a drag was cancelled.
    */
   cancelRectangleDrag: () => boolean;
+  /**
+   * Horizontal ray (rule 4): cancel an in-progress ray drag
+   * (Esc / window blur) — restore the mousedown snapshot. The
+   * drag stays marked cancelled so the following mouseup restores
+   * it explicitly and skips the release snap / compensation.
+   * Returns whether a drag was cancelled.
+   */
+  cancelRayDrag: () => boolean;
   cancelPendingArmPush: () => void;
   openDialogFor: (
     id: string,
@@ -3101,7 +3112,7 @@ export function createDrawingController(
             const n = Number(key.slice('overlay_figure_point_'.length));
             pointIndex = Number.isInteger(n) ? n : null;
           }
-          markRayDragStart(e.overlay.id, pointIndex);
+          markRayDragStart(e.overlay.id, pointIndex, e.overlay.points);
         }
         // Record the pre-move snapshot; history is pushed at move end
         // only if the overlay actually moved. A plain click on a
@@ -3313,6 +3324,19 @@ export function createDrawingController(
         // pinned delta (dtMs 0), i.e. vertically only, matching
         // the ray.
         if (saved.name === 'horizontalRayLine') {
+          // Esc/blur cancelled this drag: hold the press snapshot
+          // and skip the rest of the move (Shift lock, followers).
+          // The library re-translates the points from its press
+          // anchor on every mousemove, so the hold must re-assert
+          // here each frame; the mouseup restores it explicitly
+          // and skips the snap / compensation below.
+          if (isRayDragCancelled(e.overlay.id)) {
+            e.chart.overrideOverlay({
+              id: e.overlay.id,
+              points: before.points.map((p) => ({ ...p })),
+            });
+            return;
+          }
           const beforePts = before.points;
           let changed = false;
           const pinned = live.map((p, i) => {
@@ -3482,6 +3506,21 @@ export function createDrawingController(
             points: rectCancelledSnapshot.map((p) => ({ ...p })),
           });
         }
+        // Horizontal ray (rule 4): same Esc/blur cancel restore as
+        // the rectangle — the mouseup restores the mousedown
+        // snapshot explicitly before the history comparison, so the
+        // compensation / release snap below see the restored points
+        // and no-op via the rayCancelledSnapshot gate.
+        const rayCancelledSnapshot =
+          saved.name === 'horizontalRayLine'
+            ? consumeRayDragCancelled(e.overlay.id)
+            : null;
+        if (rayCancelledSnapshot !== null) {
+          e.chart.overrideOverlay({
+            id: e.overlay.id,
+            points: rayCancelledSnapshot.map((p) => ({ ...p })),
+          });
+        }
         // Item 4: take the raw press point out first (same reason:
         // the early returns below must not leave it behind). The
         // compensation itself runs after the early return, below.
@@ -3586,6 +3625,7 @@ export function createDrawingController(
         let releaseSnapped = false;
         if (
           rectCancelledSnapshot === null &&
+          rayCancelledSnapshot === null &&
           dragGateAtRelease !== null &&
           dragGateAtRelease.id === e.overlay.id &&
           !isPositionTool(saved.name) &&
@@ -3632,6 +3672,7 @@ export function createDrawingController(
         }
         if (
           rectCancelledSnapshot === null &&
+          rayCancelledSnapshot === null &&
           pressRaw !== undefined &&
           typeof e.x === 'number' &&
           typeof e.y === 'number' &&
@@ -5832,6 +5873,17 @@ export function createDrawingController(
     return cancelRectangleDragInTheme(chart);
   };
 
+  /**
+   * Horizontal ray (rule 4): same Esc / blur cancel as the
+   * rectangle — restore the mousedown snapshot; onPressedMoveEnd
+   * consumes it. Returns whether a drag was cancelled.
+   */
+  const cancelRayDrag = (): boolean => {
+    const chart = deps.getChart();
+    if (!chart) return false;
+    return cancelRayDragInTheme(chart);
+  };
+
   /** Toggle-all for the object list (checked set lives here). */
   const toggleAllChecked = (): void => {
     const items = objectListItemsRef.current;
@@ -5871,6 +5923,7 @@ export function createDrawingController(
     cancelDrawing,
     cancelPositionDrag,
     cancelRectangleDrag,
+    cancelRayDrag,
     cancelPendingArmPush,
     openDialogFor,
     closeDialog,

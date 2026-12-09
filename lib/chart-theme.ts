@@ -780,28 +780,131 @@ const rayLastPoints = new Map<string, { anchorTs: number; dirTs: number }>();
 let rayDraggingId: string | null = null;
 let rayDraggingPoint: number | null = null;
 
+/**
+ * Mousedown snapshot per horizontal-ray overlay id, for Esc / blur
+ * restore (the rectangle snapshot pattern). Written at press start
+ * by markRayDragStart, cleared at move end (or when a cancelled
+ * drag is consumed). The controller's live pin already pins
+ * timestamps every frame, but only a snapshot restores the price
+ * on cancel.
+ */
+const rayDragStartPoints = new Map<
+  string,
+  Array<{ timestamp: number; value: number }>
+>();
+
+/**
+ * Overlay ids whose horizontal-ray drag was cancelled by Esc / blur.
+ * The snapshot stays in rayDragStartPoints until the mouseup
+ * consumes it: the controller holds the press snapshot on every
+ * move frame while the id is here, and move end restores it
+ * explicitly and skips the release snap / compensation.
+ */
+const rayDragCancelled = new Set<string>();
+
 export function markRayDragStart(
   id: string,
   pointIndex: number | null,
+  points?: Array<{ timestamp?: number; value?: number }>,
 ): void {
   rayDraggingId = id;
   rayDraggingPoint = pointIndex;
+  // A new drag supersedes any cancelled drag left behind by a blur
+  // whose mouseup never arrived.
+  rayDragCancelled.delete(id);
+  // Snapshot the live points for Esc / blur restore. Both points
+  // must carry timestamp + value; otherwise no snapshot and move
+  // end falls back to the timestamp-only restore.
+  if (points !== undefined && points.length >= 2) {
+    const p0 = points[0];
+    const p1 = points[1];
+    if (
+      p0?.timestamp !== undefined &&
+      p0?.value !== undefined &&
+      p1?.timestamp !== undefined &&
+      p1?.value !== undefined
+    ) {
+      rayDragStartPoints.set(id, [
+        { timestamp: p0.timestamp, value: p0.value },
+        { timestamp: p1.timestamp, value: p1.value },
+      ]);
+    }
+  }
 }
 
 /**
  * Clears the drag mark for an overlay. Returns the point index
  * that was being dragged (null for a body drag, or when no drag
  * was marked). Called first in the controller's onPressedMoveEnd
- * so the early returns there never leave it set.
+ * so the early returns there never leave it set. The snapshot is
+ * cleared too: a normal move end has no further use for it. A
+ * cancelled drag's mark was already cleared by cancelRayDrag, so
+ * this is a no-op there and the snapshot survives for the consume.
  */
 export function markRayDragEnd(id: string): number | null {
   if (rayDraggingId === id) {
     const pointIndex = rayDraggingPoint;
     rayDraggingId = null;
     rayDraggingPoint = null;
+    rayDragStartPoints.delete(id);
     return pointIndex;
   }
   return null;
+}
+
+/**
+ * Esc / blur mid-drag: restore the mousedown snapshot and clear the
+ * drag mark, but keep the snapshot + a cancelled mark so the
+ * controller holds the press snapshot on every move frame until
+ * the mouseup (consumeRayDragCancelled) and move end can restore
+ * it explicitly. Returns true when a ray drag was in progress and
+ * restored. A no-op when no ray drag is marked. Mirrors
+ * cancelRectangleDrag.
+ */
+export function cancelRayDrag(chart: Chart): boolean {
+  if (rayDraggingId === null) return false;
+  const id = rayDraggingId;
+  const start = rayDragStartPoints.get(id);
+  rayDraggingId = null;
+  rayDraggingPoint = null;
+  if (start === undefined) return false;
+  rayDragCancelled.add(id);
+  const live = chart.getOverlays({ id })[0];
+  if (!live) {
+    rayDragCancelled.delete(id);
+    rayDragStartPoints.delete(id);
+    return false;
+  }
+  chart.overrideOverlay({
+    id,
+    points: start.map((p) => ({ ...p })),
+  });
+  return true;
+}
+
+/**
+ * Whether this overlay's horizontal-ray drag was cancelled by
+ * Esc / blur and not yet consumed by the mouseup.
+ */
+export function isRayDragCancelled(id: string): boolean {
+  return rayDragCancelled.has(id);
+}
+
+/**
+ * Consume a cancelled horizontal-ray drag (called by the
+ * controller's onPressedMoveEnd). Returns the mousedown snapshot
+ * when this overlay's drag was cancelled by Esc/blur, so move end
+ * can restore it explicitly before the history comparison; null
+ * otherwise. Cleans up the cancelled mark + snapshot either way.
+ */
+export function consumeRayDragCancelled(
+  id: string,
+): Array<{ timestamp: number; value: number }> | null {
+  if (!rayDragCancelled.has(id)) return null;
+  rayDragCancelled.delete(id);
+  const start = rayDragStartPoints.get(id) ?? null;
+  rayDragStartPoints.delete(id);
+  return start;
 }
 
 /**

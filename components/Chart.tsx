@@ -1836,6 +1836,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         // snapshot; the following mouseup skips the release
         // compensation / Shift constrain.
         if (drawingController.cancelRectangleDrag()) return;
+        // Horizontal ray (rule 4): Esc mid-drag restores the
+        // mousedown snapshot; the following mouseup skips the
+        // release snap / compensation.
+        if (drawingController.cancelRayDrag()) return;
         const drawingId = drawingController.getDrawingId();
         if (drawingId) {
           // A path/pen with at least 2 points finishes on Esc
@@ -1908,6 +1912,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       // Rectangle (rule 4): a lost window focus mid-drag restores
       // the mousedown snapshot.
       drawingController.cancelRectangleDrag();
+      // Horizontal ray (rule 4): a lost window focus mid-drag
+      // restores the mousedown snapshot.
+      drawingController.cancelRayDrag();
       if (!modifierRef.current) return;
       modifierRef.current = false;
       const id = drawingController.getDrawingId();
