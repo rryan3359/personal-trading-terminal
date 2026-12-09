@@ -105,9 +105,11 @@ import {
 } from '@/lib/position-calc';
 import {
   createDragMagnetGate,
+  dragMagnetEngaged,
   dragMagnetRawPressPoint,
   dragMagnetReleaseTarget,
   magnetOhlcGeometry,
+  nearestOhlcToValue,
   snapDragMagnetCursor,
   stepDragMagnet,
   type DragMagnetGate,
@@ -3366,6 +3368,57 @@ export function createDrawingController(
             e.chart.overrideOverlay({ id: e.overlay.id, points: pinned });
             live = pinned;
           }
+          // Anchor drag (Resizing) with magnet: snap the value to
+          // the OHLC price nearest the raw cursor value, across
+          // all loaded candles. The timestamp is pinned to the
+          // press candle, so the value must be an OHLC price near
+          // the raw cursor value — not the OHLC of one fixed
+          // candle. The press candle alone saturates at its
+          // high/low (drag up from the high and the value cannot
+          // move, looking stuck); the cursor's candle alone can
+          // sit far below/above the raw value when the cursor
+          // moves many bars, so its nearest OHLC goes the wrong
+          // way (drag up, value down). The nearest OHLC in price
+          // is direction-correct by construction and always a
+          // real OHLC. When the gate is not engaged, use the raw
+          // cursor value. Body drags have no gate (magnet-free),
+          // so this only runs for anchor drags. Both points share
+          // the ray's single price.
+          if (
+            deps.mode.modeRef.current === 'Resizing' &&
+            typeof e.x === 'number' &&
+            typeof e.y === 'number'
+          ) {
+            const gate = dragMagnetGateRef.current;
+            if (gate !== null && gate.id === e.overlay.id) {
+              const raw = e.chart.convertFromPixel([{ x: e.x, y: e.y }]);
+              const first = Array.isArray(raw) ? raw[0] : raw;
+              if (
+                typeof first?.value === 'number' &&
+                typeof first?.timestamp === 'number'
+              ) {
+                const target = nearestOhlcToValue(
+                  e.chart,
+                  first.value,
+                  e.y,
+                  first.timestamp,
+                );
+                const engaged = dragMagnetEngaged(
+                  gate.liveMode,
+                  target,
+                  gate.engaged,
+                );
+                const value =
+                  engaged && target !== null ? target.ohlc : first.value;
+                const snapped = live.map((p) => ({ ...p, value }));
+                e.chart.overrideOverlay({
+                  id: e.overlay.id,
+                  points: snapped,
+                });
+                live = snapped;
+              }
+            }
+          }
         }
         // Anchor drags (Resizing) stop here: the ray live pin
         // above is the only shared logic they need. The Shift
@@ -3640,12 +3693,19 @@ export function createDrawingController(
               Math.abs(e.y - dragGateAtRelease.pressY)
             : 0;
         let releaseSnapped = false;
+        // Horizontal ray anchor drags skip the release snap: the
+        // live pin above already snaps the value to the OHLC
+        // nearest the raw cursor value every frame, so the final
+        // value is correct; the generic release target (release
+        // cursor's candle) would overwrite it with a distant
+        // candle's OHLC and can move the value the wrong way.
         if (
           rectCancelledSnapshot === null &&
           rayCancelledSnapshot === null &&
           dragGateAtRelease !== null &&
           dragGateAtRelease.id === e.overlay.id &&
           !isPositionTool(saved.name) &&
+          saved.name !== 'horizontalRayLine' &&
           typeof e.x === 'number' &&
           typeof e.y === 'number' &&
           !axisXLocked &&

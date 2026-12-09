@@ -182,6 +182,48 @@ export function dragMagnetTarget(
 }
 
 /**
+ * Nearest OHLC price to a raw cursor value, across all loaded
+ * candles. For a horizontal-ray anchor drag the timestamp is
+ * pinned to the press candle, so the value must be an OHLC price
+ * near the raw cursor value — not the OHLC of one fixed candle.
+ * The press candle alone saturates at its high/low (drag up from
+ * the high and the value cannot move, looking stuck); the
+ * cursor's candle alone can sit far below/above the raw value
+ * when the cursor moves many bars, so its nearest OHLC goes the
+ * wrong way (drag up, value down). The nearest OHLC in price is
+ * direction-correct by construction and always a real OHLC. The
+ * px distance is measured against the cursor Y via the cursor
+ * candle's timestamp (the y-axis maps value -> pixel
+ * independently of timestamp). Null when no candle converts.
+ */
+export function nearestOhlcToValue(
+  chart: Chart,
+  rawValue: number,
+  cursorY: number,
+  timestamp: number,
+): DragMagnetTarget | null {
+  if (!Number.isFinite(rawValue)) return null;
+  const list = chart.getDataList() ?? [];
+  let best: number | null = null;
+  let bestDist = Infinity;
+  for (const candle of list) {
+    const ohlc = [candle.open, candle.high, candle.low, candle.close];
+    for (const v of ohlc) {
+      const d = Math.abs(v - rawValue);
+      if (d < bestDist) {
+        bestDist = d;
+        best = v;
+      }
+    }
+  }
+  if (best === null) return null;
+  const px = chart.convertToPixel([{ timestamp, value: best }]);
+  const p = Array.isArray(px) ? px[0] : px;
+  if (typeof p?.y !== 'number') return null;
+  return { ohlc: best, distPx: Math.abs(p.y - cursorY) };
+}
+
+/**
  * The engage rule. Weak: enter within 8px, exit past 10px.
  * Strong: enter within 24px, exit past 26px (same shape, 3x
  * weak). Strong used to engage at any distance; that clamped
