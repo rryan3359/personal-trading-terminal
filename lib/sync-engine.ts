@@ -324,29 +324,36 @@ function readLocalDrawingShards(meta: SyncMeta): {
 }
 
 /**
- * The doc data for one symbol, in reassembly order: chunk rows by
- * index ascending, then the shard row. `docs` is a flat map of
- * shard/chunk keys to envelopes (local or server); 'skip'/null
- * entries are ignored.
+ * The doc rows for one symbol, in reassembly order: chunk rows by
+ * index ascending, then the shard row — each with its envelope
+ * stamp, so mergeDrawingsSymbolLists can resolve a same-id
+ * conflict by last-write-wins (a stale row left over from a
+ * shard<->chunk transition always has an older stamp than the
+ * live rows). `docs` is a flat map of shard/chunk keys to
+ * envelopes (local or server); 'skip'/null entries are ignored.
  */
 function drawingsSymbolDocLists(
   docs: Record<string, LocalEnvelope>,
   symbolKey: string,
-): unknown[] {
-  const chunks: Array<[number, unknown]> = [];
+): Array<{ data: unknown; updatedAt: number }> {
+  const chunks: Array<[number, unknown, number]> = [];
   let shardData: unknown = undefined;
+  let shardUpdatedAt = 0;
   for (const [key, env] of Object.entries(docs)) {
     if (env === 'skip' || env === null) continue;
     if (drawingsListSymbolKey(key) !== symbolKey) continue;
     if (isDrawingsChunkKey(key)) {
-      chunks.push([drawingsChunkIndex(key) ?? 0, env.data]);
+      chunks.push([drawingsChunkIndex(key) ?? 0, env.data, env.updated_at]);
     } else {
       shardData = env.data;
+      shardUpdatedAt = env.updated_at;
     }
   }
   chunks.sort((a, b) => a[0] - b[0]);
-  const out = chunks.map(([, data]) => data);
-  if (shardData !== undefined) out.push(shardData);
+  const out = chunks.map(([, data, updatedAt]) => ({ data, updatedAt }));
+  if (shardData !== undefined) {
+    out.push({ data: shardData, updatedAt: shardUpdatedAt });
+  }
   return out;
 }
 
@@ -920,17 +927,39 @@ export class SyncEngine {
         const mergedDeleted: DeletedDrawingsStore = {};
         let drawingsChanged = false;
         for (const symbolKey of symbols) {
+          const localUpdatedAt = drawingsSymbolUpdatedAt(local, symbolKey);
+          const serverUpdatedAt = drawingsSymbolUpdatedAt(
+            serverEnvs,
+            symbolKey,
+          );
           const localList = mergeDrawingsSymbolLists(
             drawingsSymbolDocLists(local, symbolKey),
           );
           const serverList = mergeDrawingsSymbolLists(
             drawingsSymbolDocLists(serverEnvs, symbolKey),
           );
-          let mergedList = mergeDrawingsShard(localList, serverList);
+          // Same-id conflicts are one drawing edited twice: the
+          // newer side wins (ties go to the server so both sides
+          // agree). The pre-2026-12-09 rule re-id'd the incoming
+          // copy, forking an undeletable duplicate per cycle.
+          let mergedList = mergeDrawingsShard(
+            localList,
+            serverList,
+            serverUpdatedAt >= localUpdatedAt
+              ? 'keep-incoming'
+              : 'keep-target',
+          );
           // Fold the legacy row's list for this symbol into the merge.
           const legacyList = legacyStore[symbolKey];
           if (legacyList !== undefined) {
-            mergedList = mergeDrawingsShard(mergedList, legacyList);
+            mergedList = mergeDrawingsShard(
+              mergedList,
+              legacyList,
+              (legacyEnv?.updated_at ?? 0) >=
+                Math.max(localUpdatedAt, serverUpdatedAt)
+                ? 'keep-incoming'
+                : 'keep-target',
+            );
           }
           // Deletion propagation (tombstones): union the
           // deleted-ids sets (local + server) and drop any overlay
@@ -973,8 +1002,8 @@ export class SyncEngine {
             );
           }
           const updatedAt = Math.max(
-            drawingsSymbolUpdatedAt(local, symbolKey),
-            drawingsSymbolUpdatedAt(serverEnvs, symbolKey),
+            localUpdatedAt,
+            serverUpdatedAt,
             legacyEnv?.updated_at ?? 0,
           );
           mergedDrawings[symbolKey] = mergedList;

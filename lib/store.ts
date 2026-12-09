@@ -770,14 +770,44 @@ function overlayFingerprint(o: SavedOverlay): string {
 }
 
 /**
+ * What to do when `incoming` holds an overlay with an id already
+ * in `target` but a genuinely different geometry (2026-12-09,
+ * sync LWW fix):
+ * - 'keep-both' — the pre-2026-12-09 policy: keep both by re-id'ing
+ *   the incoming one. Used ONLY by the one-shot local store
+ *   migrations below (v3/v4): a migration must never drop a
+ *   drawing, and it runs once per version bump, so a re-id there
+ *   can never fork across sync cycles.
+ * - 'keep-target' — the incoming version loses: the target's
+ *   (older / local) version stands. Used by sync merges when the
+ *   target side's envelope is newer.
+ * - 'keep-incoming' — the incoming version wins and REPLACES the
+ *   target's version in place (same list position, so restore
+ *   order is stable). Used by sync merges when the incoming
+ *   side's envelope is newer.
+ *
+ * Same id + different geometry on a single-user terminal is one
+ * drawing edited twice, not two drawings — the newer edit wins.
+ * The old 'keep-both' rule was a leftover from the 2026-12-07
+ * JSONB key-order bug (same id, different JSON string, same
+ * geometry — a false conflict); the canonical fingerprint has
+ * since made that case a dedup skip, and keeping both on a REAL
+ * conflict forked an undeletable copy per sync cycle (drag an
+ * overlay -> its server copy is re-id'd -> delete tombstones
+ * only the original id -> the copy comes back on the next pull).
+ */
+export type OverlayConflictMode = 'keep-both' | 'keep-target' | 'keep-incoming';
+
+/**
  * Merge `incoming` overlays into `target` in place, deduping by id
  * AND by geometry. Same id + same geometry: skip (already there).
  * Same geometry under a different id: skip too — it is a duplicate,
  * not a distinct drawing (this collapses the copies the JSONB
  * key-order bug created, and guards the merge against any future
  * duplicate-creating path). Same id but genuinely different
- * geometry: re-id the incoming one so no drawing is dropped by the
- * merge.
+ * geometry: resolved by `onConflict` (default 'keep-both', the
+ * migration policy — see OverlayConflictMode; sync callers pass
+ * 'keep-target' / 'keep-incoming' by envelope updated_at).
  *
  * Exported for the cross-device sync merge (lib/sync-merge.ts),
  * which reuses exactly this dedup policy so a phone/computer merge
@@ -786,9 +816,11 @@ function overlayFingerprint(o: SavedOverlay): string {
 export function mergeOverlayLists(
   target: SavedOverlay[],
   incoming: SavedOverlay[],
+  onConflict: OverlayConflictMode = 'keep-both',
 ): SavedOverlay[] {
   const seenIds = new Set(target.map((o) => o.id));
   const seenFingerprints = new Set(target.map(overlayFingerprint));
+  const indexById = new Map(target.map((o, i) => [o.id, i] as const));
   for (const o of incoming) {
     if (typeof o?.name !== 'string' || !Array.isArray(o?.points)) continue;
     const fp = overlayFingerprint(o);
@@ -799,14 +831,36 @@ export function mergeOverlayLists(
       target.push(o);
       seenIds.add(o.id);
       seenFingerprints.add(fp);
+      indexById.set(o.id, target.length - 1);
       continue;
     }
-    // Same id, genuinely different geometry: a real conflict — keep
-    // both by re-id'ing the incoming one.
-    const copy = { ...o, id: newOverlayId() };
-    target.push(copy);
-    seenIds.add(copy.id);
-    seenFingerprints.add(fp);
+    // Same id, genuinely different geometry: a real conflict —
+    // one drawing edited twice. Resolve by onConflict.
+    if (onConflict === 'keep-both') {
+      const copy = { ...o, id: newOverlayId() };
+      target.push(copy);
+      seenIds.add(copy.id);
+      seenFingerprints.add(fp);
+      indexById.set(copy.id, target.length - 1);
+    } else if (onConflict === 'keep-incoming') {
+      const idx = indexById.get(o.id);
+      if (idx === undefined) continue;
+      const oldFp = overlayFingerprint(target[idx]);
+      target[idx] = o;
+      // Maintain the fingerprint set: drop the old geometry only
+      // when no other overlay still has it, or a genuinely new
+      // drawing re-using that geometry (fresh id) would be
+      // skipped as a duplicate.
+      if (
+        !target.some(
+          (t, i) => i !== idx && overlayFingerprint(t) === oldFp,
+        )
+      ) {
+        seenFingerprints.delete(oldFp);
+      }
+      seenFingerprints.add(fp);
+    }
+    // 'keep-target': skip the incoming version.
   }
   return target;
 }

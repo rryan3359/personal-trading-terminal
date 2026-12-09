@@ -11,9 +11,12 @@
  * client wall-clock `updated_at` (ms) that drives last-write-wins for
  * the scalar documents. Union documents (drawings, watchlists,
  * favorites) merge by id and never drop an entry; a same-id /
- * different-content conflict keeps BOTH (the incoming one is re-id'd),
- * exactly the policy the drawings migrations already use
- * (mergeOverlayLists in lib/store.ts).
+ * different-content drawings conflict is resolved by last-write-wins
+ * on the envelopes' `updated_at` (ties go to the remote side, so both
+ * sides agree) — the pre-2026-12-09 rule kept BOTH by re-id'ing the
+ * incoming one, which forked an undeletable copy per sync cycle
+ * whenever a drag edited a drawing (see mergeOverlayLists in
+ * lib/store.ts).
  *
  * First sync is a merge, never an overwrite: a device pulls the
  * server docs, unions them with its own localStorage, and pushes the
@@ -30,6 +33,7 @@ import {
   mergeOverlayLists,
   newOverlayId,
   type DrawingsStore,
+  type OverlayConflictMode,
   type SavedOverlay,
 } from '@/lib/store';
 import {
@@ -464,15 +468,20 @@ export function splitDrawingsStore(
  * Union several overlay lists for ONE symbol (its chunk rows in
  * index order, then its shard row). Reuses mergeOverlayLists:
  * same-id + same fingerprint dedups, same-id + different content
- * re-ids the incoming one. Never drops an overlay. Use this to
- * reassemble a symbol from its rows.
+ * resolves by last-write-wins on the rows' envelope stamps — a
+ * symbol uses EITHER one shard row OR chunk rows, never both from
+ * the same client, so a stale row left over from a shard<->chunk
+ * transition is always older than the live rows and loses; ties
+ * keep the chunk-then-shard order (stable sort). Never drops an
+ * overlay. Use this to reassemble a symbol from its rows.
  */
 export function mergeDrawingsSymbolLists(
-  lists: unknown[],
+  rows: Array<{ data: unknown; updatedAt: number }>,
 ): SavedOverlay[] {
+  const sorted = [...rows].sort((a, b) => a.updatedAt - b.updatedAt);
   const out: SavedOverlay[] = [];
-  for (const list of lists) {
-    mergeOverlayLists(out, cleanDrawingsList(list));
+  for (const row of sorted) {
+    mergeOverlayLists(out, cleanDrawingsList(row.data), 'keep-incoming');
   }
   return out;
 }
@@ -480,14 +489,21 @@ export function mergeDrawingsSymbolLists(
 /**
  * One shard's merge: union of two overlay lists for the same
  * symbol, reusing the app's own mergeOverlayLists (same-id + same
- * fingerprint skips, same-id + different content re-ids the
- * incoming one). Never drops a drawing.
+ * fingerprint skips, same-id + different content resolves by
+ * `onConflict` — sync callers pass 'keep-incoming' when the remote
+ * envelope is newer, 'keep-target' otherwise; ties go incoming so
+ * both sides agree). Never drops a drawing.
  */
 export function mergeDrawingsShard(
   local: unknown,
   remote: unknown,
+  onConflict: OverlayConflictMode = 'keep-both',
 ): SavedOverlay[] {
-  return mergeOverlayLists(cleanDrawingsList(local), cleanDrawingsList(remote));
+  return mergeOverlayLists(
+    cleanDrawingsList(local),
+    cleanDrawingsList(remote),
+    onConflict,
+  );
 }
 
 /** Validate a deleted-ids set: deduped, non-empty strings only. */
@@ -524,19 +540,24 @@ export function filterDeletedOverlays(
 /**
  * Drawings merge: per symbol-key union, reusing the app's own
  * mergeOverlayLists (same-id + same fingerprint skips, same-id +
- * different content re-ids the incoming one). Local is the merge
+ * different content resolves by `onConflict`). Local is the merge
  * target, remote is incoming. Never drops a drawing.
  */
 export function mergeDrawings(
   local: unknown,
   remote: unknown,
+  onConflict: OverlayConflictMode = 'keep-both',
 ): DrawingsStore {
   const a = cleanDrawingsStore(local);
   const b = cleanDrawingsStore(remote);
   const out: DrawingsStore = {};
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
   for (const key of keys) {
-    out[key] = mergeOverlayLists([...(a[key] ?? [])], [...(b[key] ?? [])]);
+    out[key] = mergeOverlayLists(
+      [...(a[key] ?? [])],
+      [...(b[key] ?? [])],
+      onConflict,
+    );
   }
   return out;
 }
@@ -861,18 +882,32 @@ export function mergeSyncDoc(
     };
   }
   // Drawings shard or chunk: overlay-list union for one symbol
-  // (or one slice of a symbol).
+  // (or one slice of a symbol). Same-id conflicts resolve by
+  // last-write-wins on the envelopes' updated_at — ties go to the
+  // remote side so both sides agree (same rule as appearance).
   if (isDrawingsListKey(key)) {
     return {
       v: 1,
       updated_at,
-      data: mergeDrawingsShard(local.data, remote.data),
+      data: mergeDrawingsShard(
+        local.data,
+        remote.data,
+        remote.updated_at >= local.updated_at
+          ? 'keep-incoming'
+          : 'keep-target',
+      ),
     };
   }
   let data: unknown;
   switch (key) {
     case 'drawings':
-      data = mergeDrawings(local.data, remote.data);
+      data = mergeDrawings(
+        local.data,
+        remote.data,
+        remote.updated_at >= local.updated_at
+          ? 'keep-incoming'
+          : 'keep-target',
+      );
       break;
     case 'watchlists': {
       const merged = mergeWatchlists(local.data, remote.data);
