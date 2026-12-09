@@ -755,11 +755,11 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   }
   const crosshair = crosshairRef.current;
   /**
-   * Touch crosshair + magnifier (2026-12-09, Ryan: mobile crosshair
+   * Touch crosshair (2026-12-09, Ryan: mobile crosshair
    * should follow the finger like desktop hover). App-owned overlay
    * (lib/touch-crosshair.ts): the library has no API to move its
-   * crosshair, so the controller draws its own lines + labels +
-   * magnifier and hides the built-in one while visible. Created once
+   * crosshair, so the controller draws its own lines + labels and
+   * hides the built-in one while visible. Created once
    * in the effect below; the pointer handlers drive it. The active
    * touch pointer ids gate it: a second finger (pinch zoom) hides
    * it instead of fighting the gesture.
@@ -2675,7 +2675,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Touch crosshair + magnifier (2026-12-09): created once; the
+  // Touch crosshair (2026-12-09): created once; the
   // controller owns its DOM inside the wrapper and updates it
   // imperatively from the pointer handlers below. Disposing
   // restores the built-in crosshair if a touch was mid-flight.
@@ -2804,7 +2804,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         drawingController.getSelected()?.id ?? null;
       // Touch crosshair (2026-12-09): show it at the press point
       // immediately — the finger is already aiming, and the
-      // magnifier is what makes a tap-tap second point aimable
+      // crosshair is what makes a tap-tap second point aimable
       // instead of blind. A second finger (pinch) hides it.
       touchPointerIdsRef.current.add(e.pointerId);
       if (touchPointerIdsRef.current.size === 1) {

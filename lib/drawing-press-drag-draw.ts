@@ -63,7 +63,7 @@
  * allowlist is every totalStep-3 two-point draw, and the gesture
  * also engages at step 2 — the first point is already placed by
  * tap, so the press-drag aims + places the second point instead
- * of tapping it blind (the touch crosshair + magnifier show
+ * of tapping it blind (the touch crosshair shows
  * exactly where the release will land). Step 2 has no step
  * transition (nextStep would complete the draw); engaging only
  * drives the live preview and blocks the library moves, and the
@@ -82,7 +82,7 @@ const PRESS_DRAG_TOOLS = new Set([
 // Touch-only extension (2026-12-09): every totalStep-3 two-point
 // draw can be press-dragged on a phone, so the second point is
 // aimed by dragging instead of tapped blind — the touch crosshair
-// + magnifier (lib/touch-crosshair.ts) shows exactly where the
+// (lib/touch-crosshair.ts) shows exactly where the
 // release will land. Desktop mouse is untouched (its hover already
 // aims the preview, and a mouse drag must keep meaning pan /
 // click-click). Step-2 press-drag is touch-only for the same

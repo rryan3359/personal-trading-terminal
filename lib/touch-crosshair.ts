@@ -1,5 +1,5 @@
 /**
- * lib/touch-crosshair.ts — app-owned touch crosshair + magnifier.
+ * lib/touch-crosshair.ts — app-owned touch crosshair.
  * (2026-12-09, Ryan: "為啥手機板不能像這樣" — desktop video shows
  * the crosshair smoothly following the mouse; on mobile it froze.)
  *
@@ -10,14 +10,14 @@
  * target and nothing follows it). This controller draws the app's
  * own crosshair in an overlay layer on top of the chart container:
  * vertical + horizontal lines at the finger, a price label on the
- * y-axis, a time label on the x-axis, and a circular magnifier
- * above the finger showing a 2x zoom of the chart around the touch
- * point (TradingView mobile pattern; the capsule swipe magnifier
- * is the in-app precedent for solving finger occlusion).
+ * y-axis, and a time label on the x-axis.
  *
  * The aim point IS the finger position (no offset), so a tap places
- * a drawing point exactly where the crosshair shows. The magnifier
- * is what makes the covered intersection visible.
+ * a drawing point exactly where the crosshair shows.
+ *
+ * (2026-12-09: the 2x magnifier circle above the finger was
+ * removed at Ryan's request — he found the big white circle
+ * distracting. Crosshair + labels stay.)
  *
  * The controller owns its DOM (created once, appended to the chart
  * wrapper) and updates it imperatively — no React state per move,
@@ -72,16 +72,8 @@ export interface TouchCrosshair {
   dispose(): void;
 }
 
-/** Magnifier circle diameter in CSS px. */
-const MAGNIFIER_SIZE = 132;
-/** Magnifier zoom factor (source region = SIZE / ZOOM). */
-const MAGNIFIER_ZOOM = 2;
-/** Gap between the finger and the magnifier (or caption). */
-const FINGER_CLEARANCE = 56;
 /** Label height in CSS px (price / time tags). */
 const LABEL_H = 18;
-/** Minimum ms between magnifier image re-captures while visible. */
-const RECAPTURE_MIN_MS = 800;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -100,7 +92,6 @@ export function createTouchCrosshair(
   deps: TouchCrosshairDeps,
 ): TouchCrosshair {
   const wrapper = deps.getWrapper();
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
   // ---- overlay DOM (built once, pointer-events-none throughout) ----
   const root = el('div', {
@@ -158,51 +149,15 @@ export function createTouchCrosshair(
     transform: 'translateX(-50%)',
   });
   timeLabel.setAttribute('data-testid', 'touch-crosshair-time');
-  const magWrap = el('div', {
-    position: 'absolute',
-    display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'center',
-    width: `${MAGNIFIER_SIZE}px`,
-  });
-  magWrap.setAttribute('data-testid', 'touch-crosshair-magnifier');
-  const magCanvas = el('canvas', {
-    width: `${MAGNIFIER_SIZE}px`,
-    height: `${MAGNIFIER_SIZE}px`,
-    borderRadius: '50%',
-    border: '2px solid #758696',
-    boxShadow: '0 4px 16px rgba(0,0,0,0.55)',
-    backgroundColor: '#000000',
-    display: 'block',
-  }) as HTMLCanvasElement;
-  magCanvas.width = MAGNIFIER_SIZE * dpr;
-  magCanvas.height = MAGNIFIER_SIZE * dpr;
-  const magCaption = el('div', {
-    marginTop: '6px',
-    fontSize: '11px',
-    fontWeight: '600',
-    color: '#ffffff',
-    backgroundColor: 'rgba(0,0,0,0.78)',
-    borderRadius: '999px',
-    padding: '2px 8px',
-    whiteSpace: 'nowrap',
-  });
-  magWrap.appendChild(magCanvas);
-  magWrap.appendChild(magCaption);
   root.appendChild(vline);
   root.appendChild(hline);
   root.appendChild(priceLabel);
   root.appendChild(timeLabel);
-  root.appendChild(magWrap);
   if (wrapper) wrapper.appendChild(root);
 
   let visible = false;
   let disposed = false;
   let builtinHidden = false;
-  let lastAim: TouchAimPoint | null = null;
-  let magImg: HTMLImageElement | null = null;
-  let lastCaptureAt = 0;
-  let lastRange: { from: number; to: number } | null = null;
 
   const applyLineColor = (): void => {
     const c = deps.lineColor();
@@ -210,7 +165,6 @@ export function createTouchCrosshair(
     hline.style.backgroundColor = c;
     priceLabel.style.backgroundColor = c;
     timeLabel.style.backgroundColor = c;
-    magCanvas.style.borderColor = c;
   };
 
   const hideBuiltin = (): void => {
@@ -237,83 +191,6 @@ export function createTouchCrosshair(
     } catch {
       // Chart disposed mid-gesture: nothing to restore.
     }
-  };
-
-  const captureMag = (): void => {
-    const chart = deps.getChart();
-    if (!chart) return;
-    let url: string;
-    try {
-      url = chart.getConvertPictureUrl(true, 'png');
-    } catch {
-      return;
-    }
-    if (!url) return;
-    lastCaptureAt = Date.now();
-    try {
-      const r = chart.getVisibleRange();
-      lastRange = { from: r.from, to: r.to };
-    } catch {
-      lastRange = null;
-    }
-    const img = new Image();
-    img.onload = () => {
-      magImg = img;
-      if (visible && lastAim) drawMag(lastAim.x, lastAim.y);
-    };
-    img.onerror = () => {
-      // Keep the previous image (or none): the crosshair and the
-      // labels still work without the magnifier.
-    };
-    img.src = url;
-  };
-
-  const drawMag = (px: number, py: number): void => {
-    if (!magImg || !magImg.complete || magImg.naturalWidth === 0) return;
-    const container = deps.getContainer();
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ctx = magCanvas.getContext('2d');
-    if (!ctx) return;
-    const scale = magImg.naturalWidth / rect.width;
-    const src = MAGNIFIER_SIZE / MAGNIFIER_ZOOM;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, MAGNIFIER_SIZE, MAGNIFIER_SIZE);
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(
-      MAGNIFIER_SIZE / 2,
-      MAGNIFIER_SIZE / 2,
-      MAGNIFIER_SIZE / 2,
-      0,
-      Math.PI * 2,
-    );
-    ctx.clip();
-    // drawImage clips an out-of-bounds source rect and adjusts
-    // the destination in proportion, so the aim point stays
-    // centred even at the chart edges.
-    ctx.drawImage(
-      magImg,
-      (px - src / 2) * scale,
-      (py - src / 2) * scale,
-      src * scale,
-      src * scale,
-      0,
-      0,
-      MAGNIFIER_SIZE,
-      MAGNIFIER_SIZE,
-    );
-    ctx.strokeStyle = deps.lineColor();
-    ctx.globalAlpha = 0.85;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(MAGNIFIER_SIZE / 2, 0);
-    ctx.lineTo(MAGNIFIER_SIZE / 2, MAGNIFIER_SIZE);
-    ctx.moveTo(0, MAGNIFIER_SIZE / 2);
-    ctx.lineTo(MAGNIFIER_SIZE, MAGNIFIER_SIZE / 2);
-    ctx.stroke();
-    ctx.restore();
   };
 
   const move: TouchCrosshair['move'] = (clientX, clientY) => {
@@ -376,18 +253,6 @@ export function createTouchCrosshair(
     root.style.display = 'block';
     if (!wasVisible) {
       hideBuiltin();
-      captureMag();
-    } else if (Date.now() - lastCaptureAt > RECAPTURE_MIN_MS) {
-      // Long gesture with the chart panning under the finger:
-      // refresh the magnifier image when the visible range moved.
-      try {
-        const r = chart.getVisibleRange();
-        if (!lastRange || r.from !== lastRange.from || r.to !== lastRange.to) {
-          captureMag();
-        }
-      } catch {
-        // No range to compare: keep the existing image.
-      }
     }
 
     // Lines span the pane only (like the built-in crosshair).
@@ -407,25 +272,13 @@ export function createTouchCrosshair(
     timeLabel.style.left = `${ox + timeX}px`;
     timeLabel.style.top = `${oy + main.top + main.height}px`;
     timeLabel.textContent = deps.formatTime(timestamp);
-    // Magnifier above the finger (below it when near the top),
-    // centred on the aim x with room for the caption.
-    const magCx = clamp(px, 92, rect.width - 92);
-    const magH = MAGNIFIER_SIZE + 28;
-    let magTop = py - FINGER_CLEARANCE - magH;
-    if (magTop < 4) magTop = py + FINGER_CLEARANCE;
-    magWrap.style.left = `${ox + magCx - MAGNIFIER_SIZE / 2}px`;
-    magWrap.style.top = `${oy + magTop}px`;
-    magCaption.textContent = `${formatPrice(first.value)} · ${deps.formatTime(timestamp)}`;
-    drawMag(px, py);
 
-    lastAim = aim;
     return aim;
   };
 
   const hide: TouchCrosshair['hide'] = () => {
     if (disposed) return;
     visible = false;
-    lastAim = null;
     root.style.display = 'none';
     restoreBuiltin();
   };
