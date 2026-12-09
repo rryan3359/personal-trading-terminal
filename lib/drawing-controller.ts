@@ -959,6 +959,28 @@ export function createDrawingController(
   /** Object-list checked ids (pruned by refreshObjectList). */
   const objectListCheckedRef: { current: string[] } = { current: [] };
 
+  /**
+   * Force one overlay-layer repaint (UpdateLevel.Overlay = 1,
+   * klinecharts 10.1.1 bundle: ChartImp.updatePane). Not in the
+   * public types, so guarded like resetChartClickOverlay — a future
+   * klinecharts without it silently no-ops. Called from setSelected
+   * (see there for why the library's record-change repaints are not
+   * enough). Never throws: every failure path is swallowed.
+   */
+  const redrawOverlayPane = (): void => {
+    const chart = deps.getChart();
+    if (!chart) return;
+    try {
+      (
+        chart as unknown as {
+          updatePane?: (level: number, paneId?: string) => void;
+        }
+      ).updatePane?.(1);
+    } catch {
+      // Internal API unavailable — see setSelected.
+    }
+  };
+
   const setSelected = (s: SelectedOverlayState | null) => {
     selectedRef.current = s;
     // Mirror the selection for the custom point figures
@@ -966,6 +988,23 @@ export function createDrawingController(
     // does not cover a drag-draw end, so without this the points
     // would stay hidden even though the overlay is selected.
     setSelectedOverlayForPoints(s?.id ?? null);
+    // Re-paint the overlay layer so the point figures re-evaluate
+    // showCustomPoints against the new mirror at once (2026-12-09,
+    // Ryan: anchor dot stayed painted after a blank-tap deselect).
+    // klinecharts only repaints on a click/hover RECORD change
+    // (StoreImp.setClickOverlayInfo / setHoverOverlayInfo, 10.1.1
+    // bundle): a drag-select never writes the click record, so a
+    // later blank-tap deselect changes no record and triggers no
+    // repaint — the bar closed but the stale dot stayed on screen.
+    // A React-only select (150ms tap fallback) has the same gap in
+    // the other direction (new dot not painted). Every selection
+    // change goes through here, so one guarded repaint here closes
+    // both; when the library already repaints (tap-select) this is
+    // one extra repaint of the same layer with the same state.
+    // Guarded like resetChartClickOverlay: if a future klinecharts
+    // removes the internal, the repaint silently no-ops and
+    // selection still works through the React mirror.
+    redrawOverlayPane();
     deps.onSelectionChange(s);
     if (s === null) {
       // Deselected: the bar goes away (its open popover closes
