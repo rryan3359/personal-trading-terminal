@@ -492,6 +492,23 @@ export function createChartEngine(
    *  the start bar sits mid-chart like TV) so the line stays fixed
    *  for dozens of bars. Reset by resetReplayState. */
   let replayOffsetSeeded = false;
+  /** Real-time resting position validated once (2026-12-10 mobile
+   *  pan TV parity): the mobile live view rests at a NEGATIVE
+   *  diffBarCount (~-7.6 bars — the last bar sits ~7 bars past the
+   *  pane's right edge, so the latest candles are off-screen and
+   *  the first ~76px of a left drag only brings the last bar into
+   *  view, reading as "44px per 120px drag" on
+   *  getOffsetRightDistance). Desktop rests at the library's
+   *  intended real-time spot (+8 bars / 80px) because the chart is
+   *  always visible there; mobile is created while hidden
+   *  (watchlist tab) and the library clamps the count against the
+   *  degenerate (<=0) width, and nothing restores it when the pane
+   *  becomes visible. The ResizeObserver below re-asserts the
+   *  real-time position once, the first time the container is
+   *  visible with data loaded. Once-only so a deliberate user
+   *  scroll (e.g. right into negative territory) is never
+   *  overridden by a later resize. */
+  let realTimeRestValidated = false;
   /** Live right offset saved at replay start (2026-12-05
    *  replay-exit-offset): seedReplayOffset() sets a half-width right
    *  margin when a replay session starts, and the live init load
@@ -2434,7 +2451,52 @@ export function createChartEngine(
     reloadData();
   };
 
-  resizeObserver = new ResizeObserver(() => chart?.resize());
+  /** Re-assert the library's real-time resting position once the
+   *  container is visible (see realTimeRestValidated): if the
+   *  last-bar count is meaningfully negative, the latest candles
+   *  are off-screen right (the mobile hidden-create clamp) and the
+   *  first left drag's offset reads short. scrollToRealTime lands
+   *  at the initial right offset (80px / +8 bars), where the last
+   *  bar is visible and a left drag moves the offset 1:1 from the
+   *  first pixel. No-op during replay (the seeded replay margin
+   *  owns the offset then), while a pan is in flight (never fight
+   *  the user's gesture), and after the one validation. The count
+   *  is derived from the visible range (realTo - dataCount - 0.5)
+   *  because getOffsetRightDistance clamps negatives to 0 and
+   *  cannot see a negative count. */
+  const restoreRealTimeRestingPosition = (): void => {
+    if (
+      disposed ||
+      !chart ||
+      realTimeRestValidated ||
+      replayCursor !== null ||
+      chartPan !== null
+    )
+      return;
+    if (container.clientWidth <= 0) return;
+    const list = chart.getDataList();
+    if (list.length === 0) return;
+    const range = chart.getVisibleRange();
+    const derived = range.realTo - list.length - 0.5;
+    realTimeRestValidated = true;
+    if (derived < -0.5) {
+      // Defer one frame: a scrollToRealTime issued synchronously
+      // inside the ResizeObserver callback does not stick (trace
+      // 2026-12-10: derived=-7.5 computed, scroll called, yet
+      // lastDiff stayed -7.6 — the layout the observer fired for
+      // is still settling and re-clamps the count). rAF runs after
+      // the new layout is committed, so the scroll lands.
+      requestAnimationFrame(() => {
+        if (disposed || !chart || replayCursor !== null || chartPan !== null) return;
+        chart.scrollToRealTime();
+      });
+    }
+  };
+
+  resizeObserver = new ResizeObserver(() => {
+    chart?.resize();
+    restoreRealTimeRestingPosition();
+  });
   resizeObserver.observe(container);
 
   const getChart = () => chart;
