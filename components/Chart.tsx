@@ -139,7 +139,10 @@ import {
   isShapeConstrainableTool,
 } from '@/lib/drawing-shift-constrain';
 import { attachShiftMeasureGesture } from '@/lib/drawing-shift-measure';
-import { attachPressDragDraw } from '@/lib/drawing-press-drag-draw';
+import {
+  attachPressDragDraw,
+  driveCurrentDrawPreview,
+} from '@/lib/drawing-press-drag-draw';
 import {
   createTouchCrosshair,
   type TouchAimPoint,
@@ -766,6 +769,28 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
    */
   const touchCrosshairRef = useRef<TouchCrosshair | null>(null);
   const touchPointerIdsRef = useRef<Set<number>>(new Set());
+  /**
+   * TV tap-to-place (2026-12-09, mobile): the touch crosshair
+   * stays where the finger left it while a tool is armed, so the
+   * last touch client point is remembered for re-showing it on
+   * tool arm (fall back to chart centre when there is none).
+   */
+  const lastTouchClientRef = useRef<{ x: number; y: number } | null>(null);
+  /**
+   * TV tap-to-place hint bar state (mobile only): the in-progress
+   * draw's step / total points, or null when no touch draw is
+   * active. Continuous tools (pen/path) report continuous: true
+   * and show a drag hint instead of a step count.
+   */
+  const [tapDrawHint, setTapDrawHint] = useState<{
+    step: number;
+    totalPoints: number;
+    continuous: boolean;
+  } | null>(null);
+  /** Pending delayed hint refresh after a tap (see below). */
+  const tapHintRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   /** Mirror of the appearance prop (crosshair colour for the overlay). */
   const appearanceRef = useRef(appearance);
   appearanceRef.current = appearance;
@@ -806,6 +831,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     () => () => {
       if (touchFallbackTimerRef.current) {
         clearTimeout(touchFallbackTimerRef.current);
+      }
+      if (tapHintRefreshTimerRef.current) {
+        clearTimeout(tapHintRefreshTimerRef.current);
       }
     },
     [],
@@ -1736,6 +1764,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       // leaving it on the chart.
       // Discard any unfinished overlay (and its G-11 pre-draw push).
       drawingController.cancelDrawing();
+      // TV tap-to-place (mobile): the persistent crosshair and
+      // hint bar go away with the tool.
+      touchCrosshairRef.current?.hide();
+      setTapDrawHint(null);
       // A draw that ends by disarming (Esc cancel, tool switch)
       // returns to whatever the selection says.
       if (modeRef.current === 'Drawing') {
@@ -1748,6 +1780,15 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       return;
     }
     drawingController.armOverlay(activeTool);
+    // TV tap-to-place (mobile): show the persistent crosshair as
+    // soon as the tool is armed — at the last touch point, else
+    // chart centre — so the user can aim before the first tap,
+    // and show the step hint. Desktop is untouched (the built-in
+    // hover crosshair already follows the mouse there).
+    if (isCoarsePointerDevice()) {
+      showPersistentTouchCrosshair();
+      refreshTapHint();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTool]);
 
@@ -2471,6 +2512,12 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         publishTouchHover(
           touchCrosshairRef.current?.move(e.clientX, e.clientY) ?? null,
         );
+        lastTouchClientRef.current = { x: e.clientX, y: e.clientY };
+        // TV tap-to-place: the in-progress preview follows the
+        // crosshair from the first pixel of the touch, so the
+        // preview line is visible while aiming (not only past the
+        // press-drag threshold).
+        driveDrawPreviewTo(e.clientX, e.clientY, false);
       }
       return;
     }
@@ -2780,6 +2827,110 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     });
   };
 
+  /**
+   * TV tap-to-place (2026-12-09, mobile): coarse-pointer check
+   * for the persistent crosshair + hint bar. matchMedia is the
+   * primary signal; maxTouchPoints covers emulated touch where
+   * the media query may not match.
+   */
+  const isCoarsePointerDevice = (): boolean =>
+    typeof window !== 'undefined' &&
+    (window.matchMedia('(pointer: coarse)').matches ||
+      navigator.maxTouchPoints > 0);
+
+  /**
+   * TV tap-to-place hint content for the in-progress draw, or
+   * null when no draw is in progress. Step tools report the
+   * current point (currentStep) out of totalStep - 1 points;
+   * continuous tools (pen/path, totalStep 1) report continuous.
+   */
+  const readTapDrawHint = (): {
+    step: number;
+    totalPoints: number;
+    continuous: boolean;
+  } | null => {
+    const chart = engineRef.current?.getChart() ?? null;
+    const id = drawingController.getDrawingId();
+    if (!chart || !id) return null;
+    const overlay = chart.getOverlays({ id })[0];
+    if (!overlay) return null;
+    if (overlay.drawingMode === 'continuous' || overlay.totalStep <= 1) {
+      return { step: 0, totalPoints: 0, continuous: true };
+    }
+    const totalPoints = overlay.totalStep - 1;
+    const step = Math.min(
+      Math.max(overlay.currentStep, 1),
+      totalPoints,
+    );
+    return { step, totalPoints, continuous: false };
+  };
+  const refreshTapHint = (): void => {
+    setTapDrawHint(readTapDrawHint());
+  };
+
+  /**
+   * Show the persistent touch crosshair at the last touch point,
+   * or at the chart centre when the user has not touched yet
+   * (fresh tool arm). No-op on desktop: the built-in hover
+   * crosshair already follows the mouse there.
+   */
+  const showPersistentTouchCrosshair = (): void => {
+    const tc = touchCrosshairRef.current;
+    if (!tc) return;
+    const last = lastTouchClientRef.current;
+    if (last) {
+      tc.move(last.x, last.y);
+      return;
+    }
+    const container = containerRef.current;
+    if (!container) return;
+    const r = container.getBoundingClientRect();
+    tc.move(r.left + r.width / 2, r.top + r.height / 2);
+  };
+
+  /**
+   * Whether the touch crosshair must stay visible after the finger
+   * lifts: a tool is armed or a draw is in progress (TV
+   * tap-to-place). Otherwise the old behaviour applies (hide on
+   * release).
+   */
+  const shouldKeepTouchCrosshair = (): boolean =>
+    activeToolRef.current !== null ||
+    drawingController.getDrawingId() !== null;
+
+  /**
+   * Drive the in-progress draw's preview point to a touch client
+   * pixel, so the preview line follows the persistent crosshair
+   * from the first pixel of any touch (not only past the
+   * press-drag threshold). Same conversion + magnet snap as the
+   * press-drag preview. No-op when no draw is in progress.
+   */
+  const driveDrawPreviewTo = (
+    clientX: number,
+    clientY: number,
+    gateEnter: boolean,
+  ): void => {
+    driveCurrentDrawPreview(
+      {
+        getChart: () => engineRef.current?.getChart() ?? null,
+        getDrawingId: () => drawingController.getDrawingId(),
+        snapPreviewPoint: (chart, overlay, x, y, enter) =>
+          drawingController.snapDrawPoint(chart, overlay, x, y, enter),
+      },
+      clientX,
+      clientY,
+      gateEnter,
+    );
+  };
+
+  /** Hint-bar trash: cancel the in-progress draw and disarm. */
+  const cancelTapDraw = (): void => {
+    touchCrosshairRef.current?.hide();
+    setTapDrawHint(null);
+    drawingController.cancelDrawing();
+    onToolDoneRef.current();
+  };
+
   const onContainerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     // A new press on the chart ends the measure-just-drawn mark (see
     // measureJustDrawnRef): the completing click's own pointerdown
@@ -2811,6 +2962,13 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         publishTouchHover(
           touchCrosshairRef.current?.move(e.clientX, e.clientY) ?? null,
         );
+        lastTouchClientRef.current = { x: e.clientX, y: e.clientY };
+        // TV tap-to-place: the in-progress preview jumps to the
+        // touch point at once (a press point has no hover behind
+        // it, so the magnet gate enters here) — the preview line
+        // is visible from the press, not only after a drag.
+        driveDrawPreviewTo(e.clientX, e.clientY, true);
+        refreshTapHint();
       } else {
         touchCrosshairRef.current?.hide();
       }
@@ -2831,14 +2989,30 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   };
 
   const onContainerPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    // Touch crosshair: the finger lifted, so the overlay goes away
-    // (the library's own frozen crosshair stays, as before). Runs
-    // before the tap early-returns below: a drag release is not a
-    // tap, but it still ends the touch.
+    // Touch crosshair: the finger lifted. TV tap-to-place keeps
+    // it where it is while a tool is armed or a draw is in
+    // progress (the next tap places the point there); only with
+    // no tool and no draw does it go away on release, as before.
+    // (The library's own frozen crosshair stays either way.)
     if (e.pointerType === 'touch') {
       touchPointerIdsRef.current.delete(e.pointerId);
       if (touchPointerIdsRef.current.size === 0) {
-        touchCrosshairRef.current?.hide();
+        if (!shouldKeepTouchCrosshair()) {
+          touchCrosshairRef.current?.hide();
+        }
+        // The tap's step advance lands in the library's touchend
+        // handling, which may run after this pointerup — refresh
+        // the hint a beat later so it reads the new step (or
+        // clears when the tap completed the draw). The refresh
+        // always reads live state, so a fast second tap cannot
+        // leave a stale step behind.
+        if (tapHintRefreshTimerRef.current) {
+          clearTimeout(tapHintRefreshTimerRef.current);
+        }
+        tapHintRefreshTimerRef.current = setTimeout(() => {
+          tapHintRefreshTimerRef.current = null;
+          refreshTapHint();
+        }, 120);
       }
     }
     const start = touchTapStartRef.current;
@@ -2937,15 +3111,19 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
 
   /** Touch cancelled (system took over the gesture): same cleanup
    *  as pointerup — drop the pointer id and hide the crosshair
-   *  when no touch remains. Without this a stolen gesture could
-   *  leave the overlay (and the hidden built-in crosshair) stuck. */
+   *  when no touch remains, unless a tool is armed or a draw is
+   *  in progress (TV tap-to-place keeps it then). Without this a
+   *  stolen gesture could leave the overlay (and the hidden
+   *  built-in crosshair) stuck. */
   const onContainerPointerCancel = (
     e: ReactPointerEvent<HTMLDivElement>,
   ) => {
     if (e.pointerType !== 'touch') return;
     touchPointerIdsRef.current.delete(e.pointerId);
     if (touchPointerIdsRef.current.size === 0) {
-      touchCrosshairRef.current?.hide();
+      if (!shouldKeepTouchCrosshair()) {
+        touchCrosshairRef.current?.hide();
+      }
     }
   };
 
@@ -3011,6 +3189,54 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
             height: Math.abs(zoomRect.y2 - zoomRect.y1),
           }}
         />
+      )}
+      {/* TV tap-to-place hint bar (mobile only, driven by
+          tapDrawHint): step count + hint text + trash cancel.
+          Top centre, floating-bar styling; the legend owns the
+          top-left and the gear row the top-right (desktop-only),
+          so this corner is free on phones. */}
+      {tapDrawHint !== null && (
+        <div
+          data-testid="tap-draw-hint"
+          className="absolute left-1/2 top-2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-md border border-tv-border bg-[#000000]/75 px-3 py-1.5 text-xs text-[#d1d4dc] backdrop-blur-xl"
+        >
+          <span className="whitespace-nowrap font-medium">
+            {tapDrawHint.continuous
+              ? '拖曳繪製'
+              : `點擊放置第 ${tapDrawHint.step} 點（共 ${tapDrawHint.totalPoints} 點）`}
+          </span>
+          <span className="whitespace-nowrap text-[#9598a1]">
+            {tapDrawHint.continuous ? '放開即完成' : '點擊即可完成'}
+          </span>
+          <button
+            type="button"
+            aria-label="取消繪製"
+            data-testid="tap-draw-cancel"
+            onClick={cancelTapDraw}
+            className="flex h-6 w-6 items-center justify-center rounded text-[#d1d4dc] hover:bg-white/10 active:bg-white/15"
+          >
+            {/* Trash icon (same 16px trash as the toolbar's
+                BarTrashIcon); inlined, not a component — a second
+                function component in this file switches on the
+                react-hooks v7 rules for the whole file, which flag
+                pre-existing patterns elsewhere in Chart. */}
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 6h18" />
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+              <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+            </svg>
+          </button>
+        </div>
       )}
       {/* Item 6 (TV 版面「浮水印」): a low-contrast DOM overlay
           with the symbol name, centred over the chart. klinecharts

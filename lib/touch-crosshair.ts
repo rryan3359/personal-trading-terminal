@@ -68,6 +68,15 @@ export interface TouchCrosshair {
   hide(): void;
   /** Whether the overlay is currently visible. */
   isVisible(): boolean;
+  /**
+   * Last client point the crosshair was shown at (tap-to-place
+   * keeps it there after the finger lifts), or null when it never
+   * moved. Used to re-show it at the same spot when a tool is
+   * armed.
+   */
+  getLastClientPoint(): { x: number; y: number } | null;
+  /** Last resolved aim point, or null when it never moved. */
+  getLastAim(): TouchAimPoint | null;
   /** Hide, restore the built-in crosshair, remove the overlay. */
   dispose(): void;
 }
@@ -158,6 +167,12 @@ export function createTouchCrosshair(
   let visible = false;
   let disposed = false;
   let builtinHidden = false;
+  // TV tap-to-place (2026-12-09): the crosshair stays where the
+  // finger left it while a tool is armed, so the last point is
+  // remembered for re-showing (tool arm) and for aiming the next
+  // tap. Updated on every successful move; never cleared on hide.
+  let lastClient: { x: number; y: number } | null = null;
+  let lastAim: TouchAimPoint | null = null;
 
   const applyLineColor = (): void => {
     const c = deps.lineColor();
@@ -246,6 +261,8 @@ export function createTouchCrosshair(
       dataIndex: idx ?? -1,
       kline,
     };
+    lastClient = { x: clientX, y: clientY };
+    lastAim = aim;
 
     const wasVisible = visible;
     visible = true;
@@ -287,6 +304,8 @@ export function createTouchCrosshair(
     move,
     hide,
     isVisible: () => visible,
+    getLastClientPoint: () => lastClient,
+    getLastAim: () => lastAim,
     dispose: () => {
       if (disposed) return;
       disposed = true;

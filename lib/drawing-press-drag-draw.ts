@@ -71,6 +71,15 @@
  * fallback exactly as at step 1. Mouse keeps the original three
  * tools and step 1 only: desktop hover already aims the preview,
  * so a mouse drag must keep meaning pan / click-click.
+ *
+ * TV tap-to-place (2026-12-09, mobile tap-draw): on touch the
+ * gesture is now aim-only — it drives the live preview while the
+ * finger moves and blocks the library pan, but the release NEVER
+ * places a point and never advances a step. The next tap places
+ * the point through the library click (tap-tap), with the
+ * persistent touch crosshair showing exactly where it will land.
+ * Mouse is untouched: a mouse press-drag still advances and
+ * completes on release.
  */
 import type { Chart, Overlay } from 'klinecharts';
 
@@ -139,6 +148,99 @@ type ChartStoreImp = {
   getProgressOverlayInfo?: () => unknown;
 };
 
+const canvasRect = (): { left: number; top: number } | null => {
+  const cv = document.querySelector(
+    '[data-testid="chart-container"] canvas',
+  );
+  if (!cv) return null;
+  const r = cv.getBoundingClientRect();
+  return { left: r.left, top: r.top };
+};
+
+export type DrawPreviewDeps = {
+  getChart: () => Chart | null;
+  getDrawingId: () => string | null;
+  snapPreviewPoint?: (
+    chart: Chart,
+    overlay: Overlay,
+    x: number,
+    y: number,
+    gateEnter: boolean,
+  ) => { timestamp: number; dataIndex?: number; value: number } | null;
+};
+
+// Set the preview point (points[currentStep-1]) from the cursor
+// pixel, then run the controller's onDrawing hooks, exactly as
+// the library's mouseMoveEvent handler does for a step-drawing.
+// P4 (2026-12-02): the point goes through the magnet snap first
+// (deps.snapPreviewPoint, the controller's replica of the
+// library's _coordinateToPoint rules) — the old raw
+// convertFromPixel meant a weak-magnet press-drag never snapped
+// (mouse or touch) while strong snapped only at release.
+// Returns false when the pixel converts to no point (cursor off
+// the chart); the last good preview point is kept then.
+// gateEnter: true for a press point with no hover behind it
+// (touch pointerdown / the tap that just placed a point), false
+// for a move.
+const drivePreviewTo = (
+  deps: DrawPreviewDeps,
+  overlay: OverlayImp,
+  chart: Chart,
+  clientX: number,
+  clientY: number,
+  gateEnter = false,
+): boolean => {
+  const rect = canvasRect();
+  if (!rect) return false;
+  const x = clientX - rect.left;
+  const y = clientY - rect.top;
+  let point = deps.snapPreviewPoint?.(chart, overlay, x, y, gateEnter) ?? null;
+  if (!point) {
+    const raw = chart.convertFromPixel([{ x, y }]);
+    const first = Array.isArray(raw) ? raw[0] : raw;
+    if (
+      typeof first?.timestamp !== 'number' ||
+      typeof first?.value !== 'number'
+    ) {
+      return false;
+    }
+    point = {
+      timestamp: first.timestamp,
+      dataIndex: first.dataIndex,
+      value: first.value,
+    };
+  }
+  overlay.stepDrawingModeEventMoveForDrawing?.({
+    timestamp: point.timestamp,
+    dataIndex: point.dataIndex,
+    value: point.value,
+  });
+  overlay.onDrawing?.({ chart, overlay, x, y });
+  return true;
+};
+
+/**
+ * Drive the in-progress draw's preview point to a client pixel
+ * (TV tap-to-place: the persistent touch crosshair position).
+ * No-op (false) when no draw is in progress or the pixel converts
+ * to no point. Shared by the press-drag gesture and the chart's
+ * touch handlers so the preview follows the crosshair from the
+ * first pixel of any touch, not only past the drag threshold.
+ */
+export function driveCurrentDrawPreview(
+  deps: DrawPreviewDeps,
+  clientX: number,
+  clientY: number,
+  gateEnter: boolean,
+): boolean {
+  const chart = deps.getChart();
+  const id = deps.getDrawingId();
+  if (!chart || !id) return false;
+  const overlay = chart.getOverlays({ id })[0] as OverlayImp | undefined;
+  if (!overlay || overlay.currentStep < 1) return false;
+  return drivePreviewTo(deps, overlay, chart, clientX, clientY, gateEnter);
+}
+
 export function attachPressDragDraw(deps: {
   getChart: () => Chart | null;
   getDrawingId: () => string | null;
@@ -171,15 +273,6 @@ export function attachPressDragDraw(deps: {
   let advanced = false;
   let suppressClick = false;
   let fallbackTimer: number | null = null;
-
-  const canvasRect = (): { left: number; top: number } | null => {
-    const cv = document.querySelector(
-      '[data-testid="chart-container"] canvas',
-    );
-    if (!cv) return null;
-    const r = cv.getBoundingClientRect();
-    return { left: r.left, top: r.top };
-  };
 
   // While a press-drag draw is active, the library must not see the
   // moves: its pressed path would pan the chart under the cursor
@@ -226,51 +319,6 @@ export function attachPressDragDraw(deps: {
     e.preventDefault();
   };
 
-  // Set the preview point (points[currentStep-1]) from the cursor
-  // pixel, then run the controller's onDrawing hooks, exactly as
-  // the library's mouseMoveEvent handler does for a step-drawing.
-  // P4 (2026-12-02): the point goes through the magnet snap first
-  // (deps.snapPreviewPoint, the controller's replica of the
-  // library's _coordinateToPoint rules) — the old raw
-  // convertFromPixel meant a weak-magnet press-drag never snapped
-  // (mouse or touch) while strong snapped only at release.
-  // Returns false when the pixel converts to no point (cursor off
-  // the chart); the last good preview point is kept then.
-  const drivePreviewTo = (
-    overlay: OverlayImp,
-    chart: Chart,
-    clientX: number,
-    clientY: number,
-  ): boolean => {
-    const rect = canvasRect();
-    if (!rect) return false;
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
-    let point = deps.snapPreviewPoint?.(chart, overlay, x, y, false) ?? null;
-    if (!point) {
-      const raw = chart.convertFromPixel([{ x, y }]);
-      const first = Array.isArray(raw) ? raw[0] : raw;
-      if (
-        typeof first?.timestamp !== 'number' ||
-        typeof first?.value !== 'number'
-      ) {
-        return false;
-      }
-      point = {
-        timestamp: first.timestamp,
-        dataIndex: first.dataIndex,
-        value: first.value,
-      };
-    }
-    overlay.stepDrawingModeEventMoveForDrawing?.({
-      timestamp: point.timestamp,
-      dataIndex: point.dataIndex,
-      value: point.value,
-    });
-    overlay.onDrawing?.({ chart, overlay, x, y });
-    return true;
-  };
-
   // The library's mouseClickEvent completion, invoked directly:
   // nextStep (2 -> FINISHED for a totalStep 3 draw), then
   // progressOverlayComplete + onDrawEnd (persist + disarm + select,
@@ -286,7 +334,7 @@ export function attachPressDragDraw(deps: {
     const rect = canvasRect();
     const x = rect ? clientX - rect.left : undefined;
     const y = rect ? clientY - rect.top : undefined;
-    drivePreviewTo(overlay, chart, clientX, clientY);
+    drivePreviewTo(deps, overlay, chart, clientX, clientY);
     overlay.nextStep?.();
     if (overlay.isDrawing?.() === false) {
       const store = (
@@ -397,13 +445,19 @@ export function attachPressDragDraw(deps: {
       return;
     }
     const overlay = getPressOverlay();
-    // The draw must still be at the step this gesture owns. Step 1
-    // advances 1 -> 2 on engage; step 2 has no step transition
-    // (nextStep would complete the draw) — it stays at 2 while the
-    // preview is driven. Anything else (a click advanced it, ESC
-    // cancelled it) ends the gesture.
+    // TV tap-to-place (2026-12-09): on touch the gesture is
+    // aim-only — it never advances a step and never completes, so
+    // the draw stays at the step the gesture started at while the
+    // preview is driven. Mouse keeps the old behaviour (step 1
+    // advances 1 -> 2 on engage). Anything else (a click advanced
+    // it, ESC cancelled it) ends the gesture.
+    const touchAimOnly = e.pointerType === 'touch';
     const expectedStep =
-      press.startStep === 1 ? (advanced ? 2 : 1) : 2;
+      press.startStep === 1
+        ? advanced && !touchAimOnly
+          ? 2
+          : 1
+        : 2;
     if (!overlay || overlay.currentStep !== expectedStep) {
       press = null;
       advanced = false;
@@ -420,8 +474,10 @@ export function attachPressDragDraw(deps: {
       // step transition; if the internals are gone the draw stays
       // click-click. Step 2 has no transition: the first point is
       // already placed, so engaging only starts driving the live
-      // preview (and blocking the library moves).
-      if (press.startStep === 1) {
+      // preview (and blocking the library moves). Touch aim-only
+      // skips the pin + advance entirely: the drag only aims the
+      // current step's preview point, and the next tap places it.
+      if (press.startStep === 1 && !touchAimOnly) {
         overlay.points[0] = { ...press.point };
         overlay.nextStep?.();
         if (overlay.currentStep !== 2) {
@@ -432,7 +488,7 @@ export function attachPressDragDraw(deps: {
       advanced = true;
       startBlockingMoves();
     }
-    drivePreviewTo(overlay, chart, e.clientX, e.clientY);
+    drivePreviewTo(deps, overlay, chart, e.clientX, e.clientY);
   };
 
   const onPointerUp = (e: PointerEvent): void => {
@@ -445,6 +501,14 @@ export function attachPressDragDraw(deps: {
     advanced = false;
     stopBlockingMoves();
     if (!wasAdvanced) return;
+    // TV tap-to-place (mobile): a touch aim-drag only aims — the
+    // release never places the point and never completes the draw;
+    // the next tap does (library click). No click suppression and
+    // no fallback completion: after a >5px drag the library has
+    // already cancelled its click, so nothing would fire, and a
+    // tap (no drag) never engages this gesture at all. Mouse keeps
+    // the old behaviour below.
+    if (e.pointerType === 'touch') return;
     // See the header: the library's mouseup-click completes the
     // draw; only fall back to completing here when it never comes.
     suppressClick = true;

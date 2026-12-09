@@ -2501,6 +2501,19 @@ export function setSelectedOverlayForPoints(id: string | null): void {
  * selected-id mirror covers selection states the library does not
  * know about (drag-draw end).
  */
+/**
+ * Whether an overlay's custom control points are drawn. While a
+ * draw is in progress they always show (the `drawing` proxy and
+ * the in-progress check): touch has no hover, so without the
+ * in-progress check the first point vanishes the moment the
+ * preview point is set (coordinates.length reaches 2) and the
+ * user aims the second point blind. Desktop already showed them
+ * during draws via the hover branch; this only closes the touch
+ * gap. klinecharts OVERLAY_DRAW_STEP_FINISHED is -1; a fresh
+ * armed draw starts at step 1, and override() marks any overlay
+ * created with points as finished, so currentStep !== -1 is
+ * exactly "a draw is in progress".
+ */
 function showCustomPoints(
   chart: Chart,
   overlay: Overlay,
@@ -2508,6 +2521,7 @@ function showCustomPoints(
 ): boolean {
   return (
     drawing ||
+    overlay.currentStep !== -1 ||
     selectedOverlayIdForPoints === overlay.id ||
     lineStatsVisible(chart, overlay, 'hover')
   );
