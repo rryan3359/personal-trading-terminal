@@ -929,10 +929,10 @@ export function registerHorizontalRayOverlay(): void {
       if (p0 === undefined || p1 === undefined) return;
       if (p0.timestamp === undefined) return;
       if (rayDraggingPoint === 0) {
-        const delta = p0.timestamp - last.anchorTs;
-        if (delta !== 0 && p1.timestamp !== undefined) {
-          p1.timestamp = p1.timestamp + delta;
-        }
+        // The anchor is a price-only control. The library writes the
+        // cursor timestamp before this hook, so restore its saved time;
+        // the direction point keeps its existing timestamp and offset.
+        p0.timestamp = last.anchorTs;
       } else if (rayDraggingPoint === 1) {
         p1.timestamp = p0.timestamp + (last.dirTs - last.anchorTs);
       } else {

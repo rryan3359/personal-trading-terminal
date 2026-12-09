@@ -3419,9 +3419,10 @@ export function createDrawingController(
             : null;
         // Horizontal ray: same mark-clearing, first, so a later
         // dialog edit on this overlay is never mistaken for a drag.
-        if (saved.name === 'horizontalRayLine') {
-          markRayDragEnd(e.overlay.id);
-        }
+        const horizontalRayDragPointIndex =
+          saved.name === 'horizontalRayLine'
+            ? markRayDragEnd(e.overlay.id)
+            : null;
         // Rectangle (rule 4): a drag cancelled by Esc/blur restores
         // the mousedown snapshot here, before the history comparison
         // below, so the compensation / Shift / followers / clone /
@@ -3468,6 +3469,25 @@ export function createDrawingController(
           }
         }
         const snapshot = deps.history.takeMoveStartSnapshot();
+        // A horizontal-ray anchor is price-only. Restore both times
+        // from the press snapshot at commit, even if a library move
+        // path or later compensation changed them during the drag.
+        if (
+          saved.name === 'horizontalRayLine' &&
+          horizontalRayDragPointIndex === 0 &&
+          snapshot !== null
+        ) {
+          const before = snapshot.find((o) => o.id === e.overlay.id);
+          const live = e.chart.getOverlays({ id: e.overlay.id })[0];
+          if (before && live && before.points.length >= 2 && live.points.length >= 2) {
+            const points = live.points.map((point, index) =>
+              index < 2 && typeof before.points[index]?.timestamp === 'number'
+                ? { ...point, timestamp: before.points[index].timestamp }
+                : { ...point },
+            );
+            e.chart.overrideOverlay({ id: e.overlay.id, points });
+          }
+        }
         // Item 4: whole-drag release-error compensation, before the
         // history comparison below so `after` reflects the corrected
         // points when e.overlay is live (and the comparison stays
