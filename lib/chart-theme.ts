@@ -147,7 +147,7 @@ import {
   type LineEndMarker,
   type StatsLabelMode,
 } from '@/lib/chart-config';
-import { readPositionSettings } from '@/lib/position-calc';
+import { calcPosition, readPositionSettings } from '@/lib/position-calc';
 import {
   positionDrawTargets,
   resolveTickSize,
@@ -1564,6 +1564,8 @@ export function registerPositionOverlays(): void {
         x0 = coordinates[0].x;
         x1 = Math.max(coordinates[1].x, coordinates[2].x);
       }
+      const isLong = target >= entry;
+      const position = calcPosition(settings, isLong, entry, stop, target, null);
       const risk = Math.abs(entry - stop);
       const midX = (x0 + x1) / 2;
       const w = Math.max(1, x1 - x0);
@@ -1596,7 +1598,6 @@ export function registerPositionOverlays(): void {
       // SL always a loss (negative), long or short. ticks use the
       // exchange tickSize when the symbol list is loaded, else
       // 10^-precision.
-      const isLong = target >= entry;
       const pnlOf = (price: number) =>
         isLong ? price - entry : entry - price;
       const pctOf = (price: number) => {
@@ -1608,6 +1609,11 @@ export function registerPositionOverlays(): void {
         const n = Math.round(pnlOf(price) / tickSize);
         return `${n >= 0 ? '+' : ''}${n.toLocaleString('en-US')} ticks`;
       };
+      const moneyOf = (amount: number) =>
+        `${amount >= 0 ? '+' : ''}${amount.toLocaleString('en-US', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
       const figures: Array<Record<string, unknown>> = [
         {
           type: 'rect',
@@ -1648,7 +1654,7 @@ export function registerPositionOverlays(): void {
       // (selected or not). textFigures are textNoHit, so they never
       // block a body drag.
       const tpText: OverlayTextLike = {
-        content: `TP ${fmt(target)}\n${pctOf(target)} · ${ticksOf(target)}`,
+        content: `TP ${fmt(target)}\n${pctOf(target)} · ${ticksOf(target)}\n${moneyOf(position.pnlTp)}`,
         color: profitColor,
         size: textSize,
         bold: true,
@@ -1656,7 +1662,7 @@ export function registerPositionOverlays(): void {
         alignV: 'middle',
       };
       const slText: OverlayTextLike = {
-        content: `SL ${fmt(stop)}\n${pctOf(stop)} · ${ticksOf(stop)}`,
+        content: `SL ${fmt(stop)}\n${pctOf(stop)} · ${ticksOf(stop)}\n${moneyOf(position.pnlSl)}`,
         color: riskColor,
         size: textSize,
         bold: true,
@@ -1664,7 +1670,7 @@ export function registerPositionOverlays(): void {
         alignV: 'middle',
       };
       const entryText: OverlayTextLike = {
-        content: `${fmt(entry)}\nR:R ${rr.toFixed(2)}`,
+        content: `${fmt(entry)}\nR:R ${rr.toFixed(2)}\nQty ${position.qty.toFixed(settings.posQtyPrecision)}`,
         color: '#d1d4dc',
         size: textSize,
         bold: true,
