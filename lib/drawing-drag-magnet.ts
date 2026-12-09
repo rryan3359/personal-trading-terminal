@@ -10,8 +10,11 @@
  * strong snaps to OHLC at any distance, weak only when close).
  *
  * Approach (a), chosen by Ryan 2026-12-02: live snap DURING the
- * drag — weak within 8px, strong at any distance. The shape is a
- * distance gate, mirroring the P2 draw gate:
+ * drag — weak within 8px, strong within 24px (3x weak; strong
+ * was any-distance until 2026-12-09, when the touch probe
+ * showed any-distance clamping makes a dragged point
+ * undraggable — see DRAG_MAGNET_STRONG_ENTER_PX). The shape is
+ * a distance gate, mirroring the P2 draw gate:
  *
  * - Non-position control-point drags: the gate flips the overlay's
  *   mode between its live mode and 'normal' once per mousemove
@@ -42,7 +45,12 @@
  * the candle's [low, high] range — only outside the range does it
  * use the 8px modeSensitivity radius. Ryan specified weak = 8px,
  * so the gate, not the library, decides when weak snaps. Strong
- * matches the library exactly (any distance, in or out of range).
+ * no longer matches the library for drags (the library clamps a
+ * strong-magnet point to the nearest OHLC at any distance, in or
+ * out of range) — the drag gate bounds it to 24px so a dragged
+ * point stays movable; drawing with strong still uses the
+ * library's any-distance snap, since the draw path never calls
+ * this gate.
  *
  * Rebase note (2026-12-02): the P1 batch's weakMagnetOhlcGeometry
  * and this module's dragMagnetNearestOhlc measured the same
@@ -60,6 +68,22 @@ export const DRAG_MAGNET_WEAK_ENTER_PX = 8;
  * at the boundary (same hysteresis idea as the P2 draw gate's
  * 10-enter / 8-exit, mirrored because the spec fixes entry at 8). */
 export const DRAG_MAGNET_WEAK_EXIT_PX = 10;
+/**
+ * Strong drag magnet engages within 24px of an OHLC (3x weak)
+ * and stays engaged until 26px. Strong used to engage at ANY
+ * distance (mirroring the library, which clamps a strong-magnet
+ * point to the nearest OHLC in value space) — that made a
+ * dragged point undraggable: a ray sitting at an OHLC extreme
+ * could not move vertically within its own candle, and a
+ * horizontal drag jumped its price to other candles' OHLCs
+ * (2026-12-09 touch probe S-A1/S-A2, same on mouse). A drag is
+ * not a draw: placing a point wants a hard snap, moving one
+ * wants it to follow the finger and snap only when near an
+ * OHLC. Draws are unaffected — the draw path never calls this
+ * gate, so drawing with strong still snaps at any distance.
+ */
+export const DRAG_MAGNET_STRONG_ENTER_PX = 24;
+export const DRAG_MAGNET_STRONG_EXIT_PX = 26;
 
 export interface DragMagnetTarget {
   /** Nearest OHLC value of the cursor's candle. */
@@ -159,8 +183,12 @@ export function dragMagnetTarget(
 
 /**
  * The engage rule. Weak: enter within 8px, exit past 10px.
- * Strong: any distance, whenever a target exists. Anything else
- * (normal / off) never engages. A null target never engages.
+ * Strong: enter within 24px, exit past 26px (same shape, 3x
+ * weak). Strong used to engage at any distance; that clamped
+ * a dragged point to the nearest OHLC and made it
+ * undraggable (see DRAG_MAGNET_STRONG_ENTER_PX). Anything
+ * else (normal / off) never engages. A null target never
+ * engages.
  */
 export function dragMagnetEngaged(
   liveMode: OverlayMode,
@@ -168,7 +196,12 @@ export function dragMagnetEngaged(
   engaged: boolean,
 ): boolean {
   if (target === null) return false;
-  if (liveMode === 'strong_magnet') return true;
+  if (liveMode === 'strong_magnet') {
+    return (
+      target.distPx <= DRAG_MAGNET_STRONG_ENTER_PX ||
+      (engaged && target.distPx <= DRAG_MAGNET_STRONG_EXIT_PX)
+    );
+  }
   if (liveMode !== 'weak_magnet') return false;
   return (
     target.distPx <= DRAG_MAGNET_WEAK_ENTER_PX ||
@@ -184,11 +217,12 @@ export interface DragMagnetGate {
    * Press-time pane coordinates (the press pixel). The release
    * snap must only run for a real drag: a plain click (press +
    * release with no movement) must never move the point — under
-   * strong the release evaluation engages at any distance, so
-   * without this a click on a control point would snap it to a
-   * distant OHLC. The controller compares these against the
-   * release cursor with the library's 5px Manhattan click-cancel
-   * threshold (same as the drag-priority stage-2 check).
+   * strong the release evaluation engages within 24px, so
+   * without this a click on a control point near an OHLC would
+   * snap it to that OHLC. The controller compares these against
+   * the release cursor with the library's 5px Manhattan
+   * click-cancel threshold (same as the drag-priority stage-2
+   * check).
    */
   pressX: number;
   pressY: number;

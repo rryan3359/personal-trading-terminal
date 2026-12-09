@@ -2915,8 +2915,8 @@ export function createDrawingController(
         // raw press point (guarded internal, same pattern as the
         // forceComplete access in this file) so the anchor is
         // exact, and start the drag gate — the mode is flipped per
-        // move in onPressedMoving (weak ≤8px, strong any
-        // distance). Body drags keep today's exact path (P4 +
+        // move in onPressedMoving (weak ≤8px, strong ≤24px with
+        // 26px exit hysteresis). Body drags keep today's exact path (P4 +
         // compensation, magnet off); position tools own their snap
         // via the drag session below.
         if (
@@ -3263,9 +3263,9 @@ export function createDrawingController(
             // The library's move is discarded and computePoints
             // rebuilds from this cursor, so snap the cursor value
             // to the nearest OHLC of the cursor's candle (weak
-            // ≤8px with 10px exit hysteresis, strong any
-            // distance). Body drags keep the raw cursor — no snap,
-            // per spec.
+            // ≤8px with 10px exit hysteresis, strong ≤24px
+            // with 26px exit hysteresis). Body drags keep the
+            // raw cursor — no snap, per spec.
             if (session.controlId !== 'body') {
               const snapped = snapDragMagnetCursor(
                 e.chart,
@@ -3296,7 +3296,18 @@ export function createDrawingController(
             positionBodyDraft = draft;
           }
         }
-        if (deps.mode.modeRef.current !== 'Moving') return;
+        // Ray anchor drags (mode Resizing) also run the live pin
+        // below: without this, an anchor drag's timestamp slides
+        // mid-drag and is only fixed by the move-end restore
+        // (2026-12-09 touch probe S-A2/W-A2 — the anchor's
+        // render x follows the finger, then jumps back on
+        // release). They return after the pin and never enter
+        // the Shift lock / followers.
+        if (
+          deps.mode.modeRef.current !== 'Moving' &&
+          deps.mode.modeRef.current !== 'Resizing'
+        )
+          return;
         if (saved.name === MEASURE_NAME) return;
         const snapshot = deps.history.peekMoveStartSnapshot();
         if (!snapshot) return;
@@ -3356,6 +3367,12 @@ export function createDrawingController(
             live = pinned;
           }
         }
+        // Anchor drags (Resizing) stop here: the ray live pin
+        // above is the only shared logic they need. The Shift
+        // axis lock and followers below are whole-drag (Moving)
+        // logic; anchor drags keep the existing move-end 45°
+        // behaviour.
+        if (deps.mode.modeRef.current === 'Resizing') return;
         // Item 5: Shift axis lock, whole drags of non-position tools
         // only. The lock is decided once per drag from the dominant
         // axis of the total press -> pointer displacement; releasing
@@ -3608,8 +3625,8 @@ export function createDrawingController(
         // Click guard (2026-12-03): the release snap only runs
         // for a real drag. A plain click on a control point
         // (press + release, no movement) reaches here with a gate,
-        // and under strong the release evaluation engages at any
-        // distance, so it would snap the point to a distant OHLC
+        // and under strong the release evaluation engages within
+        // 24px, so it would snap the point to a nearby OHLC
         // and move the drawing without any drag. The 5px Manhattan
         // threshold is the library's click-cancel threshold (same
         // as the drag-priority stage-2 check); a sub-5px gesture
