@@ -784,9 +784,9 @@ let rayDraggingPoint: number | null = null;
  * Mousedown snapshot per horizontal-ray overlay id, for Esc / blur
  * restore (the rectangle snapshot pattern). Written at press start
  * by markRayDragStart, cleared at move end (or when a cancelled
- * drag is consumed). The controller's live pin already pins
- * timestamps every frame, but only a snapshot restores the price
- * on cancel.
+ * drag is consumed). Only a snapshot restores the price on cancel
+ * (there is no live timestamp pin any more — removed 2026-12-09
+ * per Ryan, the ray must move left/right).
  */
 const rayDragStartPoints = new Map<
   string,
@@ -922,9 +922,10 @@ export function consumeRayDragCancelled(
  * bars to the right (controller) — far enough that the library's
  * click selection (p0->p1 segment only) covers the visible ray.
  * verbatim: the ray figure (anchor to the pane edge), the
- * vertical-only body drag (both points' values follow the pointer)
- * and a p0-only anchor handle (rayLine pattern — the library's
- * default points draw one dot per coordinate, so they are off).
+ * pointer-following drag (both points follow the pointer in
+ * time and value, TV-like) and a p0-only anchor handle
+ * (rayLine pattern — the library's default points draw one
+ * dot per coordinate, so they are off).
  * No X-axis figures: the direction point's date is anchor+100
  * bars, not a real date, so its axis label and the p0->p1 range
  * rect are noise. A saved ray whose
@@ -1005,25 +1006,30 @@ export function registerHorizontalRayOverlay(): void {
       ] as never;
     },
     performEventPressedMove: ({ points, performPoint }) => {
-      // Body drag: vertical only — both points take the pointer's
-      // value (the built-in's rule; timestamps never move).
+      // Both points take the pointer's value (the built-in's
+      // rule): a horizontal ray has one price. Timestamps are
+      // left alone here — they follow the pointer via the
+      // library's rigid translate (the anchor pin was removed
+      // 2026-12-09 per Ryan: the ray must move left/right).
       if (performPoint.value === undefined) return;
       if (points[0] !== undefined) points[0].value = performPoint.value;
       if (points[1] !== undefined) points[1].value = performPoint.value;
-      // G2: keep the ray extending right. The library already moved
-      // the dragged point to the cursor above; the direction point
-      // must follow the anchor by the same amount, or dragging the
-      // anchor past it flips the whole ray left (the figure rule
-      // draws to the left edge when the direction sits left of the
-      // anchor). The direction point itself is a shadow point:
-      // dragging it must not move it in time either — it stays
-      // pinned to the anchor plus its last rendered offset, so a
-      // zoomed-out direction dot can never flip the ray. Only
-      // while a point drag is marked (controller): this hook also
-      // runs on override (dialog edit / restore / preset write),
-      // which must never translate. An old left-extending save
-      // keeps its (negative) offset, so its direction is preserved,
-      // not flipped.
+      // G2: keep the ray extending right. The library rigid-
+      // translates both points on a drag, so the direction
+      // point already follows the anchor and the ray cannot
+      // flip (the figure rule draws to the left edge when the
+      // direction sits left of the anchor). The direction
+      // point itself is a shadow point: it stays pinned to the
+      // anchor plus its last rendered offset, so a zoomed-out
+      // direction dot can never flip the ray. (The anchor
+      // timestamp pin that used to sit here — "the anchor is
+      // a price-only control" — was removed 2026-12-09 per
+      // Ryan: the ray must move left/right, TV-like.) Only
+      // while a point drag is marked (controller): this hook
+      // also runs on override (dialog edit / restore / preset
+      // write), which must never translate. An old
+      // left-extending save keeps its (negative) offset, so
+      // its direction is preserved, not flipped.
       if (rayDraggingId === null) return;
       const last = rayLastPoints.get(rayDraggingId);
       if (last === undefined) return;
@@ -1032,10 +1038,9 @@ export function registerHorizontalRayOverlay(): void {
       if (p0 === undefined || p1 === undefined) return;
       if (p0.timestamp === undefined) return;
       if (rayDraggingPoint === 0) {
-        // The anchor is a price-only control. The library writes the
-        // cursor timestamp before this hook, so restore its saved time;
-        // the direction point keeps its existing timestamp and offset.
-        p0.timestamp = last.anchorTs;
+        // Anchor: no timestamp restore any more — it follows
+        // the pointer in time. Nothing to do here; the rigid
+        // translate already moved both points together.
       } else if (rayDraggingPoint === 1) {
         p1.timestamp = p0.timestamp + (last.dirTs - last.anchorTs);
       } else {
