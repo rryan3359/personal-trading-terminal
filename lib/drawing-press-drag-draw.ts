@@ -58,6 +58,19 @@
  * Phase B §4.2 (drag-to-set-take-profit) added longPosition /
  * shortPosition to it: the first point is the entry click, the
  * drag sets the take-profit candidate, the release completes.
+ *
+ * Touch extension (2026-12-09, mobile crosshair): on touch the
+ * allowlist is every totalStep-3 two-point draw, and the gesture
+ * also engages at step 2 — the first point is already placed by
+ * tap, so the press-drag aims + places the second point instead
+ * of tapping it blind (the touch crosshair + magnifier show
+ * exactly where the release will land). Step 2 has no step
+ * transition (nextStep would complete the draw); engaging only
+ * drives the live preview and blocks the library moves, and the
+ * release completes through the library click / the 150ms
+ * fallback exactly as at step 1. Mouse keeps the original three
+ * tools and step 1 only: desktop hover already aims the preview,
+ * so a mouse drag must keep meaning pan / click-click.
  */
 import type { Chart, Overlay } from 'klinecharts';
 
@@ -65,6 +78,37 @@ const PRESS_DRAG_TOOLS = new Set([
   'rectangle',
   'longPosition',
   'shortPosition',
+]);
+// Touch-only extension (2026-12-09): every totalStep-3 two-point
+// draw can be press-dragged on a phone, so the second point is
+// aimed by dragging instead of tapped blind — the touch crosshair
+// + magnifier (lib/touch-crosshair.ts) shows exactly where the
+// release will land. Desktop mouse is untouched (its hover already
+// aims the preview, and a mouse drag must keep meaning pan /
+// click-click). Step-2 press-drag is touch-only for the same
+// reason: it only exists to make the tapped second point aimable.
+const PRESS_DRAG_TOUCH_TOOLS = new Set([
+  ...PRESS_DRAG_TOOLS,
+  'arrow',
+  'datePriceRange',
+  'dateRange',
+  'ellipse',
+  'fibArc',
+  'fibChannel',
+  'fibFan',
+  'fibSpiral',
+  'fibTimeZones',
+  'fibonacciRetracement',
+  'gannBox',
+  'gannFan',
+  'gannSquare',
+  'infoLine',
+  'measure',
+  'priceRange',
+  'rayLine',
+  'segment',
+  'straightLine',
+  'trendAngle',
 ]);
 const PRESS_DRAG_THRESHOLD_PX = 6;
 
@@ -121,6 +165,8 @@ export function attachPressDragDraw(deps: {
     x: number;
     y: number;
     point: DrawPoint;
+    /** Step the gesture started at (1 = fresh draw, 2 = second point). */
+    startStep: number;
   } | null = null;
   let advanced = false;
   let suppressClick = false;
@@ -275,8 +321,21 @@ export function attachPressDragDraw(deps: {
     const overlay = chart.getOverlays({ id })[0] as
       | OverlayImp
       | undefined;
-    if (!overlay || !PRESS_DRAG_TOOLS.has(overlay.name)) return;
-    if (overlay.currentStep !== 1) return;
+    if (!overlay) return;
+    // Touch gets the full two-point allowlist; mouse keeps the
+    // original three (desktop behaviour unchanged).
+    const tools =
+      e.pointerType === 'touch' ? PRESS_DRAG_TOUCH_TOOLS : PRESS_DRAG_TOOLS;
+    if (!tools.has(overlay.name)) return;
+    // Step 1: fresh draw. Step 2 (touch only): the first point is
+    // already placed by tap; the press-drag aims + places the
+    // second point instead of tapping it blind.
+    if (
+      overlay.currentStep !== 1 &&
+      !(e.pointerType === 'touch' && overlay.currentStep === 2)
+    ) {
+      return;
+    }
     // The hover preview point: the library sets points[0] from the
     // cursor on every mousemove while the draw is armed, so at the
     // press it is the press pixel, magnet-snapped. Snapshot the
@@ -284,7 +343,9 @@ export function attachPressDragDraw(deps: {
     // hover, so a touch press finds no preview point: derive the
     // press point from the press pixel instead (the library snaps
     // it to the candle, like the hover preview would have).
-    let p0 = overlay.points[0];
+    // At step 2 the owned point is points[1] (the live preview),
+    // not points[0] (already placed).
+    let p0 = overlay.points[overlay.currentStep - 1];
     if (
       typeof p0?.timestamp !== 'number' ||
       typeof p0?.value !== 'number'
@@ -322,6 +383,7 @@ export function attachPressDragDraw(deps: {
       x: e.clientX,
       y: e.clientY,
       point: { ...p0 },
+      startStep: overlay.currentStep,
     };
   };
 
@@ -335,10 +397,14 @@ export function attachPressDragDraw(deps: {
       return;
     }
     const overlay = getPressOverlay();
-    // The draw must still be at the step this gesture owns (1
-    // before advancing, 2 after); anything else (a click advanced
-    // it, ESC cancelled it) ends the gesture.
-    if (!overlay || overlay.currentStep !== (advanced ? 2 : 1)) {
+    // The draw must still be at the step this gesture owns. Step 1
+    // advances 1 -> 2 on engage; step 2 has no step transition
+    // (nextStep would complete the draw) — it stays at 2 while the
+    // preview is driven. Anything else (a click advanced it, ESC
+    // cancelled it) ends the gesture.
+    const expectedStep =
+      press.startStep === 1 ? (advanced ? 2 : 1) : 2;
+    if (!overlay || overlay.currentStep !== expectedStep) {
       press = null;
       advanced = false;
       stopBlockingMoves();
@@ -352,12 +418,16 @@ export function attachPressDragDraw(deps: {
       // advance to step 2. The library never advances a step from
       // a move (only from a click), so this is the gesture's own
       // step transition; if the internals are gone the draw stays
-      // click-click.
-      overlay.points[0] = { ...press.point };
-      overlay.nextStep?.();
-      if (overlay.currentStep !== 2) {
-        press = null;
-        return;
+      // click-click. Step 2 has no transition: the first point is
+      // already placed, so engaging only starts driving the live
+      // preview (and blocking the library moves).
+      if (press.startStep === 1) {
+        overlay.points[0] = { ...press.point };
+        overlay.nextStep?.();
+        if (overlay.currentStep !== 2) {
+          press = null;
+          return;
+        }
       }
       advanced = true;
       startBlockingMoves();

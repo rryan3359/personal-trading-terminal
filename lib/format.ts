@@ -16,6 +16,21 @@ export function formatPrice(price: number): string {
 }
 
 /**
+ * Touch crosshair time label: intraday intervals show MM-DD HH:mm,
+ * daily and above show YYYY-MM-DD (the x-axis shows dates there).
+ * `intervalMs` is the candle span in ms (0 = unknown, date only).
+ */
+export function formatTouchTime(timestamp: number, intervalMs: number): string {
+  const d = new Date(timestamp);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  if (intervalMs > 0 && intervalMs < 86400000) {
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  return date;
+}
+
+/**
  * Countdown to a candle close, TradingView-style: mm:ss under an hour,
  * hh:mm:ss up to a day, "Xd hh:mm:ss" beyond that (weekly / monthly
  * candles). `ms` is the remaining time, always >= 0 at the call site.

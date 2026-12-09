@@ -52,7 +52,7 @@ import {
 import { type KLineData } from 'klinecharts';
 import type { Interval, DataSourceId } from '@/lib/types';
 import { INTERVAL_LABELS } from '@/lib/types';
-import { formatPrice } from '@/lib/format';
+import { formatPrice, formatTouchTime } from '@/lib/format';
 import type { BinanceSocketStatus } from '@/lib/ws/binance';
 import ChartContextMenu, {
   type ContextMenuItem,
@@ -140,6 +140,11 @@ import {
 } from '@/lib/drawing-shift-constrain';
 import { attachShiftMeasureGesture } from '@/lib/drawing-shift-measure';
 import { attachPressDragDraw } from '@/lib/drawing-press-drag-draw';
+import {
+  createTouchCrosshair,
+  type TouchAimPoint,
+  type TouchCrosshair,
+} from '@/lib/touch-crosshair';
 import {
   applyZoomToRect,
   attachZoomDragGesture,
@@ -749,6 +754,21 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     );
   }
   const crosshair = crosshairRef.current;
+  /**
+   * Touch crosshair + magnifier (2026-12-09, Ryan: mobile crosshair
+   * should follow the finger like desktop hover). App-owned overlay
+   * (lib/touch-crosshair.ts): the library has no API to move its
+   * crosshair, so the controller draws its own lines + labels +
+   * magnifier and hides the built-in one while visible. Created once
+   * in the effect below; the pointer handlers drive it. The active
+   * touch pointer ids gate it: a second finger (pinch zoom) hides
+   * it instead of fighting the gesture.
+   */
+  const touchCrosshairRef = useRef<TouchCrosshair | null>(null);
+  const touchPointerIdsRef = useRef<Set<number>>(new Set());
+  /** Mirror of the appearance prop (crosshair colour for the overlay). */
+  const appearanceRef = useRef(appearance);
+  appearanceRef.current = appearance;
   /**
    * Drawing undo/redo state (Phase 3 Step 2): owned by the
    * DrawingHistoryManager in lib/drawing-history.ts. Chart holds a
@@ -2440,6 +2460,20 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const handleContainerPointerMove = (
     e: ReactPointerEvent<HTMLDivElement>,
   ) => {
+    if (e.pointerType === 'touch') {
+      // Touch crosshair follows the finger (desktop hover
+      // equivalent). Resize cursors are a mouse concept; touch
+      // never reaches the classification below.
+      if (
+        touchPointerIdsRef.current.has(e.pointerId) &&
+        touchPointerIdsRef.current.size === 1
+      ) {
+        publishTouchHover(
+          touchCrosshairRef.current?.move(e.clientX, e.clientY) ?? null,
+        );
+      }
+      return;
+    }
     const wrapper = wrapperRef.current;
     if (!wrapper) return;
     // Mid-drag freeze: during a Resizing drag the stored points lag
@@ -2641,6 +2675,26 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Touch crosshair + magnifier (2026-12-09): created once; the
+  // controller owns its DOM inside the wrapper and updates it
+  // imperatively from the pointer handlers below. Disposing
+  // restores the built-in crosshair if a touch was mid-flight.
+  useEffect(() => {
+    const tc = createTouchCrosshair({
+      getChart: () => engineRef.current?.getChart() ?? null,
+      getWrapper: () => wrapperRef.current,
+      getContainer: () => containerRef.current,
+      lineColor: () => appearanceRef.current.crosshairColor,
+      formatTime: (ts) =>
+        formatTouchTime(ts, INTERVAL_MS[intervalRef.current] ?? 0),
+    });
+    touchCrosshairRef.current = tc;
+    return () => {
+      tc.dispose();
+      touchCrosshairRef.current = null;
+    };
+  }, []);
+
   // Stage D (parity pass): resolve a zoom drag rect to a time +
   // price range and apply it. Returns false when the rect is too
   // small or covers fewer than 2 bars (tool stays armed). The
@@ -2711,6 +2765,21 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
    * the desktop 6px keep radius — otherwise the library already
    * deselected it and React follows instead of re-selecting it.
    */
+  /**
+   * Publish the legend hover for a touch-crosshair aim point, so
+   * the legend shows the candle under the finger while it drags
+   * (desktop hover does the same via onCrosshairChange). The
+   * library's own crosshair events keep driving the legend after
+   * release, so nothing is cleared here on hide.
+   */
+  const publishTouchHover = (aim: TouchAimPoint | null): void => {
+    if (!aim?.kline) return;
+    crosshair.schedule({
+      kline: aim.kline,
+      index: aim.dataIndex >= 0 ? aim.dataIndex : null,
+    });
+  };
+
   const onContainerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     // A new press on the chart ends the measure-just-drawn mark (see
     // measureJustDrawnRef): the completing click's own pointerdown
@@ -2733,6 +2802,18 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       // this tap started from.
       touchTapSelectedRef.current =
         drawingController.getSelected()?.id ?? null;
+      // Touch crosshair (2026-12-09): show it at the press point
+      // immediately — the finger is already aiming, and the
+      // magnifier is what makes a tap-tap second point aimable
+      // instead of blind. A second finger (pinch) hides it.
+      touchPointerIdsRef.current.add(e.pointerId);
+      if (touchPointerIdsRef.current.size === 1) {
+        publishTouchHover(
+          touchCrosshairRef.current?.move(e.clientX, e.clientY) ?? null,
+        );
+      } else {
+        touchCrosshairRef.current?.hide();
+      }
       return;
     }
     // P3: record the mouse press start for the click fallback
@@ -2750,6 +2831,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   };
 
   const onContainerPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    // Touch crosshair: the finger lifted, so the overlay goes away
+    // (the library's own frozen crosshair stays, as before). Runs
+    // before the tap early-returns below: a drag release is not a
+    // tap, but it still ends the touch.
+    if (e.pointerType === 'touch') {
+      touchPointerIdsRef.current.delete(e.pointerId);
+      if (touchPointerIdsRef.current.size === 0) {
+        touchCrosshairRef.current?.hide();
+      }
+    }
     const start = touchTapStartRef.current;
     touchTapStartRef.current = null;
     if (!start || e.pointerType !== 'touch' || e.pointerId !== start.pointerId)
@@ -2844,6 +2935,20 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     }, TOUCH_FALLBACK_WAIT_MS);
   };
 
+  /** Touch cancelled (system took over the gesture): same cleanup
+   *  as pointerup — drop the pointer id and hide the crosshair
+   *  when no touch remains. Without this a stolen gesture could
+   *  leave the overlay (and the hidden built-in crosshair) stuck. */
+  const onContainerPointerCancel = (
+    e: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if (e.pointerType !== 'touch') return;
+    touchPointerIdsRef.current.delete(e.pointerId);
+    if (touchPointerIdsRef.current.size === 0) {
+      touchCrosshairRef.current?.hide();
+    }
+  };
+
   /** Close the object-list panel on a pointer press outside it
    *  (the toggle button itself is excluded: its click toggles).
    *  The floating bar is excluded too: it edits the selection the
@@ -2878,6 +2983,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         onContextMenu={handleContainerContextMenu}
         onPointerDown={onContainerPointerDown}
         onPointerUp={onContainerPointerUp}
+        onPointerCancel={onContainerPointerCancel}
         onPointerMove={handleContainerPointerMove}
         onMouseLeave={() => {
           crosshair.clear();
