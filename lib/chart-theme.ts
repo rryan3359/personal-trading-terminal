@@ -435,9 +435,8 @@ export function registerRectangleOverlay(): void {
       // the position Step 2). One visible dot + one transparent hit
       // circle per point, appended LAST to every return below so
       // the hit circles win the library's reverse-order hit test.
-      // Visibility: always on coarse pointers (touch),
-      // hover/selected-only on desktop (the library's own rule, via
-      // lineStatsVisible). The hit circle is transparent but
+      // Visibility: drawn / hovered / selected only, desktop and
+      // mobile alike (showCustomPoints). The hit circle is transparent but
       // hit-testing is geometric only (checkCoordinateOnCircle), so
       // it still grabs; its key makes the controller treat the press
       // as a control-point (Resizing) drag. The visible dot
@@ -448,8 +447,11 @@ export function registerRectangleOverlay(): void {
       // the position helpers' names, but both are generic (global
       // overlay.point styles + the hover figure's key) and shared.
       const buildPointFigures = (): Array<Record<string, unknown>> => {
-        const showPoints =
-          isCoarsePointer() || lineStatsVisible(chart, overlay, 'hover');
+        const showPoints = showCustomPoints(
+          chart,
+          overlay,
+          coordinates.length < 2,
+        );
         if (!showPoints) return [];
         const pts = positionPointStyles(chart, overlay);
         const hovered = hoveredPositionPointIndex(chart, overlay);
@@ -1430,10 +1432,9 @@ export function registerPositionOverlays(): void {
       //   key 3 — entry line right end (tEnd, entry) — derived, not stored
       // The library's default points are off for these overlays
       // (needDefaultPointFigure false): the defaults are only drawn
-      // when hovered/selected, which a phone's single-gesture point
-      // grab can never satisfy. Visibility: always on coarse
-      // pointers (touch), hover/selected-only on desktop (the
-      // library's own rule, via lineStatsVisible). The hit circle
+      // when hovered/selected. Visibility: drawn / hovered /
+      // selected only, desktop and mobile alike (showCustomPoints).
+      // The hit circle
       // is transparent but hit-testing is geometric only
       // (checkCoordinateOnCircle), so it still grabs; its key makes
       // the controller treat the press as a control-point (Resizing)
@@ -1450,8 +1451,7 @@ export function registerPositionOverlays(): void {
       ): Array<Record<string, unknown>> => {
         const showPoints =
           forceShow ||
-          isCoarsePointer() ||
-          lineStatsVisible(chart, overlay, 'hover');
+          showCustomPoints(chart, overlay, coordinates.length < 3);
         if (!showPoints) return [];
         const pts = positionPointStyles(chart, overlay);
         const hovered = hoveredPositionPointIndex(chart, overlay);
@@ -2465,25 +2465,46 @@ function lineStatsVisible(
   }
 }
 
-/** Coarse-pointer (touch) detection, cached MediaQueryList — the
- *  list object is live, so `.matches` stays current if the device
- *  changes. Guarded for server renders (no window). */
-let coarsePointerMql: MediaQueryList | null = null;
-function isCoarsePointer(): boolean {
-  try {
-    if (
-      typeof window === 'undefined' ||
-      typeof window.matchMedia !== 'function'
-    ) {
-      return false;
-    }
-    if (coarsePointerMql === null) {
-      coarsePointerMql = window.matchMedia('(pointer: coarse)');
-    }
-    return coarsePointerMql.matches;
-  } catch {
-    return false;
-  }
+/**
+ * The overlay the controller currently has selected (React selection),
+ * mirrored here so the figure callbacks can see it. The library's
+ * own hover/click info (lineStatsVisible) does not cover every
+ * selected state: after a drag-draw (rectangle) the draw-end
+ * selection exists in React but the library never set click info
+ * for it, so without this mirror the points would stay hidden even
+ * though the overlay is selected (floating bar open). The controller
+ * writes this from its single setSelected choke point, so it cannot
+ * go stale; the figure callbacks only read it.
+ */
+let selectedOverlayIdForPoints: string | null = null;
+
+/** Mirror the controller's current selection for the point figures. */
+export function setSelectedOverlayForPoints(id: string | null): void {
+  selectedOverlayIdForPoints = id;
+}
+
+/**
+ * Whether an overlay's custom control points should be drawn right
+ * now. One rule for desktop and mobile (2026-12-09, Ryan: the
+ * always-on mobile points are in the way — hide them once
+ * deselected): show them while the overlay is being drawn,
+ * hovered, or selected. The old rule also forced them on for every
+ * coarse pointer, so on a phone they never disappeared after
+ * deselect. `lineStatsVisible(..., 'hover')` is true for both hover
+ * and selection (it checks the hover and click overlay info); the
+ * selected-id mirror covers selection states the library does not
+ * know about (drag-draw end).
+ */
+function showCustomPoints(
+  chart: Chart,
+  overlay: Overlay,
+  drawing: boolean,
+): boolean {
+  return (
+    drawing ||
+    selectedOverlayIdForPoints === overlay.id ||
+    lineStatsVisible(chart, overlay, 'hover')
+  );
 }
 
 /** Merged point colours for the position custom points: the global
@@ -2888,9 +2909,10 @@ function rangeToolFigures(
  * while the mark is set, turning the whole-ray move back into a
  * p0-only drag; the move-end compensation in the controller
  * corrects the press-snap offset the same way the rectangle one
- * does. Visibility follows the rectangle rule: always on coarse
- * pointers, hover/selected-only on desktop; while the ray is being
- * drawn (one coordinate) the p0 dot is always shown.
+ * does. Visibility follows the rectangle rule (showCustomPoints):
+ * drawn / hovered / selected only, desktop and mobile alike; while
+ * the ray is being drawn (one coordinate) the p0 dot is always
+ * shown.
  */
 const rayLineLastRender = new Map<
   string,
@@ -2926,10 +2948,11 @@ function rayLinePointFigures(
   coordinates: Array<{ x: number; y: number }>,
 ): Array<Record<string, unknown>> {
   if (coordinates.length === 0) return [];
-  const showPoints =
-    coordinates.length < 2 ||
-    isCoarsePointer() ||
-    lineStatsVisible(chart, overlay, 'hover');
+  const showPoints = showCustomPoints(
+    chart,
+    overlay,
+    coordinates.length < 2,
+  );
   if (!showPoints) return [];
   const p0 = coordinates[0];
   const color = geomLineStyle(overlay).color;

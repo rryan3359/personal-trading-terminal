@@ -94,6 +94,7 @@ import {
   pitchOptionsOf,
   patternOptionsOf,
   rectangleControlPoint,
+  setSelectedOverlayForPoints,
 } from '@/lib/chart-theme';
 import {
   readPositionSettings,
@@ -960,6 +961,11 @@ export function createDrawingController(
 
   const setSelected = (s: SelectedOverlayState | null) => {
     selectedRef.current = s;
+    // Mirror the selection for the custom point figures
+    // (chart-theme showCustomPoints): the library's hover/click info
+    // does not cover a drag-draw end, so without this the points
+    // would stay hidden even though the overlay is selected.
+    setSelectedOverlayForPoints(s?.id ?? null);
     deps.onSelectionChange(s);
     if (s === null) {
       // Deselected: the bar goes away (its open popover closes
@@ -1939,6 +1945,71 @@ export function createDrawingController(
           clearHoverHighlight(chart, overlay);
           return false;
         },
+      );
+    } catch {
+      // Internal API unavailable — see comment above.
+    }
+  };
+
+  /**
+   * Point klinecharts' internal "clicked overlay" record at the given
+   * overlay (draw end only). A drag-draw never passes through the
+   * library's click handling, so after onDrawEnd the store still
+   * believes nothing is clicked: the custom point figures (which
+   * read the click record via lineStatsVisible) would stay hidden
+   * even though the fresh overlay is selected, and a later blank
+   * tap would deselect only through the 150ms timer with no redraw
+   * to follow, leaving the points on screen as a stale frame.
+   * Pointing the record at the fresh overlay makes the draw-end
+   * selection behave exactly like a tap-select: the points show at
+   * once, and a blank tap clears the record synchronously
+   * (onDeselected + updatePane) so the points hide with the
+   * deselect. Guarded like resetChartClickOverlay: if a future
+   * klinecharts removes these internals, the sync silently no-ops
+   * and selection still works through the React mirror
+   * (setSelectedOverlayForPoints); only the stale-frame timing
+   * degrades. The callbacks are () => false so the library does
+   * not re-fire the controller's onSelected / onDeselected — the
+   * controller already set the selection. Skips when the record
+   * already points at this overlay (a tap-draw set it). Never call
+   * from the chart-initiated onDeselected path (same reason as
+   * resetChartClickOverlay).
+   */
+  const syncChartClickOverlayTo = (id: string) => {
+    const chart = deps.getChart();
+    if (!chart) return;
+    try {
+      const overlay = chart.getOverlays({ id })[0];
+      if (!overlay) return;
+      const store = (
+        chart as unknown as {
+          getChartStore?: () => {
+            getClickOverlayInfo?: () => { overlay?: { id?: string } | null };
+            setClickOverlayInfo?: (
+              info: {
+                paneId: string;
+                overlay: unknown;
+                figureType: string;
+                figureIndex: number;
+                figure: null;
+              },
+              onSelected: () => boolean,
+              onDeselected: () => boolean,
+            ) => void;
+          };
+        }
+      ).getChartStore?.();
+      if (store?.getClickOverlayInfo?.()?.overlay?.id === id) return;
+      store?.setClickOverlayInfo?.(
+        {
+          paneId: 'candle_pane',
+          overlay,
+          figureType: 'none',
+          figureIndex: -1,
+          figure: null,
+        },
+        () => false,
+        () => false,
       );
     } catch {
       // Internal API unavailable — see comment above.
@@ -4104,6 +4175,12 @@ export function createDrawingController(
         typeof ext.posRR === 'number' && ext.posRR > 0 ? ext.posRR : 2,
       ...readPositionSettings(ext),
     });
+    // Draw end: point the library's click record at the fresh
+    // overlay (see syncChartClickOverlayTo) so the selection
+    // behaves like a tap-select — points show at once, and a
+    // blank-tap deselect hides them synchronously instead of
+    // leaving a stale frame.
+    if (opts?.fromDrawEnd) syncChartClickOverlayTo(o.id);
     const m = deps.mode.modeRef.current;
     if (m === 'Idle' || m === 'Selected') {
       deps.mode.transitionMode('Selected', 'select:refresh');
