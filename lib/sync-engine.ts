@@ -350,6 +350,67 @@ function drawingsSymbolDocLists(
   return out;
 }
 
+/**
+ * Reconcile the cycle's merged drawings with local state that
+ * changed while the pull was in flight (2026-12-09
+ * delete-reappear race). The snapshot read before the pull
+ * predates any delete (or new drawing) made during the pull, so
+ * writing the merged result back verbatim resurrects the deleted
+ * overlay and wipes its tombstone. Re-read the live tombstone
+ * store + drawings store: union the tombstones into the merged
+ * set, filter the merged lists by the unioned set, and keep
+ * overlays drawn in the window (absent from the merged lists,
+ * present locally). Also refreshes the tombstone envelopes in
+ * `merged` so the fresh ids are pushed to the server this cycle
+ * instead of next. A no-op when nothing changed in-window (the
+ * union finds nothing new and the filter removes nothing).
+ */
+function reconcileDrawingsWriteback(
+  mergedDrawings: DrawingsStore,
+  mergedDeleted: DeletedDrawingsStore,
+  merged: Record<string, SyncEnvelope>,
+): { drawings: DrawingsStore; deleted: DeletedDrawingsStore } {
+  const freshDeleted = loadDeletedDrawings();
+  const freshStore = cleanDrawingsStore(loadDrawingsStore());
+  const deleted: DeletedDrawingsStore = { ...mergedDeleted };
+  const drawings: DrawingsStore = { ...mergedDrawings };
+  for (const [symbolKey, ids] of Object.entries(freshDeleted)) {
+    const unioned = mergeDeletedIds(deleted[symbolKey] ?? [], ids);
+    if (unioned.length === 0) continue;
+    const prev = deleted[symbolKey] ?? [];
+    deleted[symbolKey] = unioned;
+    if (hashValue(unioned) !== hashValue(prev)) {
+      // Fresh ids arrived in-window: stamp now so the unioned set
+      // is treated as newer than either snapshot stamp.
+      const deletedKey = drawingsDeletedKey(symbolKey);
+      const prevUpdatedAt = merged[deletedKey]?.updated_at ?? 0;
+      merged[deletedKey] = makeEnvelope(
+        unioned,
+        Math.max(prevUpdatedAt, Date.now()),
+      );
+    }
+  }
+  for (const symbolKey of new Set([
+    ...Object.keys(drawings),
+    ...Object.keys(freshStore),
+  ])) {
+    const mergedList = drawings[symbolKey] ?? [];
+    const seen = new Set(mergedList.map((o) => o.id));
+    const kept = [...mergedList];
+    for (const o of freshStore[symbolKey] ?? []) {
+      if (!seen.has(o.id)) {
+        kept.push(o);
+        seen.add(o.id);
+      }
+    }
+    drawings[symbolKey] = filterDeletedOverlays(
+      kept,
+      deleted[symbolKey] ?? [],
+    );
+  }
+  return { drawings, deleted };
+}
+
 /** Max envelope updated_at across one symbol's docs in `docs`. */
 function drawingsSymbolUpdatedAt(
   docs: Record<string, LocalEnvelope>,
@@ -612,9 +673,24 @@ export class SyncEngine {
             serverDeletedEnv !== null
               ? cleanDeletedIds(serverDeletedEnv.data)
               : [];
-          const mergedDeletedIds = mergeDeletedIds(
+          // In-window local changes (2026-12-09 delete-reappear
+          // race): the snapshot predates list deletions made
+          // during the pull. Union the live tombstone set in, or
+          // the write-back below resurrects the deleted list and
+          // wipes its tombstone.
+          const snapshotDeletedIds = mergeDeletedIds(
             localDeleted,
             serverDeleted,
+          );
+          let freshDeletedWatchlists: string[] = [];
+          try {
+            freshDeletedWatchlists = loadDeletedWatchlists();
+          } catch {
+            freshDeletedWatchlists = [];
+          }
+          const mergedDeletedIds = mergeDeletedIds(
+            snapshotDeletedIds,
+            freshDeletedWatchlists,
           );
           const filtered = filterDeletedWatchlists(
             parseWatchlists(m.data),
@@ -622,6 +698,41 @@ export class SyncEngine {
           );
           if (filtered !== null) {
             m = { v: 1, updated_at: m.updated_at, data: filtered };
+          }
+          // In-window local changes, continued: keep lists created
+          // during the pull (absent from the merged doc, present
+          // locally) and prefer an active-list switch made in the
+          // window — but only when it differs from the snapshot's
+          // active list, so a newer server-side switch is not
+          // overridden by a stale local value.
+          try {
+            const freshWatchlists = loadWatchlists();
+            const mergedStore = parseWatchlists(m.data);
+            if (mergedStore !== null) {
+              const dead = new Set(mergedDeletedIds);
+              const seenIds = new Set(
+                mergedStore.lists.map((l) => l.id),
+              );
+              for (const l of freshWatchlists.lists) {
+                if (seenIds.has(l.id) || dead.has(l.id)) continue;
+                mergedStore.lists.push(l);
+                seenIds.add(l.id);
+              }
+              const snapshotActiveId =
+                localEnv !== undefined && localEnv !== null
+                  ? parseWatchlists(localEnv.data)?.activeId
+                  : undefined;
+              if (
+                snapshotActiveId !== undefined &&
+                freshWatchlists.activeId !== snapshotActiveId &&
+                seenIds.has(freshWatchlists.activeId)
+              ) {
+                mergedStore.activeId = freshWatchlists.activeId;
+              }
+              m = { v: 1, updated_at: m.updated_at, data: mergedStore };
+            }
+          } catch {
+            // Fresh read failed: keep the snapshot merge.
           }
           if (mergedDeletedIds.length > 0) {
             const deletedUpdatedAt = Math.max(
@@ -631,6 +742,12 @@ export class SyncEngine {
                 ? localDeletedEnv.updated_at
                 : 0,
               serverDeletedEnv?.updated_at ?? 0,
+              // Fresh ids arrived in-window: stamp now so the
+              // unioned set is treated as newer than either
+              // snapshot stamp.
+              mergedDeletedIds.length > snapshotDeletedIds.length
+                ? Date.now()
+                : 0,
             );
             merged[WATCHLISTS_DELETED_KEY] = makeEnvelope(
               mergedDeletedIds,
@@ -693,6 +810,47 @@ export class SyncEngine {
             serverDeletedUpdatedAt,
           );
           m = { v: 1, updated_at: m.updated_at, data: resolved.fav };
+          // In-window local changes (2026-12-09 delete-reappear
+          // race): the snapshot predates unfavorites /
+          // re-favorites made during the pull. Let the newest
+          // local intent win — ids unfavorited in-window stay in
+          // the tombstone (and leave the favorites doc); ids
+          // re-favorited in-window come back into the doc (and
+          // leave the tombstone). The favorites envelope stamp is
+          // bumped when the doc changed, so the server honours
+          // the revival (resolveFavoritesDeletion requires the
+          // favorites envelope to be newer than the tombstone).
+          let reconciledFav = resolved.fav;
+          let reconciledDeleted = resolved.deleted;
+          try {
+            const freshFav = cleanFavorites({
+              tools: safeParseArray(readRaw(FAVORITE_TOOLS_KEY) ?? '[]'),
+              intervals: safeParseArray(
+                readRaw(FAVORITE_INTERVALS_KEY) ?? '[]',
+              ),
+            });
+            const freshDeletedFav = loadDeletedFavorites();
+            const freshFavIds = [...freshFav.tools, ...freshFav.intervals];
+            reconciledDeleted = mergeDeletedIds(
+              resolved.deleted,
+              freshDeletedFav,
+            ).filter((id) => !freshFavIds.includes(id));
+            reconciledFav = {
+              tools: mergeDeletedIds(
+                resolved.fav.tools,
+                freshFav.tools,
+              ).filter((t) => !freshDeletedFav.includes(t)),
+              intervals: mergeDeletedIds(
+                resolved.fav.intervals,
+                freshFav.intervals,
+              ).filter((i) => !freshDeletedFav.includes(i)),
+            };
+            if (hashValue(reconciledFav) !== hashValue(resolved.fav)) {
+              m = { v: 1, updated_at: Date.now(), data: reconciledFav };
+            }
+          } catch {
+            // Fresh read failed: keep the snapshot resolution.
+          }
           // Write the tombstone back whenever tombstone state
           // exists: a revival that emptied the set must still be
           // pushed (as an empty doc) so the server row clears
@@ -701,19 +859,26 @@ export class SyncEngine {
             localDeleted,
             serverDeleted,
           );
-          if (mergedDeletedIds.length > 0) {
+          if (
+            mergedDeletedIds.length > 0 ||
+            reconciledDeleted.length > 0
+          ) {
             const deletedUpdatedAt = Math.max(
               localDeletedUpdatedAt,
               serverDeletedUpdatedAt,
               resolved.deleted.length !== mergedDeletedIds.length
                 ? localFavUpdatedAt
                 : 0,
+              hashValue(reconciledDeleted) !==
+                hashValue(resolved.deleted)
+                ? Date.now()
+                : 0,
             );
             merged[FAVORITES_DELETED_KEY] = makeEnvelope(
-              resolved.deleted,
+              reconciledDeleted,
               deletedUpdatedAt,
             );
-            saveDeletedFavorites(resolved.deleted);
+            saveDeletedFavorites(reconciledDeleted);
           }
         }
         merged[key] = m;
@@ -829,8 +994,19 @@ export class SyncEngine {
           }
         }
         if (drawingsChanged) {
-          writeLocalDoc('drawings', mergedDrawings);
-          saveDeletedDrawings(mergedDeleted);
+          // In-window local changes (2026-12-09 delete-reappear
+          // race): the snapshot predates deletes / new drawings
+          // made during the pull. Reconcile before writing back,
+          // or the merged result resurrects deleted overlays and
+          // wipes their tombstones (see
+          // reconcileDrawingsWriteback).
+          const reconciled = reconcileDrawingsWriteback(
+            mergedDrawings,
+            mergedDeleted,
+            merged,
+          );
+          writeLocalDoc('drawings', reconciled.drawings);
+          saveDeletedDrawings(reconciled.deleted);
           applied.push('drawings');
         }
       }

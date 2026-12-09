@@ -535,7 +535,26 @@ export function loadDeletedDrawings(): DeletedDrawingsStore {
 }
 
 export function saveDeletedDrawings(store: DeletedDrawingsStore): void {
-  saveJSON(STORAGE_KEYS.drawingsDeleted, store);
+  // Append-only enforcement (2026-12-09 delete-reappear race): the
+  // set must never shrink through this function. A sync cycle
+  // writing back a pre-pull snapshot would otherwise wipe
+  // tombstones recorded while the pull was in flight, resurrecting
+  // the deleted overlay. Union the incoming set with the currently
+  // stored one; no caller removes ids (the set is append-only by
+  // design, see above), so unioning is always safe.
+  const cur = loadDeletedDrawings();
+  const next: DeletedDrawingsStore = { ...cur };
+  for (const [symbolKey, ids] of Object.entries(store)) {
+    const seen = new Set(next[symbolKey] ?? []);
+    const out = [...(next[symbolKey] ?? [])];
+    for (const id of ids ?? []) {
+      if (typeof id !== 'string' || id === '' || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    if (out.length > 0) next[symbolKey] = out;
+  }
+  saveJSON(STORAGE_KEYS.drawingsDeleted, next);
 }
 
 /**
@@ -605,7 +624,21 @@ export function loadDeletedWatchlists(): string[] {
 }
 
 export function saveDeletedWatchlists(ids: string[]): void {
-  saveJSON(STORAGE_KEYS.watchlistsDeleted, ids);
+  // Append-only enforcement (2026-12-09 delete-reappear race):
+  // same reason as saveDeletedDrawings — a stale snapshot
+  // write-back must never wipe tombstones recorded while the pull
+  // was in flight. No caller removes ids from this set (a deleted
+  // list is rebuilt under a fresh id), so unioning with the stored
+  // set is safe.
+  const cur = loadDeletedWatchlists();
+  const seen = new Set(cur);
+  const next = [...cur];
+  for (const id of ids) {
+    if (typeof id !== 'string' || id === '' || seen.has(id)) continue;
+    seen.add(id);
+    next.push(id);
+  }
+  saveJSON(STORAGE_KEYS.watchlistsDeleted, next);
 }
 
 /**
