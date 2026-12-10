@@ -84,7 +84,7 @@ export interface ToolbarProps {
   chartActionsSlotRef?: RefObject<HTMLDivElement | null>;
 }
 
-/** Shared with the StatusBar so both show the same dot + label. */
+/** Shared with the ChartLegend so both show the same dot + label. */
 export const STATUS_META: Record<BinanceSocketStatus, { dot: string; text: string }> = {
   connecting: { dot: 'bg-yellow-400', text: '連線中' },
   live: { dot: 'bg-tv-up', text: '即時' },

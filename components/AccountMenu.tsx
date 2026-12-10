@@ -10,7 +10,7 @@
  * letter. No notification badge — there is no notification system.
  * Profile comes from GET /api/auth/me (see lib/profile.ts).
  *
- * Menu (four items only, nothing else):
+ * Menu (five items only, nothing else):
  *   1. Google account row — avatar + name / email, display-only
  *      (clicking does nothing; there is no account switching).
  *   2. 首頁 — listed for later; taps show a "即將推出" toast and
@@ -20,7 +20,10 @@
  *      listed as 即將推出 and is not selectable — the picker never
  *      writes a language with no translations. Full English i18n
  *      is a separate later task.
- *   4. 登出 — the existing logout handler (red text).
+ *   4. 資訊 — data sources (moved here from the status bar +
+ *      watchlist footer 2026-12-11, Ryan): Binance（現貨）·
+ *      OKX（現貨）· Yahoo Finance（台股／美股／指數）.
+ *   5. 登出 — the existing logout handler (red text).
  *
  * Desktop: a fixed dropdown panel anchored under the avatar.
  * Mobile: a bottom sheet (backdrop tap / ✕ / Esc / swipe down to
@@ -38,7 +41,7 @@ import {
 } from '@/lib/profile';
 import { loadString, saveString, STORAGE_KEYS } from '@/lib/store';
 
-type MenuView = 'main' | 'language';
+type MenuView = 'main' | 'language' | 'info';
 
 /** Language the UI actually ships. English is a later i18n task. */
 const CURRENT_LANGUAGE = 'zh-TW';
@@ -71,6 +74,16 @@ function LogoutIcon() {
       <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
       <path d="M16 17l5-5-5-5" />
       <path d="M21 12H9" />
+    </svg>
+  );
+}
+
+function InfoIcon() {
+  return (
+    <svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 16v-4" />
+      <path d="M12 8h.01" />
     </svg>
   );
 }
@@ -313,6 +326,18 @@ export default function AccountMenu({
               {languageLabel} ›
             </span>
           </button>
+          <button
+            type="button"
+            data-testid="account-menu-info"
+            onClick={() => setView('info')}
+            className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm text-tv-text-strong hover:bg-tv-hover"
+          >
+            <span className="text-tv-text-2">
+              <InfoIcon />
+            </span>
+            <span className="min-w-0 flex-1">資訊</span>
+            <span className="text-xs text-tv-muted">›</span>
+          </button>
 
           <div className="my-1 border-t border-tv-border" aria-hidden="true" />
 
@@ -327,6 +352,33 @@ export default function AccountMenu({
             </span>
             登出
           </button>
+        </>
+      ) : view === 'info' ? (
+        <>
+          <div className="flex items-center gap-2 px-1 pb-1 pt-2">
+            <button
+              type="button"
+              data-testid="account-menu-info-back"
+              onClick={() => setView('main')}
+              aria-label="返回"
+              className="flex h-7 w-7 items-center justify-center rounded text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
+            >
+              ‹
+            </button>
+            <span className="text-sm font-semibold text-tv-text-strong">
+              資訊
+            </span>
+          </div>
+          {/* Data sources (moved here from the status bar + watchlist
+              footer 2026-12-11, Ryan). The watchlist's "點選切換圖表"
+              hint is left behind — it only made sense in the list. */}
+          <p
+            data-testid="account-menu-info-content"
+            className="px-3 pb-2 pt-1 text-xs leading-relaxed text-tv-muted"
+          >
+            資料來源：Binance（現貨）· OKX（現貨）· Yahoo Finance
+            （台股／美股／指數）
+          </p>
         </>
       ) : (
         <>
@@ -387,14 +439,14 @@ export default function AccountMenu({
         aria-label="帳號選單"
         aria-expanded={open}
         data-testid="account-avatar"
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full ring-1 ring-tv-border hover:ring-tv-text-2"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full ring-1 ring-tv-border hover:ring-tv-text-2"
       >
         <AvatarCircle
           profile={profile}
           imgFailed={imgFailed}
           onImgError={() => setImgFailed(true)}
-          sizeClass="h-8 w-8"
-          textClass="text-sm"
+          sizeClass="h-7 w-7"
+          textClass="text-xs"
         />
       </button>
 

@@ -1,26 +1,39 @@
 'use client';
 
 /**
- * ChartLegend.tsx — top-left legend (OHLC + indicator values + candle
- * countdown), moved verbatim from components/Chart.tsx in MASTER TASK
- * Phase 3 Step 1 (origin: Phase 1 step 2b). It owns the hover state:
- * the crosshair throttle publishes to it through `subscribeHover`, so
- * a hover update re-renders only this small subtree — never the whole
- * Chart. It re-renders only when its props change (symbol / interval /
- * indicators / lastKline / loadError) or the hover target changes.
+ * ChartLegend.tsx — top-left legend (OHLC + indicator values +
+ * live-feed status), moved verbatim from components/Chart.tsx in
+ * MASTER TASK Phase 3 Step 1 (origin: Phase 1 step 2b). It owns the
+ * hover state: the crosshair throttle publishes to it through
+ * `subscribeHover`, so a hover update re-renders only this small
+ * subtree — never the whole Chart. It re-renders only when its
+ * props change (symbol / interval / indicators / lastKline /
+ * loadError / connection / lastTick) or the hover target changes.
  *
- * NOTE: CandleCountdown lives in components/CandleCountdown.tsx
- * (Phase 3 Step 8; it moved here from Chart.tsx in Step 2 to break
- * the Chart <-> ChartLegend circular import).
+ * The live-feed status ("Binance WS ● 即時 最後 tick …") sits next
+ * to the symbol name here since 2026-12-11 (Ryan): it moved out of
+ * the deleted status bar. The candle countdown ("收線 …") was
+ * removed the same day (Ryan: "先刪掉") — CandleCountdown.tsx is
+ * now unreferenced; do not re-add the countdown without Ryan.
  */
 import { memo, useEffect, useState } from 'react';
 import type { Chart, KLineData } from 'klinecharts';
 import type { Interval, DataSourceId } from '@/lib/types';
 import { INTERVAL_LABELS } from '@/lib/types';
-import { INTERVAL_MS } from '@/lib/chart-config';
 import { formatPrice } from '@/lib/format';
-import { CandleCountdown } from './CandleCountdown';
+import { STATUS_META } from '@/components/Toolbar';
+import type { BinanceSocketStatus } from '@/lib/ws/binance';
 import type { HoverTarget } from '@/lib/chart-crosshair';
+
+function pad(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** Local wall-clock HH:MM:SS for the last-tick readout. */
+function formatHMS(ms: number): string {
+  const d = new Date(ms);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
 
 
 interface ChartLegendProps {
@@ -43,6 +56,16 @@ interface ChartLegendProps {
   /** Muted label colour (axis text colour). */
   labelColor?: string;
   /**
+   * Live-feed status, moved here from the deleted status bar
+   * (2026-12-11, Ryan): shown next to the symbol name.
+   * connectionStatus is the socket state; lastTickAt is the
+   * wall-clock ms of the last live tick (null before the first
+   * tick); okxTransport picks the OKX label (WS vs 輪詢).
+   */
+  connectionStatus?: BinanceSocketStatus;
+  lastTickAt?: number | null;
+  okxTransport?: 'ws' | 'rest' | null;
+  /**
    * Bumps whenever the indicators effect (re)creates indicators, so
    * the memo re-renders after the new indicator's calc results exist.
    * Without it, toggling an indicator on leaves its legend row
@@ -55,13 +78,13 @@ interface ChartLegendProps {
 }
 
 /**
- * Top-left legend (OHLC + indicator values + candle countdown),
+ * Top-left legend (OHLC + indicator values + live-feed status),
  * extracted from Chart in Phase 1 step 2b as an independent memoized
  * component. It owns the hover state: the crosshair throttle publishes
  * to it through `subscribeHover`, so a hover update re-renders only
  * this small subtree — never the whole Chart. It re-renders only when
  * its props change (symbol / interval / indicators / lastKline /
- * loadError) or the hover target changes.
+ * loadError / connection / lastTick) or the hover target changes.
  */
 const ChartLegend = memo(function ChartLegend({
   symbol,
@@ -75,6 +98,9 @@ const ChartLegend = memo(function ChartLegend({
   upColor = '#26a69a',
   downColor = '#ef5350',
   labelColor = '#787b86',
+  connectionStatus = 'closed',
+  lastTickAt = null,
+  okxTransport = null,
 }: ChartLegendProps) {
   // Hover starts empty: no crosshair event can precede this mount,
   // and symbol switches clear it through the subscription below.
@@ -92,23 +118,21 @@ const ChartLegend = memo(function ChartLegend({
       ? ((legendKline.close - legendKline.open) / legendKline.open) * 100
       : 0;
 
-  // ---- candle countdown (TradingView-style) -------------------------
-  // Always for the LAST candle, not the hovered one: the countdown is
-  // about the live bar closing. Close of the candle's interval: 1M is
-  // the 1st of next month UTC (INTERVAL_MS['1M'] is only a 30-day
-  // approximation); every other interval is open + its fixed span.
-  // The ticking text itself lives in CandleCountdown (step 2c), so the
-  // 1-second tick never re-renders this legend or Chart.
-  const lastCloseMs =
-    lastKline !== null
-      ? interval === '1M'
-        ? Date.UTC(
-            new Date(lastKline.timestamp).getUTCFullYear(),
-            new Date(lastKline.timestamp).getUTCMonth() + 1,
-            1,
-          )
-        : lastKline.timestamp + (INTERVAL_MS[interval] ?? 0)
-      : null;
+  // ---- live-feed status (ex-status bar) ---------------------------
+  // Transport label, same wording as the old status bar: Yahoo is
+  // REST polling, OKX shows WS vs 輪詢 by its live transport,
+  // Binance is WS. The dot + text come from Toolbar's STATUS_META
+  // so the legend and the top bar never disagree.
+  const transportLabel =
+    source === 'yahoo'
+      ? 'Yahoo 輪詢'
+      : source === 'okx'
+        ? okxTransport === 'ws'
+          ? 'OKX WS'
+          : 'OKX 輪詢'
+        : 'Binance WS';
+  const status = STATUS_META[connectionStatus];
+  const lastTickText = lastTickAt !== null ? formatHMS(lastTickAt) : '—';
 
   // ---- legend indicator values ---------------------------------------
   // Read straight from klinecharts' own computed results (never
@@ -182,14 +206,22 @@ const ChartLegend = memo(function ChartLegend({
   if (legendKline === null || loadError !== null) return null;
   return (
     <div className="pointer-events-none absolute left-2 top-14 z-10 leading-snug md:left-3 md:top-2">
-      <div className="text-xs font-semibold text-white md:text-[13px]">
+      <div className="text-xs font-semibold text-tv-text-strong md:text-[13px]">
         {symbol} · {INTERVAL_LABELS[interval]} · {source === 'yahoo' ? 'Yahoo Finance' : source === 'okx' ? 'OKX' : 'Binance'}
-        <CandleCountdown
-          lastCloseMs={lastCloseMs}
-          candleOpenMs={lastKline?.timestamp ?? null}
-        />
+        <span
+          data-testid="legend-connection"
+          className="font-normal text-tv-muted"
+        >
+          {' '}· {transportLabel}{' '}
+          <span
+            className={`inline-block h-2 w-2 rounded-full align-middle ${status.dot}`}
+            aria-hidden="true"
+          />{' '}
+          {status.text}{' '}
+          <span className="font-mono tabular-nums">最後 tick {lastTickText}</span>
+        </span>
       </div>
-      <div className="text-[11px] text-[#b2b5be]">
+      <div className="text-[11px] text-tv-text-2">
         開 {formatPrice(legendKline.open)} 高 {formatPrice(legendKline.high)}{' '}
         低 {formatPrice(legendKline.low)} 收{' '}
         <span

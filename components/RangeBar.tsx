@@ -7,7 +7,8 @@
  * asks the chart (via onRange) to fit that calendar span into the
  * chart width, pinned to the latest candle; the span is capped by the
  * candles actually loaded. The live clock used to live here; it moved
- * to the StatusBar below so the bottom area has a single clock.
+ * to the StatusBar below, which was then deleted outright (its clock
+ * included) 2026-12-11 (Ryan) — the bottom area has no clock now.
  *
  * The bar scrolls horizontally on narrow screens. It does not fetch
  * data itself and never changes the symbol or interval.

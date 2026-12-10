@@ -215,7 +215,7 @@ export default function Watchlist({
       )}
       <aside
         data-testid="watchlist-panel"
-        className={`flex h-full w-[92vw] shrink-0 flex-col border-l border-tv-border bg-tv-workspace transition-transform duration-200 max-md:bg-[#000000]/80 max-md:backdrop-blur-xl ${
+        className={`flex h-full w-[92vw] shrink-0 flex-col border-l border-tv-border bg-tv-workspace transition-transform duration-200 max-md:bg-tv-app/80 max-md:backdrop-blur-xl ${
           collapsed ? 'md:w-10' : 'md:w-[360px]'
         } ${
           mobileOpen
@@ -311,7 +311,7 @@ export default function Watchlist({
               onClick={() => onCategoryChange(group)}
               className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium ${
                 isActive
-                  ? 'bg-white text-black'
+                  ? 'bg-tv-inverted text-tv-on-inverted'
                   : 'bg-tv-panel text-tv-text-2 hover:text-tv-text-strong'
               }`}
             >
@@ -335,11 +335,8 @@ export default function Watchlist({
         )}
         {renderCategoryRows()}
       </div>
-      <p className="shrink-0 border-t border-tv-border px-3 py-2 text-[11px] leading-relaxed text-tv-dim">
-        資料來源：Binance（現貨）· OKX（現貨）· Yahoo Finance（台股／美股／指數）
-        <br />
-        點選切換圖表
-      </p>
+      {/* No data-sources footer any more: the line moved to the
+          account menu's 資訊 item 2026-12-11 (Ryan). */}
       </div>
       </aside>
       {/* Rendered outside the aside: the aside's transform (mobile

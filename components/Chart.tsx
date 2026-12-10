@@ -314,10 +314,21 @@ export interface ChartProps {
   onOkxTransport?: (transport: 'ws' | 'rest' | null) => void;
   /**
    * Called when a live tick arrives (throttled to at most once per
-   * second inside Chart): the page shows it as the last-tick time in
-   * the status bar. Never called while the socket is down.
+   * second inside Chart): the page shows it as the last-tick time
+   * in the legend (next to the symbol). Never called while the
+   * socket is down.
    */
   onLastTick?: (atMs: number) => void;
+  /**
+   * Live-feed status for the legend (2026-12-11, Ryan): moved here
+   * from the deleted status bar. Chart already reports these to
+   * the page through onConnectionStatus / onLastTick /
+   * onOkxTransport; the page passes the same values back in so the
+   * legend can render them next to the symbol name.
+   */
+  connectionStatus?: BinanceSocketStatus;
+  lastTickAt?: number | null;
+  okxTransport?: 'ws' | 'rest' | null;
   /** Keep the tool armed after each drawing (double-click / Shift-click). */
   continuousDraw?: boolean;
   /** Called when undo/redo availability changes. */
@@ -465,6 +476,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     onConnectionStatus,
     onLastTick,
     onOkxTransport,
+    connectionStatus,
+    lastTickAt,
+    okxTransport,
     continuousDraw = false,
     onHistoryChange,
     zoomArmed = false,
@@ -3599,6 +3613,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         downColor={appearance.candleDownColor}
         labelColor={appearance.axisTextColor}
         indicatorTick={indicatorTick}
+        connectionStatus={connectionStatus}
+        lastTickAt={lastTickAt}
+        okxTransport={okxTransport}
       />
       {/* K-line replay controls (bottom centre while picking /
           playing — the entry point is the top Toolbar's 重播

@@ -12,8 +12,9 @@
  *   │ Bar  │                              │             │
  *   ├──────┴──────────────────────────────┴─────────────┤
  *   │ RangeBar (1天 5天 1月 3月 6月 YTD 1年 全部)       │
- *   │ StatusBar (商品 · 交易所 · 週期 | 時區 + 時鐘 |   │
- *   │   Binance WS 連線狀態 + 最後 tick)                │
+ *   │ (no status bar any more: its left section was deleted and │
+ *   │  the tick + data sources moved out 2026-12-11, Ryan —   │
+ *   │  tick lives in the legend, sources in the account menu)  │
  *   └───────────────────────────────────────────────────┘
  *
  * Mobile (<md): the top toolbar, range bar and status bar are hidden
@@ -48,7 +49,7 @@ import DrawingBar from '@/components/DrawingBar';
 import Watchlist, { normalizeStockTicker } from '@/components/Watchlist';
 import { useWatchlistQuotes } from '@/lib/watchlist-quotes';
 import RangeBar from '@/components/RangeBar';
-import StatusBar from '@/components/StatusBar';
+import PeakLogo from '@/components/PeakLogo';
 import ChartAppearanceDialog from '@/components/ChartAppearanceDialog';
 import MobileBottomBar, {
   MobileTopBar,
@@ -112,7 +113,6 @@ import {
 import {
   addSyncAppliedListener,
   createSyncEngine,
-  type SyncStatusInfo,
 } from '@/lib/sync-engine';
 import { fetchSymbolList, isKnownSymbol, type SymbolInfo } from '@/lib/symbols';
 import type { DataSourceId, Interval } from '@/lib/types';
@@ -298,20 +298,11 @@ export default function Home() {
   const [activeRange, setActiveRange] = useState<RangeId | null>(null);
   const [connectionStatus, setConnectionStatus] =
     useState<BinanceSocketStatus>('closed');
-  /** OKX chart transport for the status bar label ('ws' / 'rest' /
+  /** OKX chart transport for the legend label ('ws' / 'rest' /
    *  null). Reported by the chart engine's OKX branch. */
   const [okxTransport, setOkxTransport] = useState<'ws' | 'rest' | null>(null);
-  /** Wall-clock ms of the last live tick (status bar), or null yet. */
+  /** Wall-clock ms of the last live tick (legend), or null yet. */
   const [lastTickAt, setLastTickAt] = useState<number | null>(null);
-  /** Cross-device sync status (status bar indicator). Sync is
-   *  DISABLED since 2026-12-09 (Ryan decision: remove sync, rebuild
-   *  after re-architecture) — starts 'off' so the indicator never
-   *  shows; the engine also reports 'off' on start. */
-  const [syncStatus, setSyncStatus] = useState<SyncStatusInfo>({
-    status: 'off',
-    lastSyncedAt: null,
-    lastError: null,
-  });
   const [hydrated, setHydrated] = useState(false);
   const [mobileWatchlistOpen, setMobileWatchlistOpen] = useState(false);
   /** Mobile tab: watchlist (home) / chart / menu. NOT persisted —
@@ -496,7 +487,10 @@ export default function Home() {
   // local-only, exactly as before. The effect is kept so the
   // rebuild only has to flip the switch back.
   useEffect(() => {
-    const engine = createSyncEngine({ onStatus: setSyncStatus });
+    // Nothing displays sync status now that the status bar is gone
+    // (2026-12-11): the engine reports into a no-op. The rebuild
+    // only has to wire a setter back here.
+    const engine = createSyncEngine({ onStatus: () => {} });
     engine.start();
     return () => engine.stop();
   }, []);
@@ -1219,6 +1213,9 @@ export default function Home() {
               onConnectionStatus={setConnectionStatus}
               onLastTick={setLastTickAt}
               onOkxTransport={setOkxTransport}
+              connectionStatus={connectionStatus}
+              lastTickAt={lastTickAt}
+              okxTransport={okxTransport}
               continuousDraw={drawContinuous || keepDrawing}
               onHistoryChange={handleHistoryChange}
               onCycleSymbol={cycleSymbol}
@@ -1250,6 +1247,20 @@ export default function Home() {
               theme={resolvedTheme}
               onToggleTheme={toggleTheme}
             />
+            {/* PEAK logo, TV-style: bottom-left inside the chart
+                pane, above the range bar (moved from the status bar
+                2026-12-11, Ryan). Desktop only; pointer-events-none
+                so it never intercepts a press; ink follows the
+                theme via --peak-logo-ink (white on dark, black on
+                light). bottom-8 clears the ~22px time axis. */}
+            <div
+              data-testid="chart-peak-logo"
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-8 left-3 z-10 hidden text-[15px] md:block"
+              style={{ color: 'var(--peak-logo-ink)' }}
+            >
+              <PeakLogo />
+            </div>
           </div>
           {/* Desktop only: hidden on mobile, the chart fills to the
               capsules instead (see the layout comment at the top). */}
@@ -1262,17 +1273,11 @@ export default function Home() {
             }}
           />
           </div>
-          <div className="hidden md:block">
-          <StatusBar
-            symbol={symbol}
-            source={source}
-            interval={interval}
-            connectionStatus={connectionStatus}
-            lastTickAt={lastTickAt}
-            okxTransport={okxTransport}
-            syncStatus={syncStatus}
-          />
-          </div>
+          {/* No status bar any more (2026-12-11, Ryan): its left
+              section (logo + symbol + clock) was deleted, the tick
+              moved to the legend and the data sources to the account
+              menu's 資訊 item, leaving nothing to show — so the
+              whole bar goes rather than an empty strip. */}
         </main>
         <Watchlist
           prices={prices}

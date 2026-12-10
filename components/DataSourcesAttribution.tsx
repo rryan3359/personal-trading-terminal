@@ -1,6 +1,6 @@
 /**
  * components/DataSourcesAttribution.tsx — "資料來源與聲明" attribution
- * block (shared by the desktop StatusBar popover and the mobile menu
+ * block (shared by the account menu's 資訊 view and the mobile menu
  * "關於" section).
  *
  * Three parts, exactly as specified by Ryan (2026-12-07): chart core,

@@ -41,12 +41,24 @@
   --shadow-tv-chip: 0 2px 8px rgb(0 0 0 / 0.35);
 }
 
+/* Dark defaults. This block must stay BEFORE the [data-theme='light']
+   block below: both selectors tie on specificity, so source order
+   decides — :root's --peak-logo-ink (#ffffff) and color-scheme
+   (dark) would otherwise win over the light values in light mode.
+   (Found 2026-12-11 by the logo probe: the chart logo stayed white
+   in light theme because :root came last.) */
+:root {
+  color-scheme: dark;
+  --peak-logo-ink: #ffffff;
+}
+
 /* Light theme (2026-12-10, Ryan: 日間模式). The resolved theme is
    written to <html data-theme> (page.tsx effect + the pre-paint
    script in layout.tsx). Tailwind v4 utilities read the
    --color-tv-* variables, so redefining them here flips the whole
    app shell. [data-theme='light'] ties with :root on specificity
-   and wins on source order — this block must stay AFTER @theme.
+   and wins on source order — this block must stay AFTER @theme and
+   after the :root defaults above.
    Accent / up / down / star / warn keep their dark values: they
    are semantic colours that read on both backgrounds. */
 [data-theme='light'] {
@@ -72,11 +84,6 @@
      surrounding text colour (or this token, where the colour is set
      directly) decides — white on dark, black on light. */
   --peak-logo-ink: #000000;
-}
-
-:root {
-  color-scheme: dark;
-  --peak-logo-ink: #ffffff;
 }
 
 html,
