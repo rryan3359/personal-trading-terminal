@@ -1506,10 +1506,14 @@ function visiblePriceRange(chart: Chart): { min: number; max: number } | null {
  * keys, by multi-select follow or by paste. Zones use the
  * per-overlay profit/risk colours (extendData.posProfitColor /
  * posRiskColor); the entry line uses the overlay line colour.
- * Labels (§4.4, P&L sign: TP always +, SL always −, either side):
- * TP price + Profit % + ticks, SL price + Loss % + ticks, entry
- * price + R:R on the entry line. The labels replace the old stats
- * pill (v2): no pill is drawn, selected or not. Control points are custom
+ * Labels (Ryan 2026-12-10, TV-style pills): shown only while the
+ * position is being drawn, hovered, or selected — idle positions
+ * stay clean (zones + entry line only). Stop pill (risk colour)
+ * straddles the stop line, target pill (profit colour) the target
+ * line, middle pill (profit colour) the entry line: open P&L +
+ * qty + R:R. P&L sign (§4.4): TP always +, SL always −, either
+ * side. The zone the last price is in goes more solid (alpha 0.18
+ * → 0.38); colours unchanged. Control points are custom
  * figures (Step 2): a visible dot plus a transparent r=13 hit
  * circle, always visible on coarse pointers, hover/selected-only
  * on desktop — the library's default points are off for these
@@ -1673,7 +1677,40 @@ export function registerPositionOverlays(): void {
         x1 = Math.max(coordinates[1].x, coordinates[2].x);
       }
       const isLong = target >= entry;
-      const position = calcPosition(settings, isLong, entry, stop, target, null);
+      // Last price (last candle close) for the open-P&L label and
+      // the zone-hit opacity. getDataList's last bar is the forming
+      // candle, so its close is the live last price; null when no
+      // data is loaded.
+      let lastClose: number | null = null;
+      try {
+        const list = chart.getDataList() ?? [];
+        const lastBar = list[list.length - 1];
+        if (typeof lastBar?.close === 'number') lastClose = lastBar.close;
+      } catch {
+        lastClose = null;
+      }
+      const position = calcPosition(
+        settings,
+        isLong,
+        entry,
+        stop,
+        target,
+        lastClose,
+      );
+      // Zone the last price is in (Ryan 2026-12-10: the zone the
+      // price has eaten into goes more solid). Long: above entry =
+      // profit zone, below = risk zone; short mirrors it. At the
+      // entry line, or with no last price, neither zone is hit.
+      const zoneHit: 'tp' | 'sl' | null =
+        lastClose === null || lastClose === entry
+          ? null
+          : isLong
+            ? lastClose > entry
+              ? 'tp'
+              : 'sl'
+            : lastClose < entry
+              ? 'tp'
+              : 'sl';
       const risk = Math.abs(entry - stop);
       const midX = (x0 + x1) / 2;
       const w = Math.max(1, x1 - x0);
@@ -1713,22 +1750,30 @@ export function registerPositionOverlays(): void {
         const pct = (pnlOf(price) / entry) * 100;
         return `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
       };
-      const ticksOf = (price: number) => {
+      const ticksNum = (price: number) => {
         const n = Math.round(pnlOf(price) / tickSize);
-        return `${n >= 0 ? '+' : ''}${n.toLocaleString('en-US')} ticks`;
+        return `${n >= 0 ? '+' : ''}${n.toLocaleString('en-US')}`;
       };
       const moneyOf = (amount: number) =>
         `${amount >= 0 ? '+' : ''}${amount.toLocaleString('en-US', {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         })}`;
+      // Zone fills (Ryan 2026-12-10): default alpha 0.18; the zone
+      // the last price is in goes to 0.38 — clearly visible, still
+      // translucent so candles show through. Colours unchanged.
+      const zoneAlpha = 0.18;
+      const hitAlpha = 0.38;
       const figures: Array<Record<string, unknown>> = [
         {
           type: 'rect',
           attrs: { x: x0, y: profitTop, width: w, height: profitH },
           styles: {
             style: 'stroke_fill',
-            color: hexToRgba(profitColor, 0.18),
+            color: hexToRgba(
+              profitColor,
+              zoneHit === 'tp' ? hitAlpha : zoneAlpha,
+            ),
             borderColor: profitColor,
             borderSize: 1,
             borderStyle: 'solid',
@@ -1739,7 +1784,10 @@ export function registerPositionOverlays(): void {
           attrs: { x: x0, y: riskTop, width: w, height: riskH },
           styles: {
             style: 'stroke_fill',
-            color: hexToRgba(riskColor, 0.18),
+            color: hexToRgba(
+              riskColor,
+              zoneHit === 'sl' ? hitAlpha : zoneAlpha,
+            ),
             borderColor: riskColor,
             borderSize: 1,
             borderStyle: 'solid',
@@ -1756,40 +1804,95 @@ export function registerPositionOverlays(): void {
           styles: { color: '#d1d4dc', size: 1, style: 'solid' },
         },
       ];
-      // Labels (v2, replace the old stats pill): target / stop
-      // price + P&L % + ticks, centred inside their zones; entry
-      // price + R:R centred on the entry line (§4.4). Always shown
-      // (selected or not). textFigures are textNoHit, so they never
-      // block a body drag.
-      const tpText: OverlayTextLike = {
-        content: `TP ${fmt(target)}\n${pctOf(target)} · ${ticksOf(target)}\n${moneyOf(position.pnlTp)}`,
-        color: profitColor,
-        size: textSize,
-        bold: true,
-        alignH: 'center',
-        alignV: 'middle',
-      };
-      const slText: OverlayTextLike = {
-        content: `SL ${fmt(stop)}\n${pctOf(stop)} · ${ticksOf(stop)}\n${moneyOf(position.pnlSl)}`,
-        color: riskColor,
-        size: textSize,
-        bold: true,
-        alignH: 'center',
-        alignV: 'middle',
-      };
-      const entryText: OverlayTextLike = {
-        content: `${fmt(entry)}\nR:R ${rr.toFixed(2)}\nQty ${position.qty.toFixed(settings.posQtyPrecision)}`,
-        color: '#d1d4dc',
-        size: textSize,
-        bold: true,
-        alignH: 'center',
-        alignV: 'middle',
-      };
-      figures.push(
-        ...textFigures(tpText.content, midX, profitTop + profitH / 2, tpText),
-        ...textFigures(slText.content, midX, riskTop + riskH / 2, slText),
-        ...textFigures(entryText.content, midX, entryY, entryText),
-      );
+      // Labels (Ryan 2026-12-10, TV-style pills): shown only while
+      // the position is being drawn, hovered, or selected — idle
+      // positions stay clean (zones + entry line only). Stop pill
+      // (risk colour) straddles the stop line, target pill (profit
+      // colour) the target line, middle pill (profit colour) the
+      // entry line: open P&L + qty + R:R. Content reuses the
+      // existing calculations (price, P&L %, ticks, signed money);
+      // the middle pill's open P&L comes from calcPosition's
+      // openPnl (last close), '—' when there is no last price.
+      // The pill rects are hittable on purpose: they sit on the
+      // zone edges and keep hover alive when the mouse moves onto
+      // them, and the controller classifies presses geometrically
+      // (control point 13px / line 6px), so a pill press still
+      // drags its line / control point. Control-point hit circles
+      // are appended last, so they win hit-testing over the pills.
+      if (showCustomPoints(chart, overlay, coordinates.length < 3)) {
+        const pill = (
+          lines: string[],
+          cx: number,
+          cy: number,
+          bg: string,
+        ): void => {
+          const lh = Math.round(textSize * 1.4);
+          const padX = 10;
+          const padY = 5;
+          const boxW =
+            Math.max(
+              ...lines.map((t) => textNoHitWidth(t, textSize, 'bold')),
+            ) +
+            padX * 2;
+          const boxH = lines.length * lh + padY * 2;
+          const x = Math.min(
+            Math.max(cx, boxW / 2),
+            Math.max(boxW / 2, bounding.width - boxW / 2),
+          );
+          const y = Math.min(
+            Math.max(cy, boxH / 2),
+            Math.max(boxH / 2, bounding.height - boxH / 2),
+          );
+          figures.push({
+            type: 'rect',
+            attrs: {
+              x: x - boxW / 2,
+              y: y - boxH / 2,
+              width: boxW,
+              height: boxH,
+            },
+            styles: { style: 'fill', color: bg, borderRadius: 5 },
+          });
+          lines.forEach((line, i) => {
+            figures.push({
+              type: 'textNoHit',
+              attrs: {
+                x,
+                y: y - boxH / 2 + padY + i * lh,
+                text: line,
+                align: 'center',
+                baseline: 'top',
+              },
+              styles: { color: '#ffffff', size: textSize, weight: 'bold' },
+            });
+          });
+        };
+        pill(
+          [
+            `停損：${fmt(stop)} (${pctOf(stop)}) ${ticksNum(stop)}, 金額：${moneyOf(position.pnlSl)}`,
+          ],
+          midX,
+          stopY,
+          riskColor,
+        );
+        pill(
+          [
+            `未平倉盈虧：${position.openPnl === null ? '—' : moneyOf(position.openPnl)}，數量：${position.qty.toFixed(settings.posQtyPrecision)}`,
+            `風險／報酬比：${rr.toFixed(2)}`,
+          ],
+          midX,
+          entryY,
+          profitColor,
+        );
+        pill(
+          [
+            `目標：${fmt(target)} (${pctOf(target)}) ${ticksNum(target)}, 金額：${moneyOf(position.pnlTp)}`,
+          ],
+          midX,
+          tpY,
+          profitColor,
+        );
+      }
       // ---- Drag guide lines (Phase B §4.3, TV feedback, same shape
       // as the rectangle guides). While a control point is being
       // dragged, dashed guides run from the dragged control to the
