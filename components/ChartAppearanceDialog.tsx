@@ -28,6 +28,7 @@ import ColorPicker from '@/components/ColorPicker';
 import {
   APPEARANCE_FONT_SIZES,
   DEFAULT_APPEARANCE,
+  PRICE_LINE_COLOR_MODES,
   Y_AXIS_TYPES,
   type AppearanceSettings,
 } from '@/lib/chart-appearance';
@@ -136,6 +137,101 @@ export default function ChartAppearanceDialog({
   /** Active TV-style settings tab. */
   const [tab, setTab] = useState<TabId>('symbol');
 
+  /** --- Draggable dialog (title bar handle, desktop + touch) --- */
+  const panelRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  /** Drag offset from the centred default; the dialog remounts on
+   *  every open (page.tsx renders it conditionally), so this resets
+   *  to {0,0} on reopen — the last drag position is never kept. */
+  const offsetRef = useRef({ x: 0, y: 0 });
+  const [offset, setOffsetState] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  /** A drag that ends on the backdrop would otherwise fire its
+   *  click-to-close (click targets the common ancestor of
+   *  pointerdown/up); suppress that one click. */
+  const suppressBackdropClickRef = useRef(false);
+  const setOffset = (o: { x: number; y: number }) => {
+    offsetRef.current = o;
+    setOffsetState(o);
+  };
+  /** Clamp a candidate offset so the panel can never leave the
+   *  viewport: keep >=80px of panel width visible horizontally and
+   *  >=40px of the header visible vertically (the header stays
+   *  grabbable). Computed from the live rect, which already includes
+   *  the current offset. */
+  const clampOffset = (
+    candidate: { x: number; y: number },
+    current: { x: number; y: number },
+  ): { x: number; y: number } => {
+    const panel = panelRef.current;
+    if (!panel) return candidate;
+    const rect = panel.getBoundingClientRect();
+    const headerH =
+      headerRef.current?.getBoundingClientRect().height ?? 49;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const dx = candidate.x - current.x;
+    const dy = candidate.y - current.y;
+    const nl = rect.left + dx;
+    const nt = rect.top + dy;
+    let cx = candidate.x;
+    let cy = candidate.y;
+    const MIN_VISIBLE_X = 80;
+    const MIN_VISIBLE_HEADER = 40;
+    if (nl < -(rect.width - MIN_VISIBLE_X))
+      cx += -(rect.width - MIN_VISIBLE_X) - nl;
+    if (nl > vw - MIN_VISIBLE_X) cx -= nl - (vw - MIN_VISIBLE_X);
+    if (nt < -(headerH - MIN_VISIBLE_HEADER))
+      cy += -(headerH - MIN_VISIBLE_HEADER) - nt;
+    if (nt > vh - MIN_VISIBLE_HEADER) cy -= nt - (vh - MIN_VISIBLE_HEADER);
+    return { x: cx, y: cy };
+  };
+  /** Pointer down on a drag handle (title bar / mobile pill):
+   *  track on window so the pointer may leave the handle mid-drag.
+   *  Buttons inside the header (close ✕) are not handles. */
+  const onHandlePointerDown = (e: React.PointerEvent) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const start = offsetRef.current;
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      if (
+        Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) >
+        3
+      )
+        moved = true;
+      setOffset(
+        clampOffset(
+          {
+            x: start.x + (ev.clientX - startX),
+            y: start.y + (ev.clientY - startY),
+          },
+          offsetRef.current,
+        ),
+      );
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (moved) suppressBackdropClickRef.current = true;
+      setDragging(false);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    setDragging(true);
+  };
+  const onBackdropClick = () => {
+    if (suppressBackdropClickRef.current) {
+      suppressBackdropClickRef.current = false;
+      return;
+    }
+    onClose();
+  };
+
   // Escape closes the dialog even when focus is outside it. The
   // chart's own window handler is a no-op while the dialog is open,
   // so there is no double handling.
@@ -222,22 +318,36 @@ export default function ChartAppearanceDialog({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 max-md:items-end max-md:p-0"
-      onClick={onClose}
+      onClick={onBackdropClick}
     >
       <div
         role="dialog"
         aria-label="圖表設定"
         data-testid="appearance-dialog"
+        ref={panelRef}
+        style={
+          offset.x !== 0 || offset.y !== 0
+            ? { transform: `translate(${offset.x}px, ${offset.y}px)` }
+            : undefined
+        }
         onClick={(e) => e.stopPropagation()}
         onKeyDown={onKeyDown}
         className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-[#2a2e39] bg-[#000000] text-sm text-[#d1d4dc] shadow-2xl max-md:max-w-none max-md:rounded-b-none max-md:rounded-t-2xl"
       >
-        {/* Bottom-sheet drag handle (mobile only). */}
+        {/* Bottom-sheet drag handle (mobile only) — also a drag
+            handle, same as the title bar. */}
         <div
           aria-hidden="true"
-          className="sticky top-2 z-10 mx-auto mt-2 hidden h-1 w-10 shrink-0 rounded-full bg-white/25 max-md:block"
+          onPointerDown={onHandlePointerDown}
+          className="sticky top-2 z-10 mx-auto mt-2 hidden h-1 w-10 shrink-0 touch-none rounded-full bg-white/25 max-md:block"
         />
-        <div className="flex shrink-0 items-center justify-between border-b border-[#2a2e39] px-4 py-3">
+        <div
+          ref={headerRef}
+          onPointerDown={onHandlePointerDown}
+          className={`flex shrink-0 touch-none items-center justify-between border-b border-[#2a2e39] px-4 py-3 select-none ${
+            dragging ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
+        >
           <div className="text-base font-semibold text-white">圖表設定</div>
           <button
             onClick={onClose}
@@ -347,6 +457,34 @@ export default function ChartAppearanceDialog({
                     />
                     顯示最低價線
                   </label>
+                  <div>
+                    <label className={FIELD_LABEL}>價格線顏色</label>
+                    <select
+                      value={draft.priceLineColorMode}
+                      data-testid="appearance-priceline-mode"
+                      onChange={(e) =>
+                        patch({
+                          priceLineColorMode: e.target
+                            .value as AppearanceSettings['priceLineColorMode'],
+                        })
+                      }
+                      className={SELECT}
+                    >
+                      {PRICE_LINE_COLOR_MODES.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {draft.priceLineColorMode === 'fixed' &&
+                    colorRow('priceLineColor', '固定顏色')}
+                  {draft.priceLineColorMode === 'follow' && (
+                    <p className="text-xs leading-relaxed text-[#787b86]">
+                      跟隨最後一根 K 線的顏色（漲用漲色、跌用跌色，取自
+                      K 線主體顏色；最後一根 K 變色時價格線跟著變）。
+                    </p>
+                  )}
                 </Section>
 
                 <Section title="十字線">

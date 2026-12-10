@@ -40,6 +40,20 @@ export const Y_AXIS_TYPES: { value: YAxisType; label: string }[] = [
   { value: 'logarithm', label: '對數' },
 ];
 
+/** Last-price line colour mode: 'follow' = the last candle's body
+ *  colour (close >= open -> up colour, close < open -> down
+ *  colour, using the candle body colours above); 'fixed' = one
+ *  chosen colour for the line and its axis tag. */
+export type PriceLineColorMode = 'follow' | 'fixed';
+
+export const PRICE_LINE_COLOR_MODES: {
+  value: PriceLineColorMode;
+  label: string;
+}[] = [
+  { value: 'follow', label: '跟隨K棒顏色' },
+  { value: 'fixed', label: '固定顏色' },
+];
+
 export interface AppearanceSettings {
   /** Chart background (container div, klinecharts has no bg style). */
   background: string;
@@ -84,6 +98,10 @@ export interface AppearanceSettings {
   priceMarkHighShow: boolean;
   /** Show the visible-range low price mark. */
   priceMarkLowShow: boolean;
+  /** Last-price line colour mode (follow candle / fixed colour). */
+  priceLineColorMode: PriceLineColorMode;
+  /** Last-price line + axis tag colour when mode is 'fixed'. */
+  priceLineColor: string;
   /** Show the watermark overlay (TV 版面「浮水印」): a low-contrast
    *  DOM layer with the symbol name over the chart. */
   watermarkShow: boolean;
@@ -123,6 +141,8 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   yAxisType: 'normal',
   priceMarkHighShow: false,
   priceMarkLowShow: false,
+  priceLineColorMode: 'fixed',
+  priceLineColor: '#ff9800',
   watermarkShow: false,
   watermarkText: '',
 };
@@ -232,6 +252,15 @@ export function normalizeAppearance(
       saved.priceMarkLowShow,
       DEFAULT_APPEARANCE.priceMarkLowShow,
     ),
+    priceLineColorMode:
+      saved.priceLineColorMode === 'follow' ||
+      saved.priceLineColorMode === 'fixed'
+        ? saved.priceLineColorMode
+        : DEFAULT_APPEARANCE.priceLineColorMode,
+    priceLineColor: color(
+      saved.priceLineColor,
+      DEFAULT_APPEARANCE.priceLineColor,
+    ),
     watermarkShow: bool(
       saved.watermarkShow,
       DEFAULT_APPEARANCE.watermarkShow,
@@ -305,6 +334,25 @@ export function buildAppearanceStyles(
           upColor: s.candleUpColor,
           downColor: s.candleDownColor,
           noChangeColor: '#888888',
+          // Follow mode: compareRule current_open + null colours ->
+          // getCompareColor falls back to the up/down colours above
+          // (close >= open -> up, close < open -> down), i.e. the
+          // last candle's body colour; the line repaints on every
+          // new last candle because setStyles runs on each
+          // appearance change and the library re-resolves the
+          // compare colour per data update. Fixed mode: line AND
+          // tag both use the chosen colour (Ryan's screenshot:
+          // orange line + orange tag) — the line style (dashed)
+          // is untouched in both modes.
+          compareRule: 'current_open',
+          line: {
+            color:
+              s.priceLineColorMode === 'fixed' ? s.priceLineColor : null,
+          },
+          text: {
+            backgroundColor:
+              s.priceLineColorMode === 'fixed' ? s.priceLineColor : null,
+          },
         },
       },
     },
