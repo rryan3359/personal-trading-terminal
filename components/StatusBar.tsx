@@ -2,10 +2,11 @@
 
 /**
  * StatusBar.tsx — bottom status bar (TradingView-style), below the
- * range bar. Three sections:
+ * range bar. Four sections:
  *
- *   Left:   symbol · exchange · interval (e.g. BTCUSDT · Binance · 15分;
- *           Yahoo views read "Yahoo Finance" instead of "Binance")
+ *   Left:   PEAK logo, then symbol · exchange · interval (e.g.
+ *           BTCUSDT · Binance · 15分; Yahoo views read "Yahoo
+ *           Finance" instead of "Binance")
  *   Middle: browser timezone + local clock, and a UTC clock
  *   Right:  data source + connection status + last tick time
  *           ("Binance WS" for Binance, "Yahoo 輪詢" for Yahoo, and
@@ -13,6 +14,13 @@
  *           "OKX 輪詢" while the REST fallback is serving — the
  *           transport comes from the chart engine via okxTransport,
  *           because a hardcoded label hid whether OKX was on WS.)
+ *
+ * The PEAK logo (leftmost) paints with `currentColor` and its ink is
+ * derived from the bar's own rendered background
+ * (logoColorForBackground), so it is white on the dark bar and
+ * flips to black if the bar ever goes light (e.g. a light theme) —
+ * no ink colour is hardcoded. Note the appearance setting's
+ * background colour only recolors the chart canvas, not this bar.
  *
  * The clock here is the single clock of the bottom area: the old
  * RangeBar clock was removed and merged into this bar (one interval,
@@ -22,10 +30,12 @@
  * section below md.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { INTERVAL_LABELS, type DataSourceId, type Interval } from '@/lib/types';
 import { STATUS_META } from '@/components/Toolbar';
 import DataSourcesAttribution from '@/components/DataSourcesAttribution';
+import PeakLogo from '@/components/PeakLogo';
+import { logoColorForBackground } from '@/lib/logo-color';
 import type { BinanceSocketStatus } from '@/lib/ws/binance';
 import type { SyncStatusInfo } from '@/lib/sync-engine';
 
@@ -98,9 +108,50 @@ export default function StatusBar({
   const lastTickText =
     lastTickAt !== null ? formatHMS(new Date(lastTickAt), false) : '—';
 
+  /* PEAK logo ink: derived from the bar's own rendered background
+     (not hardcoded). White on the dark bar (bg-tv-workspace token,
+     currently #000000 at HEAD); flips to black if the bar goes light
+     (light theme). Re-derived whenever the bar or the document root
+     changes class/style — a theme switch flips those, not this
+     component's props. Initial white matches the dark default, so
+     the first paint is already correct. */
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const [logoColor, setLogoColor] = useState<'#ffffff' | '#000000'>(
+    '#ffffff',
+  );
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    const update = () => {
+      setLogoColor(
+        logoColorForBackground(getComputedStyle(bar).backgroundColor),
+      );
+    };
+    update();
+    const observer = new MutationObserver(update);
+    observer.observe(bar, {
+      attributes: true,
+      attributeFilter: ['class', 'style'],
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'style'],
+    });
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <>
-      <div className="flex h-7 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-t border-tv-border bg-tv-workspace px-2 text-[11px] text-tv-muted">
+      <div ref={barRef} className="flex h-7 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-t border-tv-border bg-tv-workspace px-2 text-[11px] text-tv-muted">
+      <span
+        data-testid="peak-logo"
+        style={{ color: logoColor }}
+        className="flex shrink-0 items-center gap-1.5"
+      >
+        <PeakLogo className="h-4 w-4" />
+        <span className="text-[11px] font-bold tracking-[0.12em]">PEAK</span>
+      </span>
+      <span className="hidden h-3 w-px shrink-0 bg-tv-border md:block" aria-hidden="true" />
       <span className="min-w-0 shrink truncate" data-testid="status-symbol">
         {symbol} · {source === 'yahoo' ? 'Yahoo Finance' : source === 'okx' ? 'OKX' : 'Binance'} · {INTERVAL_LABELS[interval]}
       </span>
