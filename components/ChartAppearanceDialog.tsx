@@ -23,7 +23,7 @@
  * an explanatory note, and Ryan decided not to add legend options.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import ColorPicker from '@/components/ColorPicker';
 import { ChartTypeIcon } from '@/components/Toolbar';
 import {
@@ -69,9 +69,65 @@ const TABS: { id: TabId; label: string }[] = [
   { id: 'layout', label: '版面' },
 ];
 
+/** Close an open colour picker when the pointer lands outside its
+ *  row (TV: tapping empty space cancels the picker — no colour is
+ *  applied). Capture-phase pointerdown, so the close lands before
+ *  the click that follows it: tapping another row's swatch closes
+ *  this picker on pointerdown, then that swatch's click opens its
+ *  own; tapping the same swatch is inside the row, so its toggle
+ *  still works. Pointer events cover mouse and touch.
+ *  onDismissed (optional) runs after the picker closes — the dialog
+ *  uses it to swallow the click that follows the dismiss: on mobile
+ *  the bottom sheet shrinks when the inline picker unmounts, so the
+ *  tap's click can land on the backdrop and would close the dialog. */
+function useDismissOnOutsideClick(
+  open: boolean,
+  rootRef: React.RefObject<HTMLDivElement | null>,
+  onClose: () => void,
+  onDismissed?: () => void,
+) {
+  const onCloseRef = useRef(onClose);
+  // Keep the latest close callback without reading a ref during
+  // render (react-hooks/refs): update it in an effect.
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+  const onDismissedRef = useRef(onDismissed);
+  useEffect(() => {
+    onDismissedRef.current = onDismissed;
+  });
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (rootRef.current && rootRef.current.contains(target)) return;
+      // Interactive controls keep working: dismissing on pointerdown
+      // would unmount the inline picker and shift the layout, so
+      // the click that follows would miss its target (e.g. another
+      // row's swatch would not open its picker). Only a pointerdown
+      // on inert empty space dismisses; tapping another swatch
+      // switches pickers via its own click, and tapping a checkbox
+      // toggles it while the picker stays open.
+      if (
+        target.closest(
+          'button, input, select, textarea, a, label, [role="button"]',
+        )
+      )
+        return;
+      onCloseRef.current();
+      onDismissedRef.current?.();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () =>
+      window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [open, rootRef]);
+}
+
 /** One colour row: label + swatch button; tapping the swatch opens
  *  the palette inline (same as the overlay dialog's style tab — the
- *  dialog content scrolls, so no popover clipping to manage). */
+ *  dialog content scrolls, so no popover clipping to manage).
+ *  Tapping empty space outside the row closes the palette. */
 function ColorRow({
   label,
   testId,
@@ -79,6 +135,7 @@ function ColorRow({
   open,
   onToggle,
   onChange,
+  onDismissed,
 }: {
   label: string;
   testId: string;
@@ -86,9 +143,13 @@ function ColorRow({
   open: boolean;
   onToggle: () => void;
   onChange: (hex: string) => void;
+  onDismissed?: () => void;
 }) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  // onToggle toggles; the effect only runs while open, so it closes.
+  useDismissOnOutsideClick(open, rootRef, onToggle, onDismissed);
   return (
-    <div>
+    <div ref={rootRef}>
       <div className="flex items-center justify-between">
         <span className="text-sm text-[#d1d4dc]">{label}</span>
         <button
@@ -116,6 +177,106 @@ function ColorRow({
             color={value}
             showOpacity={false}
             onColorChange={onChange}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One candle-part row (TV 商品 K 線：主體／邊框／燭芯): a show
+ *  checkbox + label + up/down colour swatches. Unchecking hides
+ *  that part on the chart (the configured colours are kept, so
+ *  re-checking restores them); the swatches disable while hidden.
+ *  Tapping empty space outside the row closes the palette. */
+function CandlePartRow({
+  label,
+  showChecked,
+  onShowChange,
+  showTestId,
+  upValue,
+  downValue,
+  upTestId,
+  downTestId,
+  openPart,
+  onToggleUp,
+  onToggleDown,
+  onUpChange,
+  onDownChange,
+  onDismissed,
+}: {
+  label: string;
+  showChecked: boolean;
+  onShowChange: (checked: boolean) => void;
+  showTestId: string;
+  upValue: string;
+  downValue: string;
+  upTestId: string;
+  downTestId: string;
+  /** Which swatch's palette is open: 'up' | 'down' | null. */
+  openPart: 'up' | 'down' | null;
+  onToggleUp: () => void;
+  onToggleDown: () => void;
+  onUpChange: (hex: string) => void;
+  onDownChange: (hex: string) => void;
+  onDismissed?: () => void;
+}) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useDismissOnOutsideClick(openPart !== null, rootRef, () => {
+    if (openPart === 'up') onToggleUp();
+    else if (openPart === 'down') onToggleDown();
+  }, onDismissed);
+  const swatch = (
+    value: string,
+    testId: string,
+    partLabel: string,
+    isOpen: boolean,
+    onToggle: () => void,
+  ) => (
+    <button
+      type="button"
+      data-testid={testId}
+      onClick={onToggle}
+      disabled={!showChecked}
+      aria-label={`${label}${partLabel}：${value}`}
+      aria-expanded={isOpen}
+      title={value}
+      className={`h-9 w-9 shrink-0 rounded-md border ${
+        isOpen
+          ? 'border-[#2962ff] ring-2 ring-[#2962ff]/50'
+          : 'border-[#2a2e39] hover:border-[#787b86]'
+      } ${showChecked ? '' : 'cursor-not-allowed opacity-40'}`}
+      style={{ backgroundColor: value }}
+    />
+  );
+  return (
+    <div ref={rootRef}>
+      <div className="flex items-center gap-2">
+        <label className="flex cursor-pointer items-center gap-2">
+          <input
+            type="checkbox"
+            checked={showChecked}
+            data-testid={showTestId}
+            onChange={(e) => onShowChange(e.target.checked)}
+            className="h-4 w-4 shrink-0 accent-[#2962ff]"
+          />
+          <span className="w-10 shrink-0 text-sm text-[#d1d4dc]">{label}</span>
+        </label>
+        {swatch(upValue, upTestId, '漲色', openPart === 'up', onToggleUp)}
+        {swatch(
+          downValue,
+          downTestId,
+          '跌色',
+          openPart === 'down',
+          onToggleDown,
+        )}
+      </div>
+      {openPart !== null && (
+        <div className="mt-2">
+          <ColorPicker
+            color={openPart === 'up' ? upValue : downValue}
+            showOpacity={false}
+            onColorChange={openPart === 'up' ? onUpChange : onDownChange}
           />
         </div>
       )}
@@ -165,6 +326,23 @@ export default function ChartAppearanceDialog({
    *  click-to-close (click targets the common ancestor of
    *  pointerdown/up); suppress that one click. */
   const suppressBackdropClickRef = useRef(false);
+  const suppressClearTimeoutRef = useRef<number | null>(null);
+  /** Swallow the single backdrop click that may follow a colour
+   *  picker dismiss: on mobile the bottom sheet shrinks when the
+   *  inline picker unmounts, so the dismissing tap's click can land
+   *  on the backdrop (the sheet moved out from under the finger)
+   *  and would close the dialog. The flag auto-clears after 350ms
+   *  so a later genuine backdrop tap still closes. */
+  const suppressBackdropClickOnce = useCallback(() => {
+    suppressBackdropClickRef.current = true;
+    if (suppressClearTimeoutRef.current !== null) {
+      window.clearTimeout(suppressClearTimeoutRef.current);
+    }
+    suppressClearTimeoutRef.current = window.setTimeout(() => {
+      suppressBackdropClickRef.current = false;
+      suppressClearTimeoutRef.current = null;
+    }, 350);
+  }, []);
   const setOffset = (o: { x: number; y: number }) => {
     offsetRef.current = o;
     setOffsetState(o);
@@ -307,6 +485,56 @@ export default function ChartAppearanceDialog({
         setOpenPicker((cur) => (cur === key ? null : (key as string)))
       }
       onChange={(hex) => patch({ [key]: hex } as Partial<AppearanceSettings>)}
+      onDismissed={suppressBackdropClickOnce}
+    />
+  );
+
+  /** One TV-style candle-part row: 主體 (body fill) / 邊框
+   *  (border) / 燭芯 (wick), each with a show checkbox and
+   *  up/down colour swatches. Unchecking also closes that part's
+   *  open palette (its swatches disable while hidden). */
+  const candlePartRow = (
+    label: string,
+    showKey: 'candleBodyShow' | 'candleBorderShow' | 'candleWickShow',
+    showTestId: string,
+    upKey: 'candleUpColor' | 'candleUpBorderColor' | 'candleUpWickColor',
+    downKey:
+      | 'candleDownColor'
+      | 'candleDownBorderColor'
+      | 'candleDownWickColor',
+  ) => (
+    <CandlePartRow
+      key={showKey}
+      label={label}
+      showChecked={draft[showKey]}
+      onShowChange={(v) => {
+        if (!v)
+          setOpenPicker((cur) =>
+            cur === upKey || cur === downKey ? null : cur,
+          );
+        patch({ [showKey]: v } as Partial<AppearanceSettings>);
+      }}
+      showTestId={showTestId}
+      upValue={draft[upKey]}
+      downValue={draft[downKey]}
+      upTestId={`appearance-color-${upKey}`}
+      downTestId={`appearance-color-${downKey}`}
+      openPart={
+        openPicker === upKey ? 'up' : openPicker === downKey ? 'down' : null
+      }
+      onToggleUp={() =>
+        setOpenPicker((cur) => (cur === upKey ? null : (upKey as string)))
+      }
+      onToggleDown={() =>
+        setOpenPicker((cur) => (cur === downKey ? null : (downKey as string)))
+      }
+      onUpChange={(hex) =>
+        patch({ [upKey]: hex } as Partial<AppearanceSettings>)
+      }
+      onDownChange={(hex) =>
+        patch({ [downKey]: hex } as Partial<AppearanceSettings>)
+      }
+      onDismissed={suppressBackdropClickOnce}
     />
   );
 
@@ -448,12 +676,27 @@ export default function ChartAppearanceDialog({
                     />
                     K線顏色基於前一收盤價
                   </label>
-                  {colorRow('candleUpColor', '漲色')}
-                  {colorRow('candleDownColor', '跌色')}
-                  {colorRow('candleUpWickColor', '漲影線')}
-                  {colorRow('candleDownWickColor', '跌影線')}
-                  {colorRow('candleUpBorderColor', '漲邊框')}
-                  {colorRow('candleDownBorderColor', '跌邊框')}
+                  {candlePartRow(
+                    '主體',
+                    'candleBodyShow',
+                    'appearance-candle-body-show',
+                    'candleUpColor',
+                    'candleDownColor',
+                  )}
+                  {candlePartRow(
+                    '邊框',
+                    'candleBorderShow',
+                    'appearance-candle-border-show',
+                    'candleUpBorderColor',
+                    'candleDownBorderColor',
+                  )}
+                  {candlePartRow(
+                    '燭芯',
+                    'candleWickShow',
+                    'appearance-candle-wick-show',
+                    'candleUpWickColor',
+                    'candleDownWickColor',
+                  )}
                   {colorRow('areaLineColor', '線形圖線色')}
                 </Section>
               </div>

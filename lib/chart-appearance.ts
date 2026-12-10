@@ -79,6 +79,12 @@ export interface AppearanceSettings {
   candleUpWickColor: string;
   /** Candle wick colour, down. */
   candleDownWickColor: string;
+  /** Show the candle body fill (TV 商品「主體」). */
+  candleBodyShow: boolean;
+  /** Show the candle border (TV 商品「邊框」). */
+  candleBorderShow: boolean;
+  /** Show the candle wick (TV 商品「燭芯」). */
+  candleWickShow: boolean;
   /** Line-chart (線形圖) line colour. */
   areaLineColor: string;
   /** Axis tick text colour (x + y). */
@@ -132,6 +138,9 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   candleDownBorderColor: '#ef5350',
   candleUpWickColor: '#26a69a',
   candleDownWickColor: '#ef5350',
+  candleBodyShow: true,
+  candleBorderShow: true,
+  candleWickShow: true,
   areaLineColor: '#2962ff',
   axisTextColor: '#787b86',
   axisTextSize: 12,
@@ -222,6 +231,18 @@ export function normalizeAppearance(
       saved.candleDownWickColor,
       DEFAULT_APPEARANCE.candleDownWickColor,
     ),
+    candleBodyShow: bool(
+      saved.candleBodyShow,
+      DEFAULT_APPEARANCE.candleBodyShow,
+    ),
+    candleBorderShow: bool(
+      saved.candleBorderShow,
+      DEFAULT_APPEARANCE.candleBorderShow,
+    ),
+    candleWickShow: bool(
+      saved.candleWickShow,
+      DEFAULT_APPEARANCE.candleWickShow,
+    ),
     areaLineColor: color(
       saved.areaLineColor,
       DEFAULT_APPEARANCE.areaLineColor,
@@ -308,15 +329,25 @@ export function buildAppearanceStyles(
         compareRule: s.candleComparePreviousClose
           ? 'previous_close'
           : 'current_open',
-        upColor: s.candleUpColor,
-        downColor: s.candleDownColor,
-        noChangeColor: '#888888',
-        upBorderColor: s.candleUpBorderColor,
-        downBorderColor: s.candleDownBorderColor,
-        noChangeBorderColor: '#888888',
-        upWickColor: s.candleUpWickColor,
-        downWickColor: s.candleDownWickColor,
-        noChangeWickColor: '#888888',
+        // A hidden part draws transparent (TV 商品主體／邊框／燭芯
+        // checkboxes): the configured colour is kept, so
+        // re-checking restores it exactly. The price-mark follow
+        // colours below still use the configured body colours.
+        upColor: s.candleBodyShow ? s.candleUpColor : 'transparent',
+        downColor: s.candleBodyShow ? s.candleDownColor : 'transparent',
+        noChangeColor: s.candleBodyShow ? '#888888' : 'transparent',
+        upBorderColor: s.candleBorderShow
+          ? s.candleUpBorderColor
+          : 'transparent',
+        downBorderColor: s.candleBorderShow
+          ? s.candleDownBorderColor
+          : 'transparent',
+        noChangeBorderColor: s.candleBorderShow ? '#888888' : 'transparent',
+        upWickColor: s.candleWickShow ? s.candleUpWickColor : 'transparent',
+        downWickColor: s.candleWickShow
+          ? s.candleDownWickColor
+          : 'transparent',
+        noChangeWickColor: s.candleWickShow ? '#888888' : 'transparent',
       },
       // 線形圖 (klinecharts 'area'): plain line, no fill — same as
       // DARK_STYLES, only the line colour is user-settable.
