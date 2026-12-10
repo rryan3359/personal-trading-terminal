@@ -7,7 +7,7 @@
  * Ryan 2026-12-08, overturning the 2026-11-28 floating-bar decision;
  * reordered to TV rail order 2026-12-09) PLUS a horizontal floating
  * favorites bar at the bottom (Ryan 2026-12-09 — restored alongside
- * the rail, not instead of it). The rail is in-flow (40px wide, the
+ * the rail, not instead of it). The rail is in-flow (48px wide, the
  * chart row reserves its width), never floats over the chart: cursor
  * button on top, then one button per tool group (6 TV-ordered
  * groups, 46 tools, flyouts with TV-style section headers), then
@@ -352,11 +352,15 @@ const ICON_PROPS = {
 };
 
 /** 20x20 stroke icon, one per drawing tool. */
-function ToolIcon({ tool }: { tool: DrawingTool }) {
+/** 20x20 stroke icon, one per drawing tool. `size` overrides the
+ *  20px default — the desktop rail passes 24 (rail enlarge,
+ *  Ryan 2026-12-10); everywhere else stays 20. */
+function ToolIcon({ tool, size = 20 }: { tool: DrawingTool; size?: number }) {
+  const iconProps = { ...ICON_PROPS, width: size, height: size };
   switch (tool) {
     case 'segment':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="16" x2="16" y2="4" />
           <circle cx="4" cy="16" r="1.6" fill="currentColor" stroke="none" />
           <circle cx="16" cy="4" r="1.6" fill="currentColor" stroke="none" />
@@ -364,14 +368,14 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'straightLine':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="3.5" y1="16.5" x2="16.5" y2="3.5" />
           <path d="M3.5 16.5l3.2-.6M3.5 16.5l.6-3.2M16.5 3.5l-3.2.6M16.5 3.5l-.6 3.2" />
         </svg>
       );
     case 'rayLine':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="3.5" y1="16.5" x2="16.5" y2="3.5" />
           <path d="M16.5 3.5l-3.2.6M16.5 3.5l-.6 3.2" />
           <circle cx="3.5" cy="16.5" r="1.6" fill="currentColor" stroke="none" />
@@ -379,21 +383,21 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'crossLine':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="3" y1="10" x2="17" y2="10" />
           <line x1="10" y1="3" x2="10" y2="17" />
         </svg>
       );
     case 'horizontalStraightLine':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="3" y1="10" x2="17" y2="10" />
           <path d="M3 10l3.2-.9M3 10l3.2.9M17 10l-3.2-.9M17 10l-3.2.9" />
         </svg>
       );
     case 'horizontalRayLine':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="10" x2="17" y2="10" />
           <path d="M17 10l-3.2-.9M17 10l-3.2.9" />
           <circle cx="4" cy="10" r="1.6" fill="currentColor" stroke="none" />
@@ -401,14 +405,14 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'verticalStraightLine':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="10" y1="3" x2="10" y2="17" />
           <path d="M10 3l-.9 3.2M10 3l.9 3.2M10 17l-.9-3.2M10 17l.9-3.2" />
         </svg>
       );
     case 'horizontalSegment':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="10" x2="16" y2="10" />
           <circle cx="4" cy="10" r="1.6" fill="currentColor" stroke="none" />
           <circle cx="16" cy="10" r="1.6" fill="currentColor" stroke="none" />
@@ -416,7 +420,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'verticalSegment':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="10" y1="4" x2="10" y2="16" />
           <circle cx="10" cy="4" r="1.6" fill="currentColor" stroke="none" />
           <circle cx="10" cy="16" r="1.6" fill="currentColor" stroke="none" />
@@ -424,7 +428,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'verticalRayLine':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="10" y1="4" x2="10" y2="17" />
           <path d="M10 17l-.9-3.2M10 17l.9-3.2" />
           <circle cx="10" cy="4" r="1.6" fill="currentColor" stroke="none" />
@@ -432,14 +436,14 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'priceLine':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="2" y1="10" x2="13" y2="10" />
           <rect x="13" y="6.5" width="5" height="7" rx="1" />
         </svg>
       );
     case 'priceChannelLine':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="3" y1="15" x2="11" y2="7" />
           <line x1="9" y1="13" x2="17" y2="5" />
           <circle cx="11" cy="7" r="1.4" fill="currentColor" stroke="none" />
@@ -447,13 +451,13 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'brush':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <path d="M3.5 15.5c2.5-6 4 2.5 6.5-3.5s3.5-4 6.5-1.5" />
         </svg>
       );
     case 'simpleTag':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line
             x1="2"
             y1="10"
@@ -466,7 +470,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'textAnnotation':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <text
             x="10"
             y="14.5"
@@ -482,14 +486,14 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'parallelStraightLine':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="3" y1="16" x2="12" y2="7" />
           <line x1="8" y1="13" x2="17" y2="4" />
         </svg>
       );
     case 'fibonacciRetracement':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="5" x2="16" y2="5" />
           <line x1="4" y1="10" x2="13" y2="10" />
           <line x1="4" y1="15" x2="10" y2="15" />
@@ -497,7 +501,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'fibChannel':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="3" y1="16" x2="17" y2="4" />
           <line x1="3" y1="12.5" x2="17" y2="0.5" opacity="0.65" />
           <line x1="3" y1="19.5" x2="14" y2="10.5" opacity="0.65" />
@@ -505,7 +509,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'fibTimeZones':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="4" x2="4" y2="16" />
           <line x1="8" y1="4" x2="8" y2="16" opacity="0.85" />
           <line x1="12.5" y1="4" x2="12.5" y2="16" opacity="0.7" />
@@ -514,7 +518,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'fibFan':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="16" x2="17" y2="16" />
           <line x1="4" y1="16" x2="17" y2="10" opacity="0.8" />
           <line x1="4" y1="16" x2="17" y2="4" />
@@ -523,7 +527,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'fibArc':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <path d="M4 16 A 6 6 0 0 1 16 16" />
           <path d="M6.5 16 A 3.5 3.5 0 0 1 13.5 16" opacity="0.7" />
           <circle cx="4" cy="16" r="1.4" fill="currentColor" stroke="none" />
@@ -531,13 +535,13 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'fibSpiral':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <path d="M10 10 m-1.5 0 a1.5 1.5 0 1 1 3 0 a3 3 0 1 1 -6 0 a5 5 0 1 1 10 0 a7 7 0 1 1 -13 2.5" />
         </svg>
       );
     case 'fibWedge':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="16" x2="17" y2="6" />
           <line x1="4" y1="16" x2="17" y2="15" />
           <line x1="4" y1="16" x2="17" y2="10.5" opacity="0.6" />
@@ -546,7 +550,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'pitchfork':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="16" x2="17" y2="5" />
           <line x1="4" y1="16" x2="17" y2="10" />
           <line x1="4" y1="16" x2="17" y2="15" />
@@ -555,7 +559,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'schiffPitchfork':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="16" x2="17" y2="6" />
           <line x1="4" y1="16" x2="17" y2="14" />
           <line x1="10.5" y1="11" x2="17" y2="10" strokeWidth="2" />
@@ -564,7 +568,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'modifiedSchiffPitchfork':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="16" x2="17" y2="6" />
           <line x1="4" y1="16" x2="17" y2="14" />
           <line x1="7" y1="13.5" x2="17" y2="10" strokeWidth="2" />
@@ -573,7 +577,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'insidePitchfork':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="16" x2="17" y2="6" />
           <line x1="4" y1="16" x2="17" y2="14" />
           <line x1="11" y1="10" x2="17" y2="10" strokeWidth="2" />
@@ -582,7 +586,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'gannFan':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="16" x2="17" y2="16" />
           <line x1="4" y1="16" x2="17" y2="11" opacity="0.8" />
           <line x1="4" y1="16" x2="17" y2="6" opacity="0.65" />
@@ -592,7 +596,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'gannSquare':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <rect x="3.5" y="3.5" width="13" height="13" />
           <line x1="10" y1="3.5" x2="10" y2="16.5" opacity="0.7" />
           <line x1="3.5" y1="10" x2="16.5" y2="10" opacity="0.7" />
@@ -601,7 +605,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'gannBox':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <rect x="3.5" y="5" width="13" height="10" />
           <line x1="10" y1="5" x2="10" y2="15" opacity="0.7" />
           <line x1="3.5" y1="10" x2="16.5" y2="10" opacity="0.7" />
@@ -611,50 +615,50 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'headShoulders':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <polyline points="3,11 7,5 11,12 15,7 17,10" />
           <line x1="3" y1="15.5" x2="17" y2="15.5" strokeDasharray="2 2" opacity="0.6" />
         </svg>
       );
     case 'elliottImpulse':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <polyline points="3,15 6,10 8.5,12 11.5,7 14,9 17,4" />
         </svg>
       );
     case 'elliottCorrection':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <polyline points="3,5 8,12 11,8 17,14" />
         </svg>
       );
     case 'abcdPattern':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <polyline points="3,15 8,6 11,11 17,4" />
         </svg>
       );
     case 'xabcdPattern':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <polyline points="3,5 7,13 10,8 13,12 17,5" />
         </svg>
       );
     case 'threeDrives':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <polyline points="3,14 5.5,8 8,11 10.5,6 13,9 17,4" />
         </svg>
       );
     case 'rectangle':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <rect x="4" y="5" width="12" height="10" />
         </svg>
       );
     case 'longPosition':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <rect x="4" y="4" width="12" height="12" rx="1" />
           <line x1="10" y1="13.5" x2="10" y2="7" />
           <path d="M10 7 L7.5 9.5 M10 7 L12.5 9.5" />
@@ -662,7 +666,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'shortPosition':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <rect x="4" y="4" width="12" height="12" rx="1" />
           <line x1="10" y1="6.5" x2="10" y2="13" />
           <path d="M10 13 L7.5 10.5 M10 13 L12.5 10.5" />
@@ -670,7 +674,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'measure':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="10" x2="16" y2="10" />
           <line x1="4" y1="7" x2="4" y2="13" />
           <line x1="16" y1="7" x2="16" y2="13" />
@@ -678,14 +682,14 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'infoLine':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="3.5" y1="16.5" x2="16.5" y2="3.5" />
           <rect x="7.5" y="7" width="5" height="4" rx="0.5" />
         </svg>
       );
     case 'trendAngle':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="3.5" y1="16.5" x2="16.5" y2="6.5" />
           <line x1="3.5" y1="16.5" x2="10" y2="16.5" />
           <path d="M9.5 16.5 A6 6 0 0 1 8.3 12.9" />
@@ -693,7 +697,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'priceRange':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="10" y1="3.5" x2="10" y2="16.5" />
           <line x1="6.5" y1="3.5" x2="13.5" y2="3.5" />
           <line x1="6.5" y1="16.5" x2="13.5" y2="16.5" />
@@ -701,7 +705,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'dateRange':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <rect x="3.5" y="5" width="13" height="11" rx="1" />
           <line x1="3.5" y1="8.5" x2="16.5" y2="8.5" />
           <line x1="7" y1="3.5" x2="7" y2="6.5" />
@@ -710,7 +714,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'datePriceRange':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <rect x="3.5" y="4" width="13" height="11" />
           <line x1="3.5" y1="9.5" x2="16.5" y2="9.5" />
           <line x1="14.5" y1="7.5" x2="16.5" y2="9.5" />
@@ -722,19 +726,19 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'ellipse':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <ellipse cx="10" cy="10" rx="7" ry="5" />
         </svg>
       );
     case 'triangle':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <path d="M10 4.5 L16.5 15.5 L3.5 15.5 Z" />
         </svg>
       );
     case 'arc':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <path d="M3.5 14.5 A 7.5 7.5 0 0 1 16.5 14.5" />
           <circle cx="3.5" cy="14.5" r="1.4" fill="currentColor" stroke="none" />
           <circle cx="16.5" cy="14.5" r="1.4" fill="currentColor" stroke="none" />
@@ -742,7 +746,7 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'curve':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <path d="M3 16 Q 10 3 17 14" />
           <circle cx="3" cy="16" r="1.4" fill="currentColor" stroke="none" />
           <circle cx="17" cy="14" r="1.4" fill="currentColor" stroke="none" />
@@ -750,14 +754,14 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'arrow':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <line x1="4" y1="16" x2="15" y2="5" />
           <path d="M15 5 L11 5.8 M15 5 L14.2 9" />
         </svg>
       );
     case 'path':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <path d="M3.5 16 L8 7.5 L12 12.5 L16.5 5" />
           <circle cx="3.5" cy="16" r="1.3" fill="currentColor" stroke="none" />
           <circle cx="8" cy="7.5" r="1.3" fill="currentColor" stroke="none" />
@@ -767,18 +771,18 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
       );
     case 'pen':
       return (
-        <svg {...ICON_PROPS}>
+        <svg {...iconProps}>
           <path d="M3 16 C 7 5, 13 17, 17 6" />
         </svg>
       );
   }
 }
 
-function MagnetIcon() {
+function MagnetIcon({ size = 20 }: { size?: number } = {}) {
   return (
     <svg
-      width={20}
-      height={20}
+      width={size}
+      height={size}
       viewBox="0 0 20 20"
       fill="currentColor"
       aria-hidden="true"
@@ -791,11 +795,11 @@ function MagnetIcon() {
 /** Pencil + lock (Keep drawing / Stay-in-drawing-mode toggle,
  *  Phase A P1). No existing icon fits, so a small lock badge is
  *  drawn over a diagonal pencil, same 20x20 stroke style. */
-function KeepDrawingIcon() {
+function KeepDrawingIcon({ size = 20 }: { size?: number } = {}) {
   return (
     <svg
-      width={20}
-      height={20}
+      width={size}
+      height={size}
       viewBox="0 0 20 20"
       fill="none"
       stroke="currentColor"
@@ -820,9 +824,9 @@ function KeepDrawingIcon() {
   );
 }
 
-function ClearIcon() {
+function ClearIcon({ size = 20 }: { size?: number } = {}) {
   return (
-    <svg {...ICON_PROPS}>
+    <svg {...ICON_PROPS} width={size} height={size}>
       <path d="M4 6h12" />
       <path d="M8 6V4h4v2" />
       <path d="M6.5 6l.8 11h5.4l.8-11" />
@@ -833,9 +837,9 @@ function ClearIcon() {
 
 /** Eye with a slash (Stage C: Hide all drawings toggle). Same
  *  20x20 stroke style as the other bar icons. */
-function HideAllIcon() {
+function HideAllIcon({ size = 20 }: { size?: number } = {}) {
   return (
-    <svg {...ICON_PROPS}>
+    <svg {...ICON_PROPS} width={size} height={size}>
       <path d="M2 10s3.2-5.5 8-5.5c1.9 0 3.5.7 4.8 1.6" />
       <path d="M18 10s-3.2 5.5-8 5.5c-1.9 0-3.5-.7-4.8-1.6" />
       <circle cx="10" cy="10" r="2.4" />
@@ -846,9 +850,9 @@ function HideAllIcon() {
 
 /** Padlock (Stage C: Lock all drawings toggle). Same 20x20 stroke
  *  style as the other bar icons. */
-function LockAllIcon() {
+function LockAllIcon({ size = 20 }: { size?: number } = {}) {
   return (
-    <svg {...ICON_PROPS}>
+    <svg {...ICON_PROPS} width={size} height={size}>
       <rect x="4.5" y="9" width="11" height="7.5" rx="1.5" />
       <path d="M7 9V6.5a3 3 0 0 1 6 0V9" />
     </svg>
@@ -856,9 +860,9 @@ function LockAllIcon() {
 }
 
 /** Curved undo arrow (undo buttons, TV f_001). */
-function UndoIcon() {
+function UndoIcon({ size = 18 }: { size?: number } = {}) {
   return (
-    <svg {...ICON_PROPS} width={18} height={18}>
+    <svg {...ICON_PROPS} width={size} height={size}>
       <path d="M7.5 4.5 L3.5 8.5 L7.5 12.5" />
       <path d="M3.5 8.5 H12 a4.5 4.5 0 0 1 0 9 H9" />
     </svg>
@@ -1582,6 +1586,13 @@ function StarIcon({ filled, size = 14 }: { filled: boolean; size?: number }) {
 const FLOAT_BUTTON_BASE =
   'relative flex h-8 w-8 shrink-0 items-center justify-center rounded text-[#b2b5be] hover:bg-[#2a2e39] hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#b2b5be]';
 
+/** Desktop left rail variant (Ryan 2026-12-10: enlarge the rail):
+ *  40px buttons with 24px icons, vs the 32px / 20px floating bars.
+ *  Rail-only — the mobile bar, desktop favorites bar and flyout
+ *  rows keep FLOAT_BUTTON_BASE / 20px icons. */
+const RAIL_BUTTON_BASE =
+  'relative flex h-10 w-10 shrink-0 items-center justify-center rounded text-[#b2b5be] hover:bg-[#2a2e39] hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#b2b5be]';
+
 /** Left accent bar marking the active tool / cursor. Horizontal
  *  (desktop bar in horizontal mode): a top bar instead. */
 function ActiveBar({ horizontal = false }: { horizontal?: boolean }) {
@@ -2113,7 +2124,7 @@ export default function DrawingBar({
     {/* Desktop (>=md): fixed left rail (TV UI parity batch 2,
         item 4 — Ryan 2026-12-08, overturning the 2026-11-28
         floating-bar decision; reordered to TV rail order 2026-12-09).
-        In-flow: 40px wide, the chart row reserves its width (no
+        In-flow: 48px wide, the chart row reserves its width (no
         overlay, no drag, no grip, no direction toggle). Cursor
         pinned on top; the 6 TV-ordered group buttons + Measure /
         Zoom scroll in the middle; magnet / Keep drawing / lock-all
@@ -2129,7 +2140,7 @@ export default function DrawingBar({
     <div
       data-drawing-bar
       data-testid="desktop-drawing-rail"
-      className="relative hidden w-10 shrink-0 flex-col border-r border-[#2a2e39] bg-[#000000] md:flex"
+      className="relative hidden w-12 shrink-0 flex-col border-r border-[#2a2e39] bg-[#000000] md:flex"
     >
       {/* Pinned top: cursor button (+ flyout). */}
       <div className="flex shrink-0 flex-col items-center gap-0.5 py-1">
@@ -2142,12 +2153,12 @@ export default function DrawingBar({
             closeGroupFlyout();
             toggleCursorFlyout();
           }}
-          className={`${FLOAT_BUTTON_BASE} ${
+          className={`${RAIL_BUTTON_BASE} ${
             activeTool === null ? 'bg-tv-active text-tv-accent' : ''
           }`}
         >
           {activeTool === null && <ActiveBar />}
-          <CursorModeIcon mode={cursorMode} />
+          <CursorModeIcon mode={cursorMode} size={24} />
         </button>
       </div>
       {/* Scrollable middle: the 6 TV-ordered group buttons
@@ -2179,12 +2190,12 @@ export default function DrawingBar({
                   handleSelect(last, e.shiftKey);
                 }}
                 onDoubleClick={() => handleSelect(last, true)}
-                className={`${FLOAT_BUTTON_BASE} ${
+                className={`${RAIL_BUTTON_BASE} ${
                   groupActive ? 'bg-[#2a2e39] text-[#2962ff]' : ''
                 }`}
               >
                 {groupActive && <ActiveBar />}
-                <ToolIcon tool={last} />
+                <ToolIcon tool={last} size={24} />
               </button>
               <button
                 type="button"
@@ -2201,11 +2212,11 @@ export default function DrawingBar({
                     top: Math.round(rect.top),
                   });
                 }}
-                className="absolute bottom-0 right-0 flex h-3.5 w-3.5 items-center justify-center text-[#787b86] hover:text-white"
+                className="absolute bottom-0 right-0 flex h-4 w-4 items-center justify-center text-[#787b86] hover:text-white"
               >
                 <svg
-                  width="7"
-                  height="7"
+                  width="8"
+                  height="8"
                   viewBox="0 0 8 8"
                   fill="currentColor"
                   aria-hidden="true"
@@ -2227,11 +2238,11 @@ export default function DrawingBar({
           aria-label={`磁吸：${MAGNET_LABELS[magnet]}`}
           aria-pressed={magnet !== 'off'}
           data-testid="desktop-rail-magnet"
-          className={`${FLOAT_BUTTON_BASE} ${
+          className={`${RAIL_BUTTON_BASE} ${
             magnet !== 'off' ? 'bg-[#2a2e39] text-[#2962ff]' : ''
           }`}
         >
-          <MagnetIcon />
+          <MagnetIcon size={24} />
         </button>
         <button
           onClick={() => onToggleKeepDrawing?.()}
@@ -2239,11 +2250,11 @@ export default function DrawingBar({
           aria-label="連續繪製"
           aria-pressed={keepDrawing}
           data-testid="desktop-rail-keep-drawing"
-          className={`${FLOAT_BUTTON_BASE} ${
+          className={`${RAIL_BUTTON_BASE} ${
             keepDrawing ? 'bg-[#2a2e39] text-[#2962ff]' : ''
           }`}
         >
-          <KeepDrawingIcon />
+          <KeepDrawingIcon size={24} />
         </button>
         {/* Stage C: Lock all / Hide all (chart-level flags, page
             owned, persisted `ptt:drawings-global`). TV order:
@@ -2254,11 +2265,11 @@ export default function DrawingBar({
           aria-label={globalDrawing.lockAll ? '解鎖全部繪圖' : '鎖定全部繪圖'}
           aria-pressed={globalDrawing.lockAll}
           data-testid="desktop-rail-lock-all"
-          className={`${FLOAT_BUTTON_BASE} ${
+          className={`${RAIL_BUTTON_BASE} ${
             globalDrawing.lockAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
           }`}
         >
-          <LockAllIcon />
+          <LockAllIcon size={24} />
         </button>
         <button
           onClick={onToggleHideAll}
@@ -2266,11 +2277,11 @@ export default function DrawingBar({
           aria-label={globalDrawing.hideAll ? '顯示全部繪圖' : '隱藏全部繪圖'}
           aria-pressed={globalDrawing.hideAll}
           data-testid="desktop-rail-hide-all"
-          className={`${FLOAT_BUTTON_BASE} ${
+          className={`${RAIL_BUTTON_BASE} ${
             globalDrawing.hideAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
           }`}
         >
-          <HideAllIcon />
+          <HideAllIcon size={24} />
         </button>
         {/* Stage C: the bare clear button is now a flyout trigger
             (scope + confirm, one history step, undoable). */}
@@ -2283,9 +2294,9 @@ export default function DrawingBar({
           aria-label="移除繪圖"
           aria-expanded={clearFlyoutOpen}
           data-testid="desktop-rail-clear"
-          className={`${FLOAT_BUTTON_BASE} hover:text-[#ef5350]`}
+          className={`${RAIL_BUTTON_BASE} hover:text-[#ef5350]`}
         >
-          <ClearIcon />
+          <ClearIcon size={24} />
         </button>
         <button
           onClick={() => onUndo?.()}
@@ -2293,9 +2304,9 @@ export default function DrawingBar({
           title="復原"
           aria-label="復原"
           data-testid="desktop-rail-undo"
-          className="mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]"
+          className="mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]"
         >
-          <UndoIcon />
+          <UndoIcon size={22} />
         </button>
         {/* TV 收藏開關（rail 最底）：顯示／隱藏底部浮動收藏列。 */}
         <button
@@ -2304,11 +2315,11 @@ export default function DrawingBar({
           aria-label={deskFavVisible ? '隱藏常用繪圖工具列' : '顯示常用繪圖工具列'}
           aria-pressed={deskFavVisible}
           data-testid="desktop-rail-favorites-toggle"
-          className={`${FLOAT_BUTTON_BASE} ${
+          className={`${RAIL_BUTTON_BASE} ${
             deskFavVisible ? 'bg-[#2a2e39] text-[#2962ff]' : ''
           }`}
         >
-          <StarIcon filled={deskFavVisible} size={16} />
+          <StarIcon filled={deskFavVisible} size={20} />
         </button>
       </div>
       {/* Stage B: cursor-group flyout, anchored to the right of the rail. */}
@@ -2334,9 +2345,9 @@ export default function DrawingBar({
       )}
     </div>
     ) : (
-      /* Pre-mount placeholder: reserves the rail's 40px so the chart
+      /* Pre-mount placeholder: reserves the rail's 48px so the chart
          never shifts when the rail pops in (see railMounted above). */
-      <div aria-hidden="true" className="hidden w-10 shrink-0 md:block" />
+      <div aria-hidden="true" className="hidden w-12 shrink-0 md:block" />
     )}
     {openGroup !== null && (
       <GroupFlyout

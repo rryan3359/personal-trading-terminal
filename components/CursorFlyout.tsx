@@ -25,12 +25,15 @@ const ICON_PROPS = {
   strokeLinejoin: 'round' as const,
 };
 
-/** 20px icon for one cursor mode (same stroke style as ToolIcon). */
-export function CursorModeIcon({ mode }: { mode: CursorMode }) {
+/** 20px icon for one cursor mode (same stroke style as ToolIcon).
+ *  `size` overrides the 20px default — the desktop rail passes 24
+ *  (rail enlarge, Ryan 2026-12-10); everywhere else stays 20. */
+export function CursorModeIcon({ mode, size = 20 }: { mode: CursorMode; size?: number }) {
+  const iconProps = { ...ICON_PROPS, width: size, height: size };
   switch (mode) {
     case 'cross':
       return (
-        <svg {...ICON_PROPS} aria-hidden="true">
+        <svg {...iconProps} aria-hidden="true">
           <line x1="10" y1="2.5" x2="10" y2="17.5" />
           <line x1="2.5" y1="10" x2="17.5" y2="10" />
           <circle cx="10" cy="10" r="3" />
@@ -38,7 +41,7 @@ export function CursorModeIcon({ mode }: { mode: CursorMode }) {
       );
     case 'dot':
       return (
-        <svg {...ICON_PROPS} aria-hidden="true">
+        <svg {...iconProps} aria-hidden="true">
           <circle cx="10" cy="10" r="4" fill="currentColor" stroke="none" />
         </svg>
       );
@@ -46,8 +49,8 @@ export function CursorModeIcon({ mode }: { mode: CursorMode }) {
       // Classic pointer, same path as DrawingBar's CursorIcon.
       return (
         <svg
-          width={20}
-          height={20}
+          width={size}
+          height={size}
           viewBox="0 0 20 20"
           fill="currentColor"
           aria-hidden="true"
@@ -57,7 +60,7 @@ export function CursorModeIcon({ mode }: { mode: CursorMode }) {
       );
     case 'eraser':
       return (
-        <svg {...ICON_PROPS} aria-hidden="true">
+        <svg {...iconProps} aria-hidden="true">
           <g transform="rotate(-45 10 10)">
             <rect x="4" y="6.5" width="12" height="7" rx="1.5" />
             <line x1="8.5" y1="6.5" x2="8.5" y2="13.5" />
