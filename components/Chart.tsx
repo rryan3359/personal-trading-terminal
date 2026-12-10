@@ -391,6 +391,12 @@ const TOUCH_CROSSHAIR_LONG_PRESS_MS = 1500;
 /** Max finger drift (px) from the press point while waiting for
  *  the long-press; past this the press is a pan, not a hold. */
 const TOUCH_LONG_PRESS_MAX_MOVE_PX = 10;
+/** P3 (2026-12-10, mobile drag-jump fix): Manhattan distance (px)
+ *  from the touch press point before the React touch move handler
+ *  follows the finger (crosshair + draw preview) — matches
+ *  klinecharts' CancelTap (5px Manhattan) in _touchMoveHandler,
+ *  so the app and the library start moving on the same frame. */
+const TOUCH_MOVE_MIN_MANHATTAN_PX = 5;
 /**
  * SelectedOverlayState lives in lib/drawing-controller.ts (Phase 3
  * Step 7); re-exported here so existing importers keep working.
@@ -578,6 +584,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     y: number;
     time: number;
   } | null>(null);
+  /**
+   * P1(a): a press on an existing overlay disarmed the tool to start
+   * a drag — the disarm effect (useEffect on [activeTool]) must not
+   * hide the touch crosshair for this disarm; it stays visible,
+   * frozen at the press point for the drag (P2). Set in the
+   * pointerdown disarm, consumed (cleared) by the effect. A plain
+   * disarm (Esc, tool switch) never sets it, so the crosshair still
+   * goes away with the tool then.
+   */
+  const p1aKeepCrosshairRef = useRef(false);
   /** P3 (TV Parity Audit Phase B) mouse click-to-select fallback:
    *  the mouse press the current click belongs to (cleared after
    *  each click is handled). Touch has its own ref above; mouse/pen
@@ -1832,8 +1848,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       // Discard any unfinished overlay (and its G-11 pre-draw push).
       drawingController.cancelDrawing();
       // TV tap-to-place (mobile): the persistent crosshair and
-      // hint bar go away with the tool.
-      touchCrosshairRef.current?.hide();
+      // hint bar go away with the tool — unless this disarm is a
+      // P1(a) press-drag (p1aKeepCrosshairRef): the crosshair stays
+      // visible, frozen at the press point for the drag (P2).
+      // Consume the flag so a later plain disarm hides it again.
+      // The hint bar still clears (no more tap-to-draw).
+      if (p1aKeepCrosshairRef.current) {
+        p1aKeepCrosshairRef.current = false;
+      } else {
+        touchCrosshairRef.current?.hide();
+      }
       setTapDrawHint(null);
       // A draw that ends by disarming (Esc cancel, tool switch)
       // returns to whatever the selection says.
@@ -2356,6 +2380,48 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       if (coords.length === 0) continue;
       let d: number;
       if (
+        o.name === 'horizontalRayLine' ||
+        o.name === 'horizontalStraightLine'
+      ) {
+        // Horizontal ray / straight line: a horizontal line at the
+        // anchor's price. The ray extends from the anchor to the
+        // pane edge in the direction of its (off-screen) direction
+        // point; the straight line spans the full pane width. The
+        // generic polyline only measures to the anchor point (the
+        // direction point converts to no x — its timestamp is
+        // ~100 bars in the future), so a press on the line's body
+        // reads as "not near" and the P1(a) disarm + tap-select
+        // both miss it. Measure against the rendered line instead.
+        const pane = chart.getSize('candle_pane');
+        const paneW = pane?.width ?? rect.width;
+        const anchor = coords[0];
+        const p0 = pts[0];
+        const p1 = pts[1];
+        const extendsRight =
+          o.name === 'horizontalStraightLine' ||
+          !p1 ||
+          p1.timestamp === undefined ||
+          p0.timestamp === undefined ||
+          p1.timestamp >= p0.timestamp;
+        const x0 = extendsRight ? anchor.x : 0;
+        const x1 =
+          o.name === 'horizontalStraightLine'
+            ? paneW
+            : extendsRight
+              ? paneW
+              : anchor.x;
+        const dx = Math.max(x0 - x, 0, x - x1);
+        d = Math.hypot(dx, Math.abs(y - anchor.y));
+      } else if (o.name === 'verticalStraightLine') {
+        // Vertical straight line: spans the full pane height at the
+        // anchor's x (same off-screen-direction-point gap as the
+        // horizontal ray — the generic polyline only sees the anchor).
+        const pane = chart.getSize('candle_pane');
+        const paneH = pane?.height ?? rect.height;
+        const anchor = coords[0];
+        const dy = Math.max(0 - y, 0, y - paneH);
+        d = Math.hypot(Math.abs(x - anchor.x), dy);
+      } else if (
         (o.name === 'longPosition' || o.name === 'shortPosition') &&
         coords.length >= 3
       ) {
@@ -2584,7 +2650,31 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         touchPointerIdsRef.current.size === 1
       ) {
         lastTouchClientRef.current = { x: e.clientX, y: e.clientY };
-        if (touchLongPressTimerRef.current) {
+        // P2 (2026-12-10, mobile drag-jump fix): freeze the touch
+        // crosshair while a drag is in progress (mode Moving or
+        // Resizing) — the crosshair stays visible at its press-time
+        // position and does not follow the finger, so it cannot
+        // feed a stale / moving aim point into a control-point
+        // drag. It resumes on the next touch (mode back to
+        // Selected / Idle). The long-press timer is left alone:
+        // it only fires with no tool armed, and a drag implies a
+        // tool was armed or an object selected.
+        // P3: below the library's CancelTap (5px Manhattan from
+        // the press point) the library still treats the gesture
+        // as a tap, so the crosshair and the draw preview must
+        // not move yet either — the crosshair was already placed
+        // at the press point by pointerdown, and the preview was
+        // driven there too. Gate both on the same threshold so
+        // they stay in sync with the library.
+        const isDragging =
+          modeRef.current === 'Moving' || modeRef.current === 'Resizing';
+        const start = touchTapStartRef.current;
+        const pastTapThreshold =
+          !start ||
+          Math.abs(e.clientX - start.x) + Math.abs(e.clientY - start.y) >=
+            TOUCH_MOVE_MIN_MANHATTAN_PX;
+        if (!isDragging && pastTapThreshold) {
+          if (touchLongPressTimerRef.current) {
           // Long-press pending (no tool armed): drifting past
           // the hold allowance means a pan, not a hold — cancel
           // so the crosshair never appears for this press.
@@ -2611,6 +2701,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         // preview line is visible while aiming (not only past the
         // press-drag threshold).
         driveDrawPreviewTo(e.clientX, e.clientY);
+        }
       }
       return;
     }
@@ -3010,6 +3101,34 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     // Stage B: same for the draw-just-ended mark (the completing
     // click must not delete the line it just created in Eraser mode).
     drawJustEndedRef.current = false;
+    // P1(a): a tool is armed and this press lands on an existing
+    // completed overlay — disarm the tool FIRST, so the press can
+    // drag that overlay instead of placing a draw point. The
+    // library's OverlayView.dispatchEvent short-circuits to
+    // view-only handlers while a draw is in progress
+    // (isOverlayDrawing()), so the figure mouseDownEvent — and the
+    // controller's onPressedMoveStart — can never fire while a tool
+    // is armed; the disarm has to happen here, in the pointerdown
+    // that precedes the library's touchstart/mousedown. Removing
+    // the in-progress overlay clears the store's progress info, so
+    // the library then routes this same press to the figure
+    // normally (implicit select → Moving/Resizing). Only when the
+    // press actually hits an overlay — a miss leaves the tool armed
+    // and the draw proceeds. modeRef is still 'Drawing' here; the
+    // controller's onPressedMoveStart safety net (P1(a)) finishes
+    // the Drawing→Selected transition when the press lands.
+    if (modeRef.current === 'Drawing') {
+      const hit = nearestOverlayAt(e.clientX, e.clientY, 14);
+      if (hit) {
+        // P2: keep the touch crosshair visible for the drag that
+        // follows (the disarm effect would otherwise hide it with
+        // the tool); the move handler freezes it at the press point
+        // while the mode is Moving/Resizing.
+        p1aKeepCrosshairRef.current = true;
+        drawingController.cancelDrawing();
+        onToolDoneRef.current();
+      }
+    }
     if (e.pointerType === 'touch') {
       touchTapStartRef.current = {
         pointerId: e.pointerId,

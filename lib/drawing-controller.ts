@@ -2374,6 +2374,30 @@ export function createDrawingController(
       onPressedMoveStart: (e) => {
         if (deps.restoringRef.current) return;
         if (saved.name === MEASURE_NAME) return;
+        // P1(a) (2026-12-10, mobile drag-jump fix): a press on an
+        // existing overlay while a tool is armed (mode Drawing)
+        // disarms the tool FIRST, then drags the overlay — the
+        // desktop-like resolution Ryan chose. Without this the
+        // Drawing -> Moving/Resizing transition is refused, the
+        // controller returns early with no snapshot / gate / P4 /
+        // P3, and the library still moves the overlay physically
+        // (untracked rigid translate, whose delta is corrupted by
+        // any axis shift mid-drag). Cancel any in-progress draw
+        // (discards its unfinished overlay), disarm the tool, and
+        // bridge Drawing -> Selected via fromDrawEnd; the normal
+        // Selected -> Moving/Resizing transition below then runs.
+        // Skipped when the pressed overlay IS the in-progress draw
+        // (its press is a tap to place the next point, not a drag).
+        if (
+          deps.mode.modeRef.current === 'Drawing' &&
+          drawingIdRef.current !== e.overlay.id
+        ) {
+          cancelDrawing();
+          deps.onToolDone();
+          deps.mode.transitionMode('Selected', 'press:disarm-then-drag', {
+            fromDrawEnd: true,
+          });
+        }
         // Mode first (P10, audit S10): a press on an overlay starts
         // a drag. The library fires onSelected only on the click
         // AFTER the drag (its setClickOverlayInfo runs in the click
@@ -3200,6 +3224,56 @@ export function createDrawingController(
                 });
                 live = snapped;
               }
+            }
+          }
+        }
+        // P0 (2026-12-10, mobile drag-jump fix): whole-overlay
+        // (Moving / body) drags — absolute-value overwrite, live.
+        // The library's eventPressedOtherMove rigid-translates the
+        // points from its press anchor (difValue = current point
+        // − press anchor, both via _coordinateToPoint). If the
+        // y-axis range shifts mid-drag, the current point is
+        // evaluated under the NEW mapping while the anchor was
+        // evaluated under the OLD one, so the shift is injected
+        // into difValue and the line jumps by the shift (the
+        // video: ~$1,000 axis shift → $400–$1,700 price jumps).
+        // This mirrors applyDragReleaseCompensation (which already
+        // runs at move end) but live, every frame: dValue is the
+        // finger's pixel displacement evaluated ENTIRELY under the
+        // current mapping (press pixel and current pixel both
+        // converted now), so an axis shift cannot enter it. Values
+        // come from the press snapshot + dValue; timestamps stay
+        // the library's (time cannot scroll during a consumed
+        // drag). Body drags are magnet-free per spec, so no snap.
+        // Position tools are excluded — they rebuild from their
+        // own session (computePoints) and fall through with a
+        // draft. Silent no-op when the press pixel was not
+        // recorded or a conversion fails (behaviour = today).
+        if (
+          deps.mode.modeRef.current === 'Moving' &&
+          !isPositionTool(saved.name) &&
+          saved.name !== MEASURE_NAME &&
+          typeof e.x === 'number' &&
+          typeof e.y === 'number'
+        ) {
+          const pressRaw = dragPressRawRef.current.get(e.overlay.id);
+          if (pressRaw !== undefined) {
+            const pressVal = pixelToValue(e.chart, pressRaw);
+            const curVal = pixelToValue(e.chart, { x: e.x, y: e.y });
+            if (pressVal !== null && curVal !== null) {
+              const dValue = curVal - pressVal;
+              const corrected = live.map((p, i) => {
+                const base = before.points[i];
+                const baseValue =
+                  typeof base?.value === 'number' ? base.value : undefined;
+                if (baseValue === undefined) return p;
+                return { ...p, value: baseValue + dValue };
+              });
+              e.chart.overrideOverlay({
+                id: e.overlay.id,
+                points: corrected,
+              });
+              live = corrected;
             }
           }
         }

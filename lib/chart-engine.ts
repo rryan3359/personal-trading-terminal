@@ -366,6 +366,12 @@ const AXIS_DRAG_SCALE_PX = 300; // e-fold drag distance: 300px = ~2.72x
 const AXIS_WHEEL_SCALE_PX = 600; // one 120-deltaY wheel notch = ~1.22x
 const AXIS_SCALE_MIN = 0.05;
 const AXIS_SCALE_MAX = 20;
+/** P3 (2026-12-10, mobile drag-jump fix): Manhattan distance (px)
+ *  from the press point before the custom chart pan moves the
+ *  price axis — matches klinecharts' CancelTap (5px Manhattan)
+ *  in _touchMoveHandler, so the app pan and the library start
+ *  moving on the same frame. */
+const CHART_PAN_MIN_MANHATTAN_PX = 5;
 
 /**
  * Range the context menu's 重設圖表檢視 restores. No default-range
@@ -1662,6 +1668,15 @@ export function createChartEngine(
   const cancelChartPan = () => {
     window.removeEventListener('mousemove', onChartPanPointerMove);
     window.removeEventListener('touchmove', onChartPanPointerMove);
+    // P2 hardening (2026-12-10, mobile drag-jump fix): a pan that
+    // was cancelled mid-gesture (mode became a drag / drawing)
+    // must not leave a pending rAF apply behind — it would push
+    // the pan's range after the handoff and move the axis under
+    // the drag. The completion path (pointerup) cancels it too.
+    if (axisDragApplyRaf !== 0) {
+      cancelAnimationFrame(axisDragApplyRaf);
+      axisDragApplyRaf = 0;
+    }
     chartPan = null;
   };
   const onChartPanPointerDown = (e: MouseEvent | TouchEvent) => {
@@ -1760,6 +1775,17 @@ export function createChartEngine(
       cancelChartPan();
       return;
     }
+    // P3 (2026-12-10, mobile drag-jump fix): do not pan until the
+    // finger / pointer has moved past the library's CancelTap
+    // (5px Manhattan) from the press point — the library ignores
+    // moves below it, so the app pan must too, or the first frames
+    // move the axis while the library still treats the gesture as
+    // a tap. Below the threshold the gesture is a tap, not a pan:
+    // leave chartPan.moved false and do not touch the range.
+    const manhattan =
+      Math.abs(p.x - chartPan.startX) +
+      Math.abs(p.y - chartPan.containerTop - chartPan.startY);
+    if (manhattan < CHART_PAN_MIN_MANHATTAN_PX) return;
     // Any displacement counts as a move — the old code only set this on
     // the vertical path, so a horizontal-only drag never flung (probe).
     if (p.x !== chartPan.startX || p.y !== chartPan.startY)
