@@ -25,7 +25,7 @@
 import { useMemo, useRef, useState } from 'react';
 import type { SymbolInfo } from '@/lib/symbols';
 import type { DataSourceId } from '@/lib/types';
-import { useWatchlistQuotes } from '@/lib/watchlist-quotes';
+import type { WatchlistQuotes } from '@/lib/watchlist-quotes';
 import {
   GROUP_LABELS,
   isStockRowActive,
@@ -44,6 +44,9 @@ import {
 } from '@/lib/watchlists';
 
 export interface MobileWatchlistPageProps {
+  prices: WatchlistQuotes['prices'];
+  stockQuotes: WatchlistQuotes['stockQuotes'];
+  okxPrices: WatchlistQuotes['okxPrices'];
   lists: WatchlistList[];
   activeList: WatchlistList;
   activeSymbol: string;
@@ -101,6 +104,9 @@ interface DragState {
 }
 
 export default function MobileWatchlistPage({
+  prices,
+  stockQuotes,
+  okxPrices,
   lists,
   activeList,
   activeSymbol,
@@ -127,26 +133,8 @@ export default function MobileWatchlistPage({
     () => splitEntries(activeList.entries),
     [activeList.entries],
   );
-  /** Binance and OKX symbols, split for the quote polling (the two
-   *  exchanges have separate price records so the same symbol on
-   *  both never overwrites the other). */
-  const binanceSymbols = useMemo(
-    () =>
-      split.crypto
-        .filter((e) => e.source === 'binance')
-        .map((e) => e.symbol),
-    [split.crypto],
-  );
-  const okxSymbols = useMemo(
-    () =>
-      split.crypto.filter((e) => e.source === 'okx').map((e) => e.symbol),
-    [split.crypto],
-  );
-  const { prices, stockQuotes, okxPrices } = useWatchlistQuotes(
-    binanceSymbols,
-    split.stocks,
-    okxSymbols,
-  );
+  const binanceSymbols = useMemo(() => split.crypto.filter((entry) => entry.source === 'binance').map((entry) => entry.symbol), [split.crypto]);
+  const okxSymbols = useMemo(() => split.crypto.filter((entry) => entry.source === 'okx').map((entry) => entry.symbol), [split.crypto]);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [sheet, setSheet] = useState<SheetKind>(null);
   const [editMode, setEditMode] = useState(false);

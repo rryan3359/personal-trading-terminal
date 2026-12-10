@@ -43,7 +43,7 @@ import {
   classifyTicker,
   type StockGroup,
 } from '@/lib/stock-tickers';
-import { useWatchlistQuotes } from '@/lib/watchlist-quotes';
+import type { WatchlistQuotes } from '@/lib/watchlist-quotes';
 import type { WatchlistEntry } from '@/lib/watchlists';
 import {
   GROUP_LABELS,
@@ -59,6 +59,9 @@ import type { DataSourceId } from '@/lib/types';
 export { normalizeStockTicker } from '@/lib/stock-tickers';
 
 export interface WatchlistProps {
+  prices: WatchlistQuotes['prices'];
+  stockQuotes: WatchlistQuotes['stockQuotes'];
+  okxPrices: WatchlistQuotes['okxPrices'];
   /** Crypto entries (Binance + OKX, in list order, source included
    *  so the same symbol on both exchanges stays distinct). */
   cryptoEntries: WatchlistEntry[];
@@ -94,6 +97,9 @@ export interface WatchlistProps {
 
 export default function Watchlist({
   cryptoEntries,
+  prices,
+  stockQuotes,
+  okxPrices,
   activeSymbol,
   onSelect,
   onAdd,
@@ -112,28 +118,8 @@ export default function Watchlist({
   onCategoryChange,
 }: WatchlistProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
-  /** Binance and OKX symbols, split for the quote polling (the
-   *  two exchanges have separate price records so the same symbol
-   *  on both never overwrites the other). */
-  const binanceSymbols = useMemo(
-    () =>
-      cryptoEntries
-        .filter((e) => e.source === 'binance')
-        .map((e) => e.symbol),
-    [cryptoEntries],
-  );
-  const okxSymbols = useMemo(
-    () =>
-      cryptoEntries.filter((e) => e.source === 'okx').map((e) => e.symbol),
-    [cryptoEntries],
-  );
-  const { prices, stockQuotes, okxPrices } = useWatchlistQuotes(
-    binanceSymbols,
-    stockSymbols,
-    okxSymbols,
-  );
-
-
+  const binanceSymbols = useMemo(() => cryptoEntries.filter((entry) => entry.source === 'binance').map((entry) => entry.symbol), [cryptoEntries]);
+  const okxSymbols = useMemo(() => cryptoEntries.filter((entry) => entry.source === 'okx').map((entry) => entry.symbol), [cryptoEntries]);
   /** Dialog add: switch the filter to the added symbol's category,
    *  so the new row is never hidden behind the current pill
    *  (mobile page does the same). */

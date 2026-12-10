@@ -46,6 +46,7 @@ import dynamic from 'next/dynamic';
 import Toolbar from '@/components/Toolbar';
 import DrawingBar from '@/components/DrawingBar';
 import Watchlist, { normalizeStockTicker } from '@/components/Watchlist';
+import { useWatchlistQuotes } from '@/lib/watchlist-quotes';
 import RangeBar from '@/components/RangeBar';
 import StatusBar from '@/components/StatusBar';
 import ChartAppearanceDialog from '@/components/ChartAppearanceDialog';
@@ -183,6 +184,11 @@ export default function Home() {
   );
   /** Mobile full page source: the ACTIVE list. */
   const activeWatchlist = getActiveList(watchlists);
+  const activeEntries = useMemo(() => splitEntries(activeWatchlist.entries), [activeWatchlist]);
+  const quoteSymbols = useMemo(() => [...new Set([...watchlist, ...activeEntries.crypto].filter((entry) => entry.source === 'binance').map((entry) => entry.symbol))], [watchlist, activeEntries]);
+  const quoteStocks = useMemo(() => [...new Set([...stockWatchlist, ...activeEntries.stocks])], [stockWatchlist, activeEntries]);
+  const quoteOkxSymbols = useMemo(() => [...new Set([...watchlist, ...activeEntries.crypto].filter((entry) => entry.source === 'okx').map((entry) => entry.symbol))], [watchlist, activeEntries]);
+  const { prices, stockQuotes, okxPrices, refreshStockQuote } = useWatchlistQuotes(quoteSymbols, quoteStocks, quoteOkxSymbols);
   /** Mobile watchlist category filter (2026-12-05, Ryan: the chart
    *  symbol swipe stays inside the category the pill row is on).
    *  Owned by the page so the bottom capsule's swipe can use it;
@@ -604,10 +610,11 @@ export default function Home() {
     if (clean === '') return;
     setSourceSync('yahoo');
     setSymbol(clean);
+    refreshStockQuote(clean);
     setActiveTool(null);
     setZoomArmed(false);
     setActiveRange(null);
-  }, [setSourceSync]);
+  }, [setSourceSync, refreshStockQuote]);
 
   /**
    * Desktop keyboard switching (Part B): cycle the symbol in the
@@ -1181,6 +1188,9 @@ export default function Home() {
           </div>
         </main>
         <Watchlist
+          prices={prices}
+          stockQuotes={stockQuotes}
+          okxPrices={okxPrices}
           cryptoEntries={watchlist}
           activeSymbol={symbol}
           symbolList={symbolList}
@@ -1212,6 +1222,9 @@ export default function Home() {
           Desktop never renders this (the page root is md:hidden). */}
       {mobileTab === 'watchlist' && (
         <MobileWatchlistPage
+          prices={prices}
+          stockQuotes={stockQuotes}
+          okxPrices={okxPrices}
           lists={watchlists.lists}
           activeList={activeWatchlist}
           activeSymbol={symbol}
@@ -1353,6 +1366,8 @@ export default function Home() {
               source={source}
               interval={interval}
               symbolList={symbolList}
+              cryptoTick={prices[symbol]}
+              stockQuote={stockQuotes[symbol]}
               onTap={() => switchMobileTab('chart')}
             />
           </div>

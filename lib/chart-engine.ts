@@ -116,6 +116,8 @@ export interface ChartEngineOptions {
   getInterval: () => Interval;
   /** Data source for this view ('binance' or 'yahoo'). */
   getSource: () => DataSourceId;
+  /** Whether the chart is currently visible in the page and browser tab. */
+  getChartVisible: () => boolean;
   getChartType: () => ChartType;
   getIndicators: () => string[];
   /** Appearance for the one-time init styles; later changes go through Chart's appearance effect. */
@@ -163,6 +165,8 @@ export interface ChartEngineOptions {
 
 export interface ChartEngine {
   getChart: () => Chart | null;
+  /** Pause/resume REST polling when the chart is not visible. */
+  setChartVisible: (visible: boolean) => void;
   /** Apply a symbol/interval switch (first call only records the view). */
   setSymbolInterval: () => void;
   setChartType: () => void;
@@ -366,6 +370,7 @@ const DEFAULT_RESET_RANGE: RangeId = '1M';
  *  cleanup registered, every later effect guarding on a null chart). */
 const NULL_ENGINE: ChartEngine = {
   getChart: () => null,
+  setChartVisible: () => {},
   setSymbolInterval: () => {},
   setChartType: () => {},
   setIndicators: () => {},
@@ -428,6 +433,8 @@ export function createChartEngine(
   let socket: BinanceKlineSocket | null = null;
   /** Yahoo live-poll timer (null while unsubscribed / non-Yahoo). */
   let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let restPollSubscribed = false;
+  let chartVisible = opts.getChartVisible();
   let liveCallback: ((data: KLineData) => void) | null = null;
   /** Whether the last init load delivered data (gates the live socket). */
   let initOk = true;
@@ -1821,6 +1828,28 @@ export function createChartEngine(
       pollTimer = null;
     }
   };
+  const startRestPoll = () => {
+    clearRestPoll();
+    if (
+      !restPollSubscribed ||
+      !chartVisible ||
+      !opts.getChartVisible() ||
+      replayCursor !== null ||
+      (opts.getSource() !== 'yahoo' && opts.getSource() !== 'okx')
+    ) return;
+    void pollRestLastBar();
+    pollTimer = setInterval(() => {
+      void pollRestLastBar();
+    }, 5000);
+  };
+  const setChartVisible = (visible: boolean) => {
+    chartVisible = visible;
+    if (!visible) {
+      clearRestPoll();
+      return;
+    }
+    startRestPoll();
+  };
   const pollRestLastBar = async (): Promise<void> => {
     if (disposed || replayCursor !== null) return;
     const epoch = loadEpoch;
@@ -2154,6 +2183,8 @@ export function createChartEngine(
       // Replay mode: no live socket — bars are fed one by one from
       // the replay buffer (stepOnce) through liveCallback.
       if (replayCursor !== null) {
+        restPollSubscribed = false;
+        clearRestPoll();
         socket?.disconnect();
         socket = null;
         opts.onConnectionStatus?.('closed');
@@ -2169,11 +2200,8 @@ export function createChartEngine(
       // Yahoo / OKX have no WebSocket: poll the last bar every 5s
       // instead. (Binance falls through to the socket below.)
       if (opts.getSource() === 'yahoo' || opts.getSource() === 'okx') {
-        clearRestPoll();
-        void pollRestLastBar();
-        pollTimer = setInterval(() => {
-          void pollRestLastBar();
-        }, 5000);
+        restPollSubscribed = true;
+        if (chartVisible && opts.getChartVisible()) startRestPoll();
         return;
       }
       const newSocket = new BinanceKlineSocket();
@@ -2197,6 +2225,7 @@ export function createChartEngine(
     },
     unsubscribeBar: () => {
       liveCallback = null;
+      restPollSubscribed = false;
       clearRestPoll();
       socket?.disconnect();
       socket = null;
@@ -2728,6 +2757,7 @@ export function createChartEngine(
 
   return {
     getChart,
+    setChartVisible,
     setSymbolInterval,
     setChartType,
     setIndicators,

@@ -27,6 +27,7 @@ export const STORAGE_KEYS = {
   watchlist: 'ptt:watchlist',
   /** TW/US tickers on the stock watchlist (local-only list, no quotes). */
   stockWatchlist: 'ptt:stock-watchlist',
+  lastStockQuotes: 'ptt:last-stock-quotes',
   /** Multi-list watchlist store (mobile full page); the default list
    *  inside it is the same data as `watchlist` + `stockWatchlist`
    *  above, which keep being written for rollback safety. */

@@ -13,12 +13,9 @@
  * when leaving the chart, so it fades/slides in (`mini-bar-in`
  * keyframe in globals.css, 200 ms).
  *
- * Price / change%: the same sources as the watchlist rows — crypto:
- * /api/tickers (5s poll); Yahoo: the 1d quote (/api/klines
- * interval=1d limit=2, 30s poll). "—" until the first quote lands.
+ * Price / change% comes from the page-owned watchlist quote state.
  * Sparkline: last ~30 closes of the CURRENT chart interval
- * (/api/klines limit=30), fetched on symbol/interval change + 30s
- * refresh. No new data sources.
+ * (/api/klines limit=30), fetched on symbol/interval change.
  */
 
 'use client';
@@ -28,15 +25,10 @@ import CryptoIcon from '@/components/CryptoIcon';
 import { baseAssetOf } from '@/lib/crypto-icons';
 import { iconColorFor } from '@/lib/watchlist-ui';
 import { formatPrice } from '@/lib/format';
-import {
-  quoteFromDailyBars,
-  quoteWindowStart,
-  type StockQuote,
-} from '@/lib/stock-tickers';
+import type { StockQuote } from '@/lib/stock-tickers';
+import type { TickerPrice } from '@/lib/watchlist-quotes';
 import type { SymbolInfo } from '@/lib/symbols';
 import type { DataSourceId, Interval } from '@/lib/types';
-
-const SPARKLINE_POLL_MS = 30_000;
 
 function sparklinePoints(closes: number[]): string {
   const w = 64;
@@ -59,91 +51,19 @@ export default function MobileMiniQuoteBar({
   source,
   interval,
   symbolList,
+  cryptoTick,
+  stockQuote,
   onTap,
 }: {
   symbol: string;
   source: DataSourceId;
   interval: Interval;
   symbolList: SymbolInfo[] | null;
+  cryptoTick: TickerPrice | undefined;
+  stockQuote: StockQuote | undefined;
   onTap: () => void;
 }) {
-  const [cryptoTick, setCryptoTick] = useState<{
-    price: number;
-    change: number;
-  } | null>(null);
-  const [stockQuote, setStockQuote] = useState<StockQuote | null>(null);
   const [closes, setCloses] = useState<number[]>([]);
-
-  // Crypto price / 24h change (same endpoint as the watchlist rows).
-  useEffect(() => {
-    if (source !== 'binance') return;
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const res = await fetch(
-          `/api/tickers?symbols=${encodeURIComponent(symbol)}`,
-        );
-        if (!res.ok) return;
-        const json = (await res.json()) as {
-          tickers?: Array<{
-            symbol: string;
-            lastPrice: number;
-            priceChangePercent: number;
-          }>;
-        };
-        if (cancelled) return;
-        const t = json.tickers?.[0];
-        if (t) {
-          setCryptoTick({ price: t.lastPrice, change: t.priceChangePercent });
-        }
-      } catch {
-        // Keep the last-known quote; the next poll retries.
-      }
-    };
-    load();
-    const id = setInterval(load, 5000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [symbol, source]);
-
-  // Yahoo daily quote (same narrow 1d window as the watchlist rows).
-  useEffect(() => {
-    if (source !== 'yahoo') return;
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const res = await fetch(
-          `/api/klines?source=yahoo&symbol=${encodeURIComponent(symbol)}&interval=1d&limit=2&startTime=${quoteWindowStart()}`,
-        );
-        if (!res.ok) return;
-        const json = (await res.json()) as {
-          klines?: Array<{ close: number }>;
-        };
-        if (cancelled || !Array.isArray(json.klines)) return;
-        const quote = quoteFromDailyBars(
-          json.klines as Array<{
-            timestamp: number;
-            open: number;
-            high: number;
-            low: number;
-            close: number;
-            volume: number;
-          }>,
-        );
-        if (quote !== null) setStockQuote(quote);
-      } catch {
-        // Keep the last-known quote; the next poll retries.
-      }
-    };
-    load();
-    const id = setInterval(load, 30_000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [symbol, source]);
 
   // Sparkline: last ~30 closes of the current interval.
   useEffect(() => {
@@ -164,10 +84,8 @@ export default function MobileMiniQuoteBar({
       }
     };
     load();
-    const id = setInterval(load, SPARKLINE_POLL_MS);
     return () => {
       cancelled = true;
-      clearInterval(id);
     };
   }, [symbol, source, interval]);
 

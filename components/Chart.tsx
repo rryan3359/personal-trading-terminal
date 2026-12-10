@@ -448,6 +448,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
    * this ref; it is created by the init effect below.
    */
   const engineRef = useRef<ChartEngine | null>(null);
+  const chartVisibleRef = useRef(true);
 
   // Refs mirror the latest props so DataLoader closures (registered once)
   // always fetch/subscribe for the current symbol + interval.
@@ -1307,10 +1308,35 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+
+    let containerIntersecting = true;
+    const updateVisibility = () => {
+      const visible = !document.hidden && containerIntersecting;
+      chartVisibleRef.current = visible;
+      engineRef.current?.setChartVisible(visible);
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      containerIntersecting = entry.isIntersecting;
+      updateVisibility();
+    });
+    observer.observe(container);
+    document.addEventListener('visibilitychange', updateVisibility);
+    updateVisibility();
+
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', updateVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
     const engine = createChartEngine(container, {
       getSymbol: () => symbolRef.current,
       getInterval: () => intervalRef.current,
       getSource: () => sourceRef.current,
+      getChartVisible: () => chartVisibleRef.current,
       getChartType: () => chartTypeRef.current,
       getIndicators: () => indicatorsRef.current,
       getInteractionMode: () => modeRef.current,
@@ -1349,6 +1375,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       suppressSaveRef,
     });
     engineRef.current = engine;
+    engine.setChartVisible(chartVisibleRef.current);
     return () => {
       engine.dispose();
       engineRef.current = null;
