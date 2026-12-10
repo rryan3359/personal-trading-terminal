@@ -23,7 +23,20 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className="h-full">
-      <body className="h-full bg-[#000000] text-[#d1d4dc] antialiased">
+      <head>
+        {/* Theme pre-paint (2026-12-10): set <html data-theme>
+            before first paint so a light-theme (or light-system)
+            user never flashes the black terminal. React takes over
+            after hydration (page.tsx effect keeps the attribute in
+            sync); this script only decides the first paint. No
+            preference saved yet means 'system'. */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var p=localStorage.getItem('ptt:theme-preference');var s=(p==='dark'||p==='light')?p:'system';var d=s==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):s;document.documentElement.setAttribute('data-theme',d);}catch(e){}})();`,
+          }}
+        />
+      </head>
+      <body className="h-full bg-tv-app text-tv-text antialiased">
         {children}
       </body>
     </html>

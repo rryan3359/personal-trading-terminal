@@ -112,9 +112,9 @@ export default function StatusBar({
      (not hardcoded). White on the dark bar (bg-tv-workspace token,
      currently #000000 at HEAD); flips to black if the bar goes light
      (light theme). Re-derived whenever the bar or the document root
-     changes class/style — a theme switch flips those, not this
-     component's props. Initial white matches the dark default, so
-     the first paint is already correct. */
+     changes class/style/data-theme — a theme switch flips the root's
+     data-theme, not this component's props. Initial white matches
+     the dark default, so the first paint is already correct. */
   const barRef = useRef<HTMLDivElement | null>(null);
   const [logoColor, setLogoColor] = useState<'#ffffff' | '#000000'>(
     '#ffffff',
@@ -135,7 +135,7 @@ export default function StatusBar({
     });
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['class', 'style'],
+      attributeFilter: ['class', 'style', 'data-theme'],
     });
     return () => observer.disconnect();
   }, []);

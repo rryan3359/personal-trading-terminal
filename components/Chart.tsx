@@ -132,7 +132,14 @@ import {
 } from '@/lib/drawing-global-state';
 import { DrawingMultiSelect } from '@/lib/drawing-multiselect';
 import type { CursorMode } from '@/lib/cursor-mode';
-import { rectangleControlPoint } from '@/lib/chart-theme';
+import {
+  rectangleControlPoint,
+  setOverlayTheme,
+} from '@/lib/chart-theme';
+import {
+  buildThemeChartStyles,
+  type ResolvedTheme,
+} from '@/lib/theme';
 import { positionControlPoint } from '@/lib/position-v2';
 import {
   applyShiftConstrain,
@@ -272,8 +279,16 @@ export interface ChartProps {
   chartType: ChartType;
   /** User-customisable chart appearance (colors, grid, axis font
    *  size). Owned by the page (shared desktop + mobile, persisted
-   *  in localStorage); applied via setStyles on change. */
+   *  in localStorage); applied via setStyles on change. The page
+   *  passes the THEME-DERIVED appearance (see lib/theme.ts) — the
+   *  saved appearance is the dark palette, the light structural
+   *  colours are overlaid by the theme. */
   appearance: AppearanceSettings;
+  /** Resolved theme (dark | light). Drives the overlay-figure
+   *  theme (setOverlayTheme: position entry line / text-annotation
+   *  default) and the control-point border override, applied in
+   *  the same effect as the appearance styles. */
+  theme: ResolvedTheme;
   /** Open the chart appearance dialog (toolbar gear, chart-corner
    *  gear, context menu). */
   onOpenAppearanceSettings?: () => void;
@@ -443,6 +458,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     indicators,
     chartType,
     appearance,
+    theme,
     onOpenAppearanceSettings,
     chartActionsSlotRef,
     onResetView,
@@ -1383,6 +1399,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       getIndicators: () => indicatorsRef.current,
       getInteractionMode: () => modeRef.current,
       initialAppearance: appearance,
+      initialTheme: theme,
       crosshair,
       onLastTick: (atMs) => onLastTickRef.current?.(atMs),
       onConnectionStatus: (status) => onConnectionStatusRef.current?.(status),
@@ -2072,9 +2089,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   useEffect(() => {
     const chart = engineRef.current?.getChart() ?? null;
     if (!chart) return;
-    chart.setStyles(buildAppearanceStyles(appearance));
+    // Theme first: overlay figure colours (position entry line,
+    // text-annotation default) read the module-level theme flag at
+    // render time, and the setStyles below triggers that render.
+    setOverlayTheme(theme);
+    chart.setStyles({
+      ...buildAppearanceStyles(appearance),
+      ...buildThemeChartStyles(theme),
+    });
     applyPriceAxisType(chart, appearance.yAxisType);
-  }, [appearance]);
+  }, [appearance, theme]);
 
   // Stage B (parity pass): effective cursor mode. An armed tool
   // always shows the crosshair (as before); otherwise the stored
@@ -3505,7 +3529,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       {tapDrawHint !== null && (
         <div
           data-testid="tap-draw-hint"
-          className="absolute left-1/2 top-2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-md border border-tv-border bg-[#000000]/75 px-3 py-1.5 text-xs text-[#d1d4dc] backdrop-blur-xl"
+          className="absolute left-1/2 top-2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-md border border-tv-border bg-tv-app/75 px-3 py-1.5 text-xs text-tv-text backdrop-blur-xl"
         >
           <span className="whitespace-nowrap font-medium">
             {tapDrawHint.continuous
@@ -3520,7 +3544,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
             aria-label="取消繪製"
             data-testid="tap-draw-cancel"
             onClick={cancelTapDraw}
-            className="flex h-6 w-6 items-center justify-center rounded text-[#d1d4dc] hover:bg-white/10 active:bg-white/15"
+            className="flex h-6 w-6 items-center justify-center rounded text-tv-text hover:bg-tv-active active:bg-tv-active"
           >
             {/* Trash icon (same 16px trash as the toolbar's
                 BarTrashIcon); inlined, not a component — a second
@@ -3557,7 +3581,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
           data-testid="chart-watermark"
           className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center overflow-hidden"
         >
-          <span className="select-none whitespace-nowrap text-[11vw] font-bold tracking-wide text-white/[0.05] md:text-[84px]">
+          <span className="select-none whitespace-nowrap text-[11vw] font-bold tracking-wide text-tv-text-strong/[0.05] md:text-[84px]">
             {appearance.watermarkText.trim() || symbol}
           </span>
         </div>
@@ -3667,14 +3691,14 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       {(loadError !== null || saveWarning !== null) && (
         <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex flex-col items-center gap-1 px-2">
           {loadError !== null && (
-            <div className="rounded-md border border-[#ef5350]/50 bg-[#000000]/95 px-3 py-2 text-xs leading-relaxed text-[#f5c6c6] shadow-lg">
+            <div className="rounded-md border border-tv-down/50 bg-tv-app/95 px-3 py-2 text-xs leading-relaxed text-[#f5c6c6] shadow-lg">
               {loadError}
             </div>
           )}
           {saveWarning !== null && (
             <div
               data-testid="save-warning"
-              className="rounded-md border border-[#ffb300]/50 bg-[#000000]/95 px-3 py-2 text-xs leading-relaxed text-[#ffe082] shadow-lg"
+              className="rounded-md border border-tv-warn/50 bg-tv-app/95 px-3 py-2 text-xs leading-relaxed text-[#ffe082] shadow-lg"
             >
               {saveWarning}
             </div>

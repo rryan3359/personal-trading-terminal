@@ -34,6 +34,8 @@ import {
 } from '@/lib/chart-config';
 import { searchSymbols, type SymbolInfo } from '@/lib/symbols';
 import type { BinanceSocketStatus } from '@/lib/ws/binance';
+import { MoonIcon, SunIcon } from '@/components/ThemeIcons';
+import type { ResolvedTheme } from '@/lib/theme';
 
 export interface ToolbarProps {
   symbol: string;
@@ -62,6 +64,14 @@ export interface ToolbarProps {
   onReplayToggle: () => void;
   /** Replay mode, for the button's active (blue) state. */
   replayMode: 'idle' | 'picking' | 'active';
+  /** Resolved theme (dark | light): the toggle shows the sun while
+   *  dark (tap → light) and the moon while light (tap → dark).
+   *  Ryan 2026-12-10: the button sits next to 登出. */
+  theme: ResolvedTheme;
+  /** Quick toggle dark ↔ light. It does NOT touch the 'system'
+   *  preference — returning to 跟隨系統 lives in the appearance
+   *  dialog (版面 tab). */
+  onToggleTheme: () => void;
   /** Log out: clear the session cookie and return to /login. */
   onLogout: () => void;
   /**
@@ -76,7 +86,7 @@ export interface ToolbarProps {
 /** Shared with the StatusBar so both show the same dot + label. */
 export const STATUS_META: Record<BinanceSocketStatus, { dot: string; text: string }> = {
   connecting: { dot: 'bg-yellow-400', text: '連線中' },
-  live: { dot: 'bg-[#26a69a]', text: '即時' },
+  live: { dot: 'bg-tv-up', text: '即時' },
   reconnecting: { dot: 'bg-yellow-400', text: '重連中' },
   closed: { dot: 'bg-[#5d606b]', text: '未連線' },
 };
@@ -211,6 +221,8 @@ export default function Toolbar({
   canRedo,
   onReplayToggle,
   replayMode,
+  theme,
+  onToggleTheme,
   onLogout,
   chartActionsSlotRef,
 }: ToolbarProps) {
@@ -556,6 +568,15 @@ export default function Toolbar({
           data-testid="toolbar-chart-actions"
           className="flex shrink-0 items-center gap-1.5"
         />
+        <button
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? '切換為淺色主題' : '切換為深色主題'}
+          aria-label={theme === 'dark' ? '切換為淺色主題' : '切換為深色主題'}
+          data-testid="toolbar-theme-toggle"
+          className="flex h-7 w-7 items-center justify-center rounded text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
+        >
+          {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+        </button>
         <button
           onClick={onLogout}
           title="登出"

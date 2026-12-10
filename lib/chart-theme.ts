@@ -148,6 +148,7 @@ import {
   type StatsLabelMode,
 } from '@/lib/chart-config';
 import { calcPosition, readPositionSettings } from '@/lib/position-calc';
+import type { ResolvedTheme } from '@/lib/theme';
 import {
   positionDrawTargets,
   resolveTickSize,
@@ -274,6 +275,34 @@ export function hexToRgba(hex: string, alpha: number): string {
     return `rgba(${Number(rgb[1])}, ${Number(rgb[2])}, ${Number(rgb[3])}, ${alpha})`;
   }
   return hex;
+}
+
+/**
+ * Overlay-figure theme (2026-12-10, light theme). Most overlay
+ * colours come from the overlay's own stored style (default blue
+ * #2962ff — readable on both backgrounds) or from coloured fills
+ * with white text (position pills, stats boxes — the fill is the
+ * contrast, so they read on white too). The exceptions are the
+ * light-grey `#d1d4dc` literals drawn straight onto the chart
+ * background: the position entry line, the position drag guide,
+ * and the text-annotation default colour. Those read the resolved
+ * theme through this module-level flag, set by Chart's appearance
+ * effect (setOverlayTheme) next to the setStyles call that
+ * triggers the redraw — figure callbacks run on every render, so
+ * the new colour applies with the same frame. Default 'dark':
+ * an old caller that never sets the theme renders exactly as
+ * before.
+ */
+let overlayTheme: ResolvedTheme = 'dark';
+
+export function setOverlayTheme(theme: ResolvedTheme): void {
+  overlayTheme = theme;
+}
+
+/** Light-grey line / text drawn on the chart background: pale
+ *  grey on black, mid grey on white. */
+function themedChartLineColor(): string {
+  return overlayTheme === 'light' ? '#6b7280' : '#d1d4dc';
 }
 
 /**
@@ -1838,7 +1867,11 @@ export function registerPositionOverlays(): void {
               { x: x1, y: entryY },
             ],
           },
-          styles: { color: '#d1d4dc', size: 1, style: 'solid' },
+          styles: {
+            color: themedChartLineColor(),
+            size: 1,
+            style: 'solid',
+          },
         },
       ];
       // Labels (Ryan 2026-12-10, TV-style pills): shown only while
@@ -1947,7 +1980,7 @@ export function registerPositionOverlays(): void {
         positionDraggingControl !== 'body'
       ) {
         const ctrl = positionDraggingControl;
-        const entryColor = '#d1d4dc';
+        const entryColor = themedChartLineColor();
         const hGuide = (y: number, color: string): void => {
           if (x1 < bounding.width) {
             figures.push({
@@ -2080,7 +2113,8 @@ function textFigures(
   const align =
     t.alignH === 'left' || t.alignH === 'right' ? t.alignH : 'center';
   const styles = {
-    color: typeof t.color === 'string' ? t.color : '#d1d4dc',
+    color:
+      typeof t.color === 'string' ? t.color : themedChartLineColor(),
     size,
     weight: textWeightOf(t),
   };

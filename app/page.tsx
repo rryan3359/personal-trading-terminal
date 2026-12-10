@@ -85,6 +85,12 @@ import {
   type AppearanceSettings,
 } from '@/lib/chart-appearance';
 import {
+  applyThemeToAppearance,
+  resolveTheme,
+  type ResolvedTheme,
+  type ThemePreference,
+} from '@/lib/theme';
+import {
   DEFAULT_CHART_TYPE,
   DEFAULT_INDICATORS,
   type ChartType,
@@ -96,7 +102,7 @@ import {
 // load in the browser. The page itself still prerenders (toolbar +
 // watchlist); the chart mounts on hydration.
 const Chart = dynamic(() => import('@/components/Chart'), { ssr: false });
-import { STORAGE_KEYS, getChartAppearance, getKeepDrawing, loadJSON, loadLayouts, loadString, newOverlayId, recordDeletedWatchlist, saveChartAppearance, saveJSON, saveKeepDrawing, saveLayouts, saveString, type SavedLayout } from '@/lib/store';
+import { STORAGE_KEYS, getChartAppearance, getKeepDrawing, getThemePreference, loadJSON, loadLayouts, loadString, newOverlayId, recordDeletedWatchlist, saveChartAppearance, saveJSON, saveKeepDrawing, saveLayouts, saveString, saveThemePreference, type SavedLayout } from '@/lib/store';
 import { loadCursorMode, saveCursorMode, type CursorMode } from '@/lib/cursor-mode';
 import {
   loadGlobalDrawingState,
@@ -244,6 +250,50 @@ export default function Home() {
    *  state for desktop + mobile, persisted in localStorage. */
   const [appearance, setAppearance] =
     useState<AppearanceSettings>(DEFAULT_APPEARANCE);
+  /** Theme preference ('system' | 'dark' | 'light') — default
+   *  'system' (follow the OS); persisted in localStorage. The
+   *  resolved theme (dark | light) is what the UI renders. */
+  const [themePreference, setThemePreference] =
+    useState<ThemePreference>('system');
+  /** Whether the OS is currently in dark mode (matchMedia). Only
+   *  matters while the preference is 'system'. Defaults true (the
+   *  current all-black look) until the effect below reads the real
+   *  value. */
+  const [systemDark, setSystemDark] = useState(true);
+  const resolvedTheme: ResolvedTheme = resolveTheme(
+    themePreference,
+    systemDark,
+  );
+  /** Effective chart appearance: the saved appearance with the
+   *  theme's structural colours overlaid (light only — dark passes
+   *  the saved appearance through unchanged, so the dark look is
+   *  byte-for-byte the current one). */
+  const effectiveAppearance = useMemo(
+    () => applyThemeToAppearance(appearance, resolvedTheme),
+    [appearance, resolvedTheme],
+  );
+  /** Top-bar sun/moon quick toggle: dark ↔ light. It writes an
+   *  explicit preference (dark or light), never 'system' — going
+   *  back to 跟隨系統 is the appearance dialog's job. */
+  const toggleTheme = useCallback((): void => {
+    setThemePreference((prev) =>
+      resolveTheme(prev, systemDark) === 'dark' ? 'light' : 'dark',
+    );
+  }, [systemDark]);
+  /** Appearance dialog theme change: picking '跟隨系統' re-reads
+   *  the OS value now (it may have changed while an explicit theme
+   *  was forced). */
+  const handleThemePreferenceChange = useCallback(
+    (next: ThemePreference): void => {
+      if (next === 'system') {
+        setSystemDark(
+          !window.matchMedia('(prefers-color-scheme: light)').matches,
+        );
+      }
+      setThemePreference(next);
+    },
+    [],
+  );
   const [appearanceDialogOpen, setAppearanceDialogOpen] = useState(false);
   const [activeRange, setActiveRange] = useState<RangeId | null>(null);
   const [connectionStatus, setConnectionStatus] =
@@ -365,6 +415,12 @@ export default function Home() {
       savedChartType === 'area' ? 'area' : DEFAULT_CHART_TYPE,
     );
     setAppearance(getChartAppearance());
+    setThemePreference(getThemePreference());
+    // OS theme at load (only matters while the preference is
+    // 'system'; the listener effect below owns live changes).
+    setSystemDark(
+      !window.matchMedia('(prefers-color-scheme: light)').matches,
+    );
     setKeepDrawing(getKeepDrawing());
     setCursorMode(loadCursorMode());
     setGlobalDrawing(loadGlobalDrawingState());
@@ -522,6 +578,29 @@ export default function Home() {
     if (!hydrated) return;
     saveChartAppearance(appearance);
   }, [appearance, hydrated]);
+  useEffect(() => {
+    if (!hydrated) return;
+    saveThemePreference(themePreference);
+  }, [themePreference, hydrated]);
+  /** Keep <html data-theme> in sync with the resolved theme (the
+   *  pre-paint script in layout.tsx sets the first paint; this
+   *  owns every change after hydration). */
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', resolvedTheme);
+  }, [resolvedTheme]);
+  /** While the preference is 'system', an OS theme change flips the
+   *  terminal live. The current OS value is synced at load (mount
+   *  effect) and when the user picks '跟隨系統' (see
+   *  handleThemePreferenceChange) — this effect only owns the
+   *  listener. */
+  useEffect(() => {
+    if (themePreference !== 'system') return;
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    const onChange = (e: MediaQueryListEvent): void =>
+      setSystemDark(!e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [themePreference]);
   useEffect(() => {
     if (!hydrated) return;
     saveKeepDrawing(keepDrawing);
@@ -1031,7 +1110,7 @@ export default function Home() {
         : '';
 
   return (
-    <div className="flex h-dvh flex-col bg-[#000000] text-[#d1d4dc]">
+    <div className="flex h-dvh flex-col bg-tv-app text-tv-text">
       {/* Desktop only: the top toolbar is hidden on mobile (the
           floating capsules replace it). */}
       <div className="hidden md:block">
@@ -1072,6 +1151,8 @@ export default function Home() {
               ? 'active'
               : 'idle'
         }
+        theme={resolvedTheme}
+        onToggleTheme={toggleTheme}
         onLogout={handleLogout}
         chartActionsSlotRef={chartActionsSlotRef}
       />
@@ -1130,7 +1211,8 @@ export default function Home() {
               }
               indicators={indicators}
               chartType={chartType}
-              appearance={appearance}
+              appearance={effectiveAppearance}
+              theme={resolvedTheme}
               onOpenAppearanceSettings={() => setAppearanceDialogOpen(true)}
               chartActionsSlotRef={chartActionsSlotRef}
               onResetView={() => setActiveRange('1M')}
@@ -1165,6 +1247,8 @@ export default function Home() {
               onOpenIntervalSheet={() => setMobileSheet('interval')}
               onLogout={handleLogout}
               onMinimize={() => switchMobileTab('watchlist')}
+              theme={resolvedTheme}
+              onToggleTheme={toggleTheme}
             />
           </div>
           {/* Desktop only: hidden on mobile, the chart fills to the
@@ -1382,6 +1466,8 @@ export default function Home() {
           initial={appearance}
           onChange={setAppearance}
           onClose={() => setAppearanceDialogOpen(false)}
+          themePreference={themePreference}
+          onThemePreferenceChange={handleThemePreferenceChange}
         />
       )}
     </div>

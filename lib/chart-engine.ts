@@ -99,6 +99,10 @@ import {
   type AppearanceSettings,
   type YAxisType,
 } from '@/lib/chart-appearance';
+import {
+  buildThemeChartStyles,
+  type ResolvedTheme,
+} from '@/lib/theme';
 import type { CrosshairController } from '@/lib/chart-crosshair';
 import type { InteractionMode } from './chart-interaction-mode';
 
@@ -124,6 +128,9 @@ export interface ChartEngineOptions {
   getIndicators: () => string[];
   /** Appearance for the one-time init styles; later changes go through Chart's appearance effect. */
   initialAppearance: AppearanceSettings;
+  /** Resolved theme at init (dark | light); later changes go
+   *  through Chart's appearance effect with the theme styles. */
+  initialTheme?: ResolvedTheme;
   crosshair: CrosshairController;
   onLastTick?: (atMs: number) => void;
   onConnectionStatus?: (status: BinanceSocketStatus) => void;
@@ -1194,10 +1201,13 @@ export function createChartEngine(
   // Appearance styles layer on top of DARK_STYLES: the overlay
   // styles (point/line/rect) still come from DARK_STYLES, the rest
   // from the user's appearance (defaults = the DARK_STYLES look).
+  // The theme styles layer last: control-point borders are white
+  // on dark, mid-grey on light.
   let chart: Chart | null = init(container, {
     styles: {
       ...DARK_STYLES,
       ...buildAppearanceStyles(opts.initialAppearance),
+      ...buildThemeChartStyles(opts.initialTheme ?? 'dark'),
     },
   });
   if (!chart) return NULL_ENGINE;

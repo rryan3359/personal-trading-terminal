@@ -33,8 +33,50 @@
   --color-tv-down: #ef5350;
   --color-tv-star: #ff9800;
   --color-tv-warn: #ffb300;
+  /* Inverted pill (active category chip): white bg + black text on
+     the dark terminal, black bg + white text on the light one. */
+  --color-tv-inverted: #ffffff;
+  --color-tv-on-inverted: #000000;
   --shadow-tv-menu: 0 8px 24px rgb(0 0 0 / 0.5);
   --shadow-tv-chip: 0 2px 8px rgb(0 0 0 / 0.35);
+}
+
+/* Light theme (2026-12-10, Ryan: 日間模式). The resolved theme is
+   written to <html data-theme> (page.tsx effect + the pre-paint
+   script in layout.tsx). Tailwind v4 utilities read the
+   --color-tv-* variables, so redefining them here flips the whole
+   app shell. [data-theme='light'] ties with :root on specificity
+   and wins on source order — this block must stay AFTER @theme.
+   Accent / up / down / star / warn keep their dark values: they
+   are semantic colours that read on both backgrounds. */
+[data-theme='light'] {
+  color-scheme: light;
+  --color-tv-app: #ffffff;
+  --color-tv-workspace: #ffffff;
+  --color-tv-panel: #ffffff;
+  --color-tv-elevated: #eceef1;
+  --color-tv-active: #e8eaed;
+  --color-tv-hover: #f0f1f3;
+  --color-tv-border: #e0e3eb;
+  --color-tv-divider: #e0e3eb;
+  --color-tv-text: #131722;
+  --color-tv-text-strong: #000000;
+  --color-tv-text-2: #5d606b;
+  --color-tv-muted: #787b86;
+  --color-tv-dim: #9aa0a6;
+  --color-tv-inverted: #000000;
+  --color-tv-on-inverted: #ffffff;
+  --shadow-tv-menu: 0 8px 24px rgb(0 0 0 / 0.15);
+  --shadow-tv-chip: 0 2px 8px rgb(0 0 0 / 0.12);
+  /* PEAK logo ink: the mark paints with currentColor only, so the
+     surrounding text colour (or this token, where the colour is set
+     directly) decides — white on dark, black on light. */
+  --peak-logo-ink: #000000;
+}
+
+:root {
+  color-scheme: dark;
+  --peak-logo-ink: #ffffff;
 }
 
 html,
@@ -50,8 +92,8 @@ body {
 }
 
 body {
-  background: #000000;
-  color: #d1d4dc;
+  background: var(--color-tv-app);
+  color: var(--color-tv-text);
   font-family:
     ui-sans-serif,
     system-ui,
@@ -143,13 +185,14 @@ body {
   }
 }
 
-/* Slim dark scrollbars for the watchlist. */
+/* Slim scrollbars for the watchlist (theme-aware: the thumb is the
+   border token, so it stays visible on both backgrounds). */
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 *::-webkit-scrollbar-thumb {
-  background: #2a2e39;
+  background: var(--color-tv-border);
   border-radius: 4px;
 }
 *::-webkit-scrollbar-track {

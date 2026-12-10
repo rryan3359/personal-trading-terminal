@@ -12,6 +12,10 @@ import {
   type AppearanceSettings,
 } from '@/lib/chart-appearance';
 import {
+  normalizeThemePreference,
+  type ThemePreference,
+} from '@/lib/theme';
+import {
   DEFAULT_POSITION_SETTINGS,
   readPositionSettings,
   type PositionSettings,
@@ -77,6 +81,9 @@ export const STORAGE_KEYS = {
   chartType: 'ptt:chart-type',
   /** Chart appearance (colors, grid, axis font size) — see lib/chart-appearance.ts. */
   chartAppearance: 'ptt:chart-appearance',
+  /** Theme preference ('system' | 'dark' | 'light') — see lib/theme.ts.
+   *  No value saved yet means 'system' (follow the OS). */
+  themePreference: 'ptt:theme-preference',
   /** Saved chart layouts (analysis centre 儲存／開啟, TV-style). */
   layouts: 'ptt:layouts',
   /** TV Stay-in-drawing-mode (Keep drawing) — Phase A P1. */
@@ -149,6 +156,18 @@ export function getChartAppearance(): AppearanceSettings {
 
 export function saveChartAppearance(s: AppearanceSettings): void {
   saveJSON(STORAGE_KEYS.chartAppearance, s);
+}
+
+/** Theme preference ('system' | 'dark' | 'light'). Missing / corrupt
+ *  falls back to 'system' (follow the OS) — see lib/theme.ts. */
+export function getThemePreference(): ThemePreference {
+  return normalizeThemePreference(
+    loadString(STORAGE_KEYS.themePreference, 'system'),
+  );
+}
+
+export function saveThemePreference(p: ThemePreference): void {
+  saveString(STORAGE_KEYS.themePreference, p);
 }
 
 /**

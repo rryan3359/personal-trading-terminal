@@ -32,6 +32,10 @@ import {
   Y_AXIS_TYPES,
   type AppearanceSettings,
 } from '@/lib/chart-appearance';
+import {
+  THEME_PREFERENCES,
+  type ThemePreference,
+} from '@/lib/theme';
 
 export interface ChartAppearanceDialogProps {
   /** Appearance at open (the dialog edits a draft of this). */
@@ -39,13 +43,19 @@ export interface ChartAppearanceDialogProps {
   /** Called on every change (live apply). The parent persists it. */
   onChange: (next: AppearanceSettings) => void;
   onClose: () => void;
+  /** Theme preference ('system' | 'dark' | 'light') — the 版面 tab
+   *  offers all three; the top-bar sun/moon button only toggles
+   *  dark ↔ light. */
+  themePreference: ThemePreference;
+  /** Called on theme change (live apply). The parent persists it. */
+  onThemePreferenceChange: (next: ThemePreference) => void;
 }
 
-const FIELD_LABEL = 'mb-1 block text-xs text-[#b2b5be]';
+const FIELD_LABEL = 'mb-1 block text-xs text-tv-text-2';
 const SELECT =
-  'w-full rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-base text-[#d1d4dc] outline-none focus:border-[#2962ff] cursor-pointer';
+  'w-full rounded border border-tv-border bg-tv-app px-2 py-1.5 text-base text-tv-text outline-none focus:border-tv-accent cursor-pointer';
 const TEXT_INPUT =
-  'w-full rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-base text-[#d1d4dc] outline-none focus:border-[#2962ff] placeholder:text-[#787b86]';
+  'w-full rounded border border-tv-border bg-tv-app px-2 py-1.5 text-base text-tv-text outline-none focus:border-tv-accent placeholder:text-tv-muted';
 const CHECK_ROW = 'flex cursor-pointer items-center gap-2 text-sm';
 
 type TabId = 'symbol' | 'scale' | 'layout';
@@ -138,7 +148,7 @@ function ColorRow({
   return (
     <div ref={rootRef}>
       <div className="flex items-center justify-between">
-        <span className="text-sm text-[#d1d4dc]">{label}</span>
+        <span className="text-sm text-tv-text">{label}</span>
         <button
           type="button"
           data-testid={testId}
@@ -147,12 +157,12 @@ function ColorRow({
           aria-expanded={open}
           className={`flex items-center gap-2 rounded border px-2 py-1 ${
             open
-              ? 'border-[#2962ff] bg-[#2962ff]/20'
-              : 'border-[#2a2e39] hover:bg-white/5'
+              ? 'border-tv-accent bg-tv-accent/20'
+              : 'border-tv-border hover:bg-tv-hover'
           }`}
         >
           <span
-            className="block h-5 w-5 rounded-[3px] border border-white/20"
+            className="block h-5 w-5 rounded-[3px] border border-tv-border"
             style={{ backgroundColor: value }}
           />
           <span className="font-mono text-xs uppercase">{value}</span>
@@ -230,8 +240,8 @@ function CandlePartRow({
       title={value}
       className={`h-9 w-9 shrink-0 rounded-md border ${
         isOpen
-          ? 'border-[#2962ff] ring-2 ring-[#2962ff]/50'
-          : 'border-[#2a2e39] hover:border-[#787b86]'
+          ? 'border-tv-accent ring-2 ring-tv-accent/50'
+          : 'border-tv-border hover:border-tv-muted'
       } ${showChecked ? '' : 'cursor-not-allowed opacity-40'}`}
       style={{ backgroundColor: value }}
     />
@@ -245,9 +255,9 @@ function CandlePartRow({
             checked={showChecked}
             data-testid={showTestId}
             onChange={(e) => onShowChange(e.target.checked)}
-            className="h-4 w-4 shrink-0 accent-[#2962ff]"
+            className="h-4 w-4 shrink-0 accent-tv-accent"
           />
-          <span className="w-10 shrink-0 text-sm text-[#d1d4dc]">{label}</span>
+          <span className="w-10 shrink-0 text-sm text-tv-text">{label}</span>
         </label>
         {swatch(upValue, upTestId, '漲色', openPart === 'up', onToggleUp)}
         {swatch(
@@ -279,8 +289,8 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <div className="rounded border border-[#2a2e39] p-3">
-      <div className="mb-2 text-sm font-semibold text-white">{title}</div>
+    <div className="rounded border border-tv-border p-3">
+      <div className="mb-2 text-sm font-semibold text-tv-text-strong">{title}</div>
       <div className="space-y-2.5">{children}</div>
     </div>
   );
@@ -290,6 +300,8 @@ export default function ChartAppearanceDialog({
   initial,
   onChange,
   onClose,
+  themePreference,
+  onThemePreferenceChange,
 }: ChartAppearanceDialogProps) {
   const [draft, setDraft] = useState<AppearanceSettings>(initial);
   const draftRef = useRef(draft);
@@ -535,8 +547,8 @@ export default function ChartAppearanceDialog({
         vertical ? 'w-full' : ''
       } ${
         tab === t.id
-          ? 'bg-[#2962ff]/20 font-semibold text-white'
-          : 'text-[#b2b5be] hover:bg-white/5 hover:text-white'
+          ? 'bg-tv-accent/20 font-semibold text-tv-text-strong'
+          : 'text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong'
       }`}
     >
       {t.label}
@@ -560,32 +572,32 @@ export default function ChartAppearanceDialog({
         }
         onClick={(e) => e.stopPropagation()}
         onKeyDown={onKeyDown}
-        className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-[#2a2e39] bg-[#000000] text-sm text-[#d1d4dc] shadow-2xl max-md:max-w-none max-md:rounded-b-none max-md:rounded-t-2xl"
+        className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-tv-border bg-tv-app text-sm text-tv-text shadow-2xl max-md:max-w-none max-md:rounded-b-none max-md:rounded-t-2xl"
       >
         {/* Bottom-sheet drag handle (mobile only) — also a drag
             handle, same as the title bar. */}
         <div
           aria-hidden="true"
           onPointerDown={onHandlePointerDown}
-          className="sticky top-2 z-10 mx-auto mt-2 hidden h-1 w-10 shrink-0 touch-none rounded-full bg-white/25 max-md:block"
+          className="sticky top-2 z-10 mx-auto mt-2 hidden h-1 w-10 shrink-0 touch-none rounded-full bg-tv-border max-md:block"
         />
         <div
           ref={headerRef}
           onPointerDown={onHandlePointerDown}
-          className={`flex shrink-0 touch-none items-center justify-between border-b border-[#2a2e39] px-4 py-3 select-none ${
+          className={`flex shrink-0 touch-none items-center justify-between border-b border-tv-border px-4 py-3 select-none ${
             dragging ? 'cursor-grabbing' : 'cursor-grab'
           }`}
         >
-          <div className="text-base font-semibold text-white">圖表設定</div>
+          <div className="text-base font-semibold text-tv-text-strong">圖表設定</div>
           <button
             onClick={onClose}
             aria-label="關閉"
-            className="rounded px-2 py-0.5 text-lg leading-none text-[#b2b5be] hover:bg-white/10 hover:text-white"
+            className="rounded px-2 py-0.5 text-lg leading-none text-tv-text-2 hover:bg-tv-active hover:text-tv-text-strong"
           >
             ✕
           </button>
         </div>
-        <p className="shrink-0 px-4 pt-3 text-xs leading-relaxed text-[#787b86]">
+        <p className="shrink-0 px-4 pt-3 text-xs leading-relaxed text-tv-muted">
           修改即時套用在圖表上，關閉後保留；手機與桌機共用同一設定。
         </p>
 
@@ -593,7 +605,7 @@ export default function ChartAppearanceDialog({
         <div
           role="tablist"
           aria-label="設定分頁"
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-[#2a2e39] px-2 py-2 md:hidden"
+          className="flex shrink-0 gap-1 overflow-x-auto border-b border-tv-border px-2 py-2 md:hidden"
         >
           {TABS.map((t) => tabButton(t, false))}
         </div>
@@ -604,7 +616,7 @@ export default function ChartAppearanceDialog({
             role="tablist"
             aria-label="設定分頁"
             aria-orientation="vertical"
-            className="hidden w-40 shrink-0 flex-col gap-1 overflow-y-auto border-r border-[#2a2e39] p-2 md:flex"
+            className="hidden w-40 shrink-0 flex-col gap-1 overflow-y-auto border-r border-tv-border p-2 md:flex"
           >
             {TABS.map((t) => tabButton(t, true))}
           </nav>
@@ -623,7 +635,7 @@ export default function ChartAppearanceDialog({
                           candleComparePreviousClose: e.target.checked,
                         })
                       }
-                      className="accent-[#2962ff]"
+                      className="accent-tv-accent"
                     />
                     K線顏色基於前一收盤價
                   </label>
@@ -684,7 +696,7 @@ export default function ChartAppearanceDialog({
                       onChange={(e) =>
                         patch({ priceMarkHighShow: e.target.checked })
                       }
-                      className="accent-[#2962ff]"
+                      className="accent-tv-accent"
                     />
                     顯示最高價線
                   </label>
@@ -696,7 +708,7 @@ export default function ChartAppearanceDialog({
                       onChange={(e) =>
                         patch({ priceMarkLowShow: e.target.checked })
                       }
-                      className="accent-[#2962ff]"
+                      className="accent-tv-accent"
                     />
                     顯示最低價線
                   </label>
@@ -723,7 +735,7 @@ export default function ChartAppearanceDialog({
                   {draft.priceLineColorMode === 'fixed' &&
                     colorRow('priceLineColor', '固定顏色')}
                   {draft.priceLineColorMode === 'follow' && (
-                    <p className="text-xs leading-relaxed text-[#787b86]">
+                    <p className="text-xs leading-relaxed text-tv-muted">
                       跟隨最後一根 K 線的顏色（漲用漲色、跌用跌色，取自
                       K 線主體顏色；最後一根 K 變色時價格線跟著變）。
                     </p>
@@ -738,6 +750,31 @@ export default function ChartAppearanceDialog({
 
             {tab === 'layout' && (
               <div className="space-y-4">
+                <Section title="主題">
+                  <div>
+                    <label className={FIELD_LABEL}>主題</label>
+                    <select
+                      value={themePreference}
+                      data-testid="appearance-theme"
+                      onChange={(e) =>
+                        onThemePreferenceChange(
+                          e.target.value as ThemePreference,
+                        )
+                      }
+                      className={SELECT}
+                    >
+                      {THEME_PREFERENCES.map((t) => (
+                        <option key={t.value} value={t.value}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="text-xs leading-relaxed text-tv-muted">
+                    跟隨系統會依裝置的深色／淺色設定自動切換；頂欄的太陽／月亮按鈕只在深色與淺色之間快速切換。
+                  </p>
+                </Section>
+
                 <Section title="背景與格線">
                   {colorRow('background', '背景色')}
                   <label className={CHECK_ROW}>
@@ -748,7 +785,7 @@ export default function ChartAppearanceDialog({
                       onChange={(e) =>
                         patch({ gridShowH: e.target.checked })
                       }
-                      className="accent-[#2962ff]"
+                      className="accent-tv-accent"
                     />
                     顯示水平格線
                   </label>
@@ -760,7 +797,7 @@ export default function ChartAppearanceDialog({
                       onChange={(e) =>
                         patch({ gridShowV: e.target.checked })
                       }
-                      className="accent-[#2962ff]"
+                      className="accent-tv-accent"
                     />
                     顯示垂直格線
                   </label>
@@ -800,7 +837,7 @@ export default function ChartAppearanceDialog({
                       onChange={(e) =>
                         patch({ watermarkShow: e.target.checked })
                       }
-                      className="accent-[#2962ff]"
+                      className="accent-tv-accent"
                     />
                     顯示浮水印
                   </label>
@@ -826,19 +863,19 @@ export default function ChartAppearanceDialog({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#2a2e39] px-4 py-3">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-tv-border px-4 py-3">
           <button
             type="button"
             data-testid="appearance-reset"
             onClick={() => patch({ ...DEFAULT_APPEARANCE })}
-            className="rounded border border-[#2a2e39] px-3 py-2 text-sm hover:bg-white/5"
+            className="rounded border border-tv-border px-3 py-2 text-sm hover:bg-tv-hover"
           >
             重設為預設值
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="rounded bg-[#2962ff] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1e88e5]"
+            className="rounded bg-tv-accent px-4 py-2 text-sm font-semibold text-white hover:bg-tv-accent-hover"
           >
             關閉
           </button>

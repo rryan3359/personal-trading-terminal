@@ -97,6 +97,8 @@ import {
 import { addSyncAppliedListener } from '@/lib/sync-engine';
 import type { WatchlistEntry } from '@/lib/watchlists';
 import CryptoIcon from '@/components/CryptoIcon';
+import { MoonIcon, SunIcon } from '@/components/ThemeIcons';
+import type { ResolvedTheme } from '@/lib/theme';
 import { baseAssetOf } from '@/lib/crypto-icons';
 import { normalizeStockTicker } from '@/components/Watchlist';
 
@@ -337,17 +339,17 @@ function MobileSheet({
         onClick={onClose}
         aria-hidden="true"
       />
-      <div className="absolute bottom-0 left-0 right-0 max-h-[70vh] overflow-y-auto rounded-t-2xl border-t border-[#2a2e39] bg-[#000000]/80 px-4 pb-6 pt-2 backdrop-blur-xl">
+      <div className="absolute bottom-0 left-0 right-0 max-h-[70vh] overflow-y-auto rounded-t-2xl border-t border-tv-border bg-tv-app/80 px-4 pb-6 pt-2 backdrop-blur-xl">
         <div
-          className="mx-auto mb-1 h-1 w-10 rounded-full bg-[#2a2e39]"
+          className="mx-auto mb-1 h-1 w-10 rounded-full bg-tv-active"
           aria-hidden="true"
         />
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-sm font-semibold text-white">{title}</span>
+          <span className="text-sm font-semibold text-tv-text-strong">{title}</span>
           <button
             onClick={onClose}
             aria-label="關閉"
-            className="flex h-8 w-8 items-center justify-center rounded text-[#b2b5be] hover:bg-[#2a2e39] hover:text-white"
+            className="flex h-8 w-8 items-center justify-center rounded text-tv-text-2 hover:bg-tv-active hover:text-tv-text-strong"
           >
             ✕
           </button>
@@ -413,7 +415,7 @@ function CenterList({
         onClick={onClose}
         aria-hidden="true"
       />
-      <div className="relative max-h-[62vh] w-[300px] -translate-y-8 overflow-y-auto rounded-[20px] border border-[#2a2e39] bg-[#000000]/80 px-2 py-2 shadow-2xl backdrop-blur-xl">
+      <div className="relative max-h-[62vh] w-[300px] -translate-y-8 overflow-y-auto rounded-[20px] border border-tv-border bg-tv-app/80 px-2 py-2 shadow-2xl backdrop-blur-xl">
         {children}
       </div>
     </div>,
@@ -439,8 +441,8 @@ function CenterListRow({
       data-testid={testId}
       className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-[15px] ${
         selected
-          ? 'bg-[#3a3f4a] font-semibold text-white'
-          : 'font-normal text-[#d1d4dc]'
+          ? 'bg-tv-active font-semibold text-tv-text-strong'
+          : 'font-normal text-tv-text'
       }`}
     >
       {children}
@@ -835,7 +837,7 @@ function SwipePreviewList({
     <div className="pointer-events-none fixed inset-0 z-[70] flex items-center justify-center md:hidden">
       <div
         ref={cardRef}
-        className="pointer-events-none relative h-[324px] max-h-[62vh] w-[300px] -translate-y-8 overflow-hidden rounded-[20px] border border-[#2a2e39] bg-[#000000]/65 shadow-2xl backdrop-blur-xl"
+        className="pointer-events-none relative h-[324px] max-h-[62vh] w-[300px] -translate-y-8 overflow-hidden rounded-[20px] border border-tv-border bg-tv-app/65 shadow-2xl backdrop-blur-xl"
         data-testid="capsule-magnifier"
       >
         {/* Fixed highlight band: parked at the card's vertical
@@ -843,7 +845,7 @@ function SwipePreviewList({
             it. Rows are transparent so the band shows through
             behind them; the centred row's text goes white/bold. */}
         <div
-          className="pointer-events-none absolute left-2 right-2 top-1/2 z-0 h-11 -translate-y-1/2 rounded-2xl bg-[#3a3f4a]"
+          className="pointer-events-none absolute left-2 right-2 top-1/2 z-0 h-11 -translate-y-1/2 rounded-2xl bg-tv-active"
           aria-hidden="true"
         />
         <div
@@ -876,8 +878,8 @@ function SwipePreviewList({
                 data-testid={`gear-row-${item.id}`}
                 className={`flex h-11 w-full shrink-0 items-center gap-3 rounded-2xl px-3 text-[15px] ${
                   selected
-                    ? 'font-semibold text-white'
-                    : 'font-normal text-[#787b86]'
+                    ? 'font-semibold text-tv-text-strong'
+                    : 'font-normal text-tv-muted'
                 }`}
               >
                 {item.icon !== undefined &&
@@ -891,7 +893,7 @@ function SwipePreviewList({
                     />
                   ) : (
                     <span
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#2a2e39] text-xs font-bold text-white"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-tv-active text-xs font-bold text-tv-text-strong"
                       aria-hidden="true"
                     >
                       {item.icon}
@@ -931,12 +933,12 @@ function AnalysisCell({
       onClick={onClick}
       disabled={disabled}
       data-testid={testId}
-      className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[#2a2e39] bg-[#000000] px-2 py-3.5 text-[#d1d4dc] disabled:opacity-30"
+      className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-tv-border bg-tv-app px-2 py-3.5 text-tv-text disabled:opacity-30"
     >
-      <span className="text-[#b2b5be]">{icon}</span>
+      <span className="text-tv-text-2">{icon}</span>
       <span className="text-[13px] leading-tight">{label}</span>
       {sub ? (
-        <span className="text-[11px] leading-tight text-[#787b86]">
+        <span className="text-[11px] leading-tight text-tv-muted">
           {sub}
         </span>
       ) : null}
@@ -1338,7 +1340,7 @@ function usePointerSwipe(
   }, [ref, debugKey]);
 }
 
-const CAPSULE_BG = 'border border-[#2a2e39] bg-[#000000]/75 shadow-lg backdrop-blur-xl';
+const CAPSULE_BG = 'border border-tv-border bg-tv-app/75 shadow-lg backdrop-blur-xl';
 
 /**
  * Animate a capsule's text when its value changes. Swipe up slides
@@ -1405,6 +1407,8 @@ export function MobileTopBar({
   onOpenIntervalSheet,
   onLogout,
   onMinimize,
+  theme,
+  onToggleTheme,
 }: {
   symbol: string;
   interval: Interval;
@@ -1415,6 +1419,13 @@ export function MobileTopBar({
   /** Minimise the chart into the mini quote bar (the chevron's
    *  job): switch to the watchlist tab; the chart stays mounted. */
   onMinimize: () => void;
+  /** Resolved theme (dark | light): the toggle shows the sun while
+   *  dark (tap → light) and the moon while light (tap → dark) —
+   *  same rule as the desktop top bar (Ryan 2026-12-10). */
+  theme: ResolvedTheme;
+  /** Quick toggle dark ↔ light (the 'system' preference lives in
+   *  the appearance dialog). */
+  onToggleTheme: () => void;
 }) {
   return (
     <div
@@ -1438,19 +1449,19 @@ export function MobileTopBar({
             textClass="text-[11px]"
             bgColor="#2a2e39"
           />
-          <span className="text-sm font-semibold text-white">
+          <span className="text-sm font-semibold text-tv-text-strong">
             {symbol}
           </span>
         </button>
-        <span className="h-4 w-px bg-[#2a2e39]" aria-hidden="true" />
+        <span className="h-4 w-px bg-tv-active" aria-hidden="true" />
         <button
           onClick={onOpenIntervalSheet}
           aria-label={`切換週期，目前 ${INTERVAL_LABELS[interval]}`}
           data-testid="mobile-top-interval"
-          className="flex items-center gap-1.5 text-sm font-medium text-white"
+          className="flex items-center gap-1.5 text-sm font-medium text-tv-text-strong"
         >
           <span
-            className="h-2 w-2 shrink-0 rounded-full bg-[#26a69a]"
+            className="h-2 w-2 shrink-0 rounded-full bg-tv-up"
             aria-hidden="true"
           />
           {INTERVAL_LABELS[interval]}
@@ -1458,10 +1469,19 @@ export function MobileTopBar({
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <button
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? '切換為淺色主題' : '切換為深色主題'}
+          aria-label={theme === 'dark' ? '切換為淺色主題' : '切換為深色主題'}
+          data-testid="mobile-top-theme-toggle"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-tv-border bg-tv-app/90 text-tv-text-2 shadow-lg backdrop-blur hover:text-tv-text-strong"
+        >
+          {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+        </button>
+        <button
           onClick={onLogout}
           aria-label="登出"
           data-testid="mobile-top-logout"
-          className="flex h-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/90 px-2.5 text-[11px] text-[#b2b5be] shadow-lg backdrop-blur hover:text-white"
+          className="flex h-8 shrink-0 items-center justify-center rounded-full border border-tv-border bg-tv-app/90 px-2.5 text-[11px] text-tv-text-2 shadow-lg backdrop-blur hover:text-tv-text-strong"
         >
           登出
         </button>
@@ -1469,7 +1489,7 @@ export function MobileTopBar({
           onClick={onMinimize}
           aria-label="最小化"
           data-testid="mobile-top-minimize-toggle"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/90 text-[#b2b5be] shadow-lg backdrop-blur hover:text-white"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-tv-border bg-tv-app/90 text-tv-text-2 shadow-lg backdrop-blur hover:text-tv-text-strong"
         >
         <svg
           width={16}
@@ -2397,7 +2417,7 @@ export default function MobileBottomBar({
         {toast !== null &&
           createPortal(
             <div
-              className="pointer-events-none fixed bottom-24 left-1/2 z-[60] -translate-x-1/2 whitespace-nowrap rounded-full border border-[#2a2e39] bg-[#000000]/80 px-4 py-2 text-sm text-white shadow-2xl backdrop-blur-xl md:hidden"
+              className="pointer-events-none fixed bottom-24 left-1/2 z-[60] -translate-x-1/2 whitespace-nowrap rounded-full border border-tv-border bg-tv-app/80 px-4 py-2 text-sm text-tv-text-strong shadow-2xl backdrop-blur-xl md:hidden"
               data-testid="mobile-toast"
               role="status"
             >
@@ -2428,7 +2448,7 @@ export default function MobileBottomBar({
                 onClick={() => onSheetChange('symbol')}
                 aria-label={`切換標的，目前 ${symbol}（上下滑動切換）`}
                 style={{ touchAction: 'none' }}
-                className="flex h-full w-full items-center px-4 text-sm font-semibold text-white"
+                className="flex h-full w-full items-center px-4 text-sm font-semibold text-tv-text-strong"
               >
                 <span
                   ref={symbolTextRef}
@@ -2438,7 +2458,7 @@ export default function MobileBottomBar({
                 </span>
               </button>
             </div>
-            <span className="h-6 w-px shrink-0 bg-[#2a2e39]" aria-hidden="true" />
+            <span className="h-6 w-px shrink-0 bg-tv-active" aria-hidden="true" />
             <div
               ref={intervalZoneRef}
               style={{ touchAction: 'none' }}
@@ -2450,7 +2470,7 @@ export default function MobileBottomBar({
                 onClick={() => onSheetChange('interval')}
                 aria-label={`切換週期，目前 ${INTERVAL_LABELS[interval]}（上下滑動切換）`}
                 style={{ touchAction: 'none' }}
-                className="flex h-full w-full items-center justify-center text-sm font-medium text-white"
+                className="flex h-full w-full items-center justify-center text-sm font-medium text-tv-text-strong"
               >
                 <span ref={intervalTextRef} className="inline-block text-center">
                   {INTERVAL_LABELS[interval]}
@@ -2466,7 +2486,7 @@ export default function MobileBottomBar({
           title="繪圖"
           aria-label="繪圖"
           data-testid="mobile-draw-btn"
-          className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-[#b2b5be] hover:text-white ${CAPSULE_BG}`}
+          className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-tv-text-2 hover:text-tv-text-strong ${CAPSULE_BG}`}
         >
           <BrushIcon />
         </button>
@@ -2475,7 +2495,7 @@ export default function MobileBottomBar({
           title="指標"
           aria-label="指標"
           data-testid="mobile-indicators-btn"
-          className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-[15px] font-semibold italic text-[#b2b5be] hover:text-white ${CAPSULE_BG}`}
+          className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-[15px] font-semibold italic text-tv-text-2 hover:text-tv-text-strong ${CAPSULE_BG}`}
         >
           ƒx
         </button>
@@ -2484,7 +2504,7 @@ export default function MobileBottomBar({
           title="分析中心"
           aria-label="分析中心"
           data-testid="mobile-more-btn"
-          className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-[#b2b5be] hover:text-white ${CAPSULE_BG}`}
+          className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-tv-text-2 hover:text-tv-text-strong ${CAPSULE_BG}`}
         >
           <DotsIcon />
         </button>
@@ -2546,19 +2566,19 @@ export default function MobileBottomBar({
               testId={`symbol-option-stock-${t}`}
             >
               <span
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#2a2e39] text-xs font-bold text-white"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-tv-active text-xs font-bold text-tv-text-strong"
                 aria-hidden="true"
               >
                 {t.charAt(0)}
               </span>
               <span className="truncate">{t}</span>
-              <span className="ml-auto shrink-0 text-xs text-[#787b86]">
+              <span className="ml-auto shrink-0 text-xs text-tv-muted">
                 Yahoo Finance
               </span>
             </CenterListRow>
           ))}
           {watchlist.length === 0 && stockWatchlist.length === 0 && (
-            <div className="px-3 py-4 text-center text-sm text-[#787b86]">
+            <div className="px-3 py-4 text-center text-sm text-tv-muted">
               自選清單是空的
             </div>
           )}
@@ -2568,7 +2588,7 @@ export default function MobileBottomBar({
               closeSheet();
             }}
             data-testid="symbol-list-open-watchlist"
-            className="mt-1 flex w-full items-center justify-center rounded-2xl border border-[#2a2e39] px-3 py-2.5 text-sm text-[#b2b5be]"
+            className="mt-1 flex w-full items-center justify-center rounded-2xl border border-tv-border px-3 py-2.5 text-sm text-tv-text-2"
           >
             開啟完整自選清單
           </button>
@@ -2599,7 +2619,7 @@ export default function MobileBottomBar({
               <button
                 onClick={() => setIntervalManage(true)}
                 data-testid="interval-manage-btn"
-                className="mt-1 flex w-full items-center justify-center gap-2 rounded-2xl border border-[#2a2e39] px-3 py-2.5 text-sm text-[#b2b5be]"
+                className="mt-1 flex w-full items-center justify-center gap-2 rounded-2xl border border-tv-border px-3 py-2.5 text-sm text-tv-text-2"
               >
                 <StarIcon filled={false} />
                 管理收藏週期
@@ -2607,7 +2627,7 @@ export default function MobileBottomBar({
             </>
           ) : (
             <>
-              <div className="px-3 pb-1 pt-1 text-xs text-[#787b86]">
+              <div className="px-3 pb-1 pt-1 text-xs text-tv-muted">
                 點星號收藏／取消收藏；滑動與放大鏡只走收藏的週期
               </div>
               {SWIPE_INTERVALS.map((iv) => {
@@ -2625,8 +2645,8 @@ export default function MobileBottomBar({
                       data-testid={`interval-option-${iv}`}
                       className={`flex-1 py-1 text-left text-[15px] ${
                         iv === interval
-                          ? 'font-semibold text-white'
-                          : 'text-[#d1d4dc]'
+                          ? 'font-semibold text-tv-text-strong'
+                          : 'text-tv-text'
                       }`}
                     >
                       {INTERVAL_LABELS[iv]}
@@ -2649,7 +2669,7 @@ export default function MobileBottomBar({
               <button
                 onClick={() => setIntervalManage(false)}
                 data-testid="interval-manage-done"
-                className="mt-1 flex w-full items-center justify-center rounded-2xl border border-[#2a2e39] px-3 py-2.5 text-sm text-[#b2b5be]"
+                className="mt-1 flex w-full items-center justify-center rounded-2xl border border-tv-border px-3 py-2.5 text-sm text-tv-text-2"
               >
                 完成
               </button>
@@ -2671,9 +2691,9 @@ export default function MobileBottomBar({
                 key={ind.id}
                 onClick={() => onToggleIndicator(ind.id)}
                 data-testid={`indicator-option-${ind.id}`}
-                className="flex w-full items-center gap-2 border-b border-[#2a2e39] px-1 py-3 text-left text-sm text-[#d1d4dc] last:border-b-0"
+                className="flex w-full items-center gap-2 border-b border-tv-border px-1 py-3 text-left text-sm text-tv-text last:border-b-0"
               >
-                <span className="w-4 shrink-0 text-[#2962ff]">
+                <span className="w-4 shrink-0 text-tv-accent">
                   {on ? '✓' : ''}
                 </span>
                 {ind.label}
@@ -2694,19 +2714,19 @@ export default function MobileBottomBar({
               <button
                 onClick={() => setAnalysisView('main')}
                 data-testid="layouts-back"
-                className="mb-1 text-sm font-medium text-[#2962ff]"
+                className="mb-1 text-sm font-medium text-tv-accent"
               >
                 ‹ 返回分析中心
               </button>
               {layouts.length === 0 ? (
-                <div className="px-1 py-4 text-center text-sm text-[#787b86]">
+                <div className="px-1 py-4 text-center text-sm text-tv-muted">
                   尚未儲存版面，點「儲存」把目前的畫面存起來
                 </div>
               ) : (
                 layouts.map((l) => (
                   <div
                     key={l.id}
-                    className="flex items-center gap-2 border-b border-[#2a2e39] py-2 last:border-b-0"
+                    className="flex items-center gap-2 border-b border-tv-border py-2 last:border-b-0"
                   >
                     <button
                       onClick={() => {
@@ -2716,10 +2736,10 @@ export default function MobileBottomBar({
                       data-testid={`layout-open-${l.id}`}
                       className="flex-1 text-left"
                     >
-                      <div className="text-sm font-medium text-white">
+                      <div className="text-sm font-medium text-tv-text-strong">
                         {l.name}
                       </div>
-                      <div className="text-xs text-[#787b86]">
+                      <div className="text-xs text-tv-muted">
                         {l.symbol} · {INTERVAL_LABELS[l.interval]} ·{' '}
                         {l.chartType === 'area' ? '線形圖' : 'K線'}
                       </div>
@@ -2728,7 +2748,7 @@ export default function MobileBottomBar({
                       onClick={() => onDeleteLayout(l.id)}
                       aria-label={`刪除 ${l.name}`}
                       data-testid={`layout-delete-${l.id}`}
-                      className="flex h-8 w-8 items-center justify-center rounded-full text-[#787b86]"
+                      className="flex h-8 w-8 items-center justify-center rounded-full text-tv-muted"
                     >
                       ✕
                     </button>
@@ -2787,7 +2807,7 @@ export default function MobileBottomBar({
                   onClick={() => setAnalysisView('layouts')}
                 />
               </div>
-              <div className="mb-2 mt-4 text-xs font-medium text-[#787b86]">
+              <div className="mb-2 mt-4 text-xs font-medium text-tv-muted">
                 工具
               </div>
               <div className="grid grid-cols-2 gap-2">
