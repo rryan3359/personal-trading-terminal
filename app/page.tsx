@@ -1377,6 +1377,8 @@ export default function Home() {
           initial={appearance}
           onChange={setAppearance}
           onClose={() => setAppearanceDialogOpen(false)}
+          chartType={chartType}
+          onChartTypeChange={setChartType}
         />
       )}
     </div>
