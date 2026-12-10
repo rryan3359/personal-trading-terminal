@@ -141,7 +141,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   yAxisType: 'normal',
   priceMarkHighShow: false,
   priceMarkLowShow: false,
-  priceLineColorMode: 'fixed',
+  priceLineColorMode: 'follow',
   priceLineColor: '#ff9800',
   watermarkShow: false,
   watermarkText: '',
