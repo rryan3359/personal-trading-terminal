@@ -2815,6 +2815,7 @@ function darkStatsBoxFigures(
   textLines: string[],
   boxX: number,
   boxY: number,
+  textColor = '#d1d4dc',
 ): Array<Record<string, unknown>> {
   const lineH = 14;
   const padX = 8;
@@ -2836,9 +2837,74 @@ function darkStatsBoxFigures(
         text,
         baseline: 'top',
       })),
-      styles: { color: '#d1d4dc' },
+      // backgroundColor: 'transparent' is required: the built-in
+      // 'text' figure paints the text rect in the overlay's line
+      // colour when backgroundColor is unset (see gannAngleLabel
+      // below), which put a blue chip behind every stats line.
+      styles: { color: textColor, backgroundColor: 'transparent' },
     },
   ];
+}
+
+/**
+ * Label lines for the datePriceRange tool, TradingView style (Ryan
+ * 2026-12-10, screenshot): two lines, no date line.
+ * Line 1: `{diff} ({pct}%) {ticks}` — e.g.
+ * `-15,232.65 (-20.47%) -1,523,265`. The third number is the move
+ * in ticks (TV's "Change in pips"): diff / tick size, tick size =
+ * 10^-pricePrecision (the measure formula); for BTC (precision 2)
+ * that is diff x 100. Line 2: `{bars}根K棒, {days}日`
+ * (half-width comma). Bar count and days use the same conventions
+ * as rangeStatsLines (inclusive loaded-candle count; inclusive
+ * calendar days). Returns null when the points carry no data
+ * values.
+ */
+function datePriceRangeStatsLines(
+  chart: Chart,
+  overlay: Overlay,
+): string[] | null {
+  const p0 = overlay.points[0];
+  const p1 = overlay.points[1];
+  if (
+    p0?.value === undefined ||
+    p1?.value === undefined ||
+    p0?.timestamp === undefined ||
+    p1?.timestamp === undefined
+  ) {
+    return null;
+  }
+  const precision = chart.getSymbol()?.pricePrecision ?? 2;
+  const fmt = (v: number) =>
+    v.toLocaleString('en-US', {
+      minimumFractionDigits: precision,
+      maximumFractionDigits: precision,
+    });
+  const diff = p1.value - p0.value;
+  const pct = p0.value !== 0 ? (diff / p0.value) * 100 : 0;
+  const sign = diff >= 0 ? '+' : '';
+  const ticks = Math.round(diff / Math.pow(10, -precision));
+  const ticksStr =
+    ticks >= 0
+      ? `+${ticks.toLocaleString('en-US')}`
+      : ticks.toLocaleString('en-US');
+  const line1 = `${sign}${fmt(diff)} (${sign}${pct.toFixed(2)}%) ${ticksStr}`;
+  let bars: number | null = null;
+  try {
+    const data = chart.getDataList() ?? [];
+    const lo = Math.min(p0.timestamp, p1.timestamp);
+    const hi = Math.max(p0.timestamp, p1.timestamp);
+    let n = 0;
+    for (const d of data) {
+      if (d.timestamp >= lo && d.timestamp <= hi) n++;
+    }
+    bars = n > 0 ? n : null;
+  } catch {
+    bars = null;
+  }
+  const days =
+    Math.floor(Math.abs(p1.timestamp - p0.timestamp) / 86400000) + 1;
+  const line2 = bars !== null ? `${bars}根K棒, ${days}日` : `${days}日`;
+  return [line1, line2];
 }
 
 /**
@@ -2963,10 +3029,10 @@ function infoLineFigures(
 
 /**
  * Shared point figures for the Stage G range tools (priceRange /
- * dateRange / datePriceRange): a measure-style shaded rect between
+ * dateRange only since 2026-12-10 — datePriceRange has its own
+ * TV-style figures below): a measure-style shaded rect between
  * the two points plus the stats box below it (above when there is
- * no room below), left-aligned with the rect. No direction arrows:
- * TV's Date / Price Range tools show a plain shaded rect + label.
+ * no room below), left-aligned with the rect.
  */
 function rangeToolFigures(
   {
@@ -3008,6 +3074,111 @@ function rangeToolFigures(
     const boxY =
       paneH !== null && belowY + boxH > paneH ? y - 6 - boxH : belowY;
     figures.push(...darkStatsBoxFigures(textLines, x, boxY));
+  }
+  return figures;
+}
+
+/**
+ * TradingView-style figures for the datePriceRange tool (Ryan
+ * 2026-12-10, screenshot): a deep-blue translucent rect + blue
+ * border, a horizontal line through the rect's vertical middle
+ * ending in a right chevron at the right edge, a vertical line
+ * through the rect's horizontal middle ending in a down chevron
+ * at the bottom edge, and the two-line TV stats label centred
+ * below the rect (white text). The lines and chevrons are
+ * anchored to the normalised rect (min/max corners), never to
+ * the raw point order, so drawing the corners in any direction
+ * keeps the arrows pointing right / down. Chevrons are open
+ * chevrons (two strokes), TV style — not the filled triangle of
+ * the line end-markers. Fill uses the overlay's own line colour
+ * (default #2962ff) at 0.2 alpha; the cross lines are 2px.
+ */
+function datePriceRangeFigures({
+  chart,
+  coordinates,
+  bounding,
+  overlay,
+}: {
+  chart: Chart;
+  coordinates: Array<{ x: number; y: number }>;
+  bounding: Bounding;
+  overlay: Overlay;
+}): Array<Record<string, unknown>> {
+  if (coordinates.length < 2) return [];
+  const [a, b] = coordinates;
+  const color = overlay.styles?.line?.color ?? '#2962ff';
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  const width = Math.abs(b.x - a.x);
+  const height = Math.abs(b.y - a.y);
+  const midX = x + width / 2;
+  const midY = y + height / 2;
+  const rightX = x + width;
+  const botY = y + height;
+  const lineStyles = { color, size: 2, style: 'solid' };
+  // Chevron arms: 16px back along the line, 12px to each side.
+  const chevLen = 16;
+  const chevHalf = 12;
+  const figures: Array<Record<string, unknown>> = [
+    {
+      type: 'rect',
+      attrs: { x, y, width, height },
+      styles: {
+        style: 'stroke_fill',
+        color: hexToRgba(color, 0.2),
+        borderColor: color,
+        borderSize: 1,
+      },
+    },
+    // Horizontal line: left edge -> right edge (through midY).
+    {
+      type: 'line',
+      attrs: { coordinates: [{ x, y: midY }, { x: rightX, y: midY }] },
+      styles: lineStyles,
+    },
+    // Right chevron at the right edge: open '>'.
+    {
+      type: 'line',
+      attrs: {
+        coordinates: [
+          { x: rightX - chevLen, y: midY - chevHalf },
+          { x: rightX, y: midY },
+          { x: rightX - chevLen, y: midY + chevHalf },
+        ],
+      },
+      styles: lineStyles,
+    },
+    // Vertical line: top edge -> bottom edge (through midX).
+    {
+      type: 'line',
+      attrs: { coordinates: [{ x: midX, y }, { x: midX, y: botY }] },
+      styles: lineStyles,
+    },
+    // Down chevron at the bottom edge: open 'v'.
+    {
+      type: 'line',
+      attrs: {
+        coordinates: [
+          { x: midX - chevHalf, y: botY - chevLen },
+          { x: midX, y: botY },
+          { x: midX + chevHalf, y: botY - chevLen },
+        ],
+      },
+      styles: lineStyles,
+    },
+  ];
+  const textLines = datePriceRangeStatsLines(chart, overlay);
+  if (textLines !== null) {
+    const { boxW, boxH } = darkStatsBoxSize(textLines);
+    const paneH = chart.getSize('candle_pane')?.height ?? null;
+    const belowY = y + height + 8;
+    const boxY =
+      paneH !== null && belowY + boxH > paneH ? y - 8 - boxH : belowY;
+    const boxX = Math.min(
+      Math.max(midX - boxW / 2, 0),
+      Math.max(0, bounding.width - boxW),
+    );
+    figures.push(...darkStatsBoxFigures(textLines, boxX, boxY, '#ffffff'));
   }
   return figures;
 }
@@ -3354,7 +3525,7 @@ export function registerPredictionToolsOverlays(): void {
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
     createPointFigures: (params) =>
-      rangeToolFigures(params, 'datePriceRange') as never,
+      datePriceRangeFigures(params) as never,
   });
 }
 

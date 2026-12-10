@@ -214,8 +214,12 @@ export default function Home() {
   const [drawContinuous, setDrawContinuous] = useState(false);
   /** Stage D (parity pass): Zoom-in tool armed (TV magnifier).
    *  Owned by the page; Chart only reads it (via zoomArmedRef)
-   *  and reports Esc via onZoomDone. A successful zoom leaves it
-   *  armed; a tool pick, toggle or view change disarms it. */
+   *  and reports Esc via onZoomDone. The rail button was removed
+   *  2026-12-10 (Ryan), so nothing can arm it any more — the
+   *  state stays false and the drag-zoom engine in Chart is
+   *  unreachable. Wheel / pinch zoom is the chart's own
+   *  behaviour and is unaffected. Kept (not deleted) so the
+   *  tool can be restored by re-adding its button + toggle. */
   const [zoomArmed, setZoomArmed] = useState(false);
   /** Stage B (parity pass): cursor mode (Cross / Dot / Arrow /
    *  Eraser), persisted in localStorage (`ptt:cursor-mode`).
@@ -1003,14 +1007,6 @@ export default function Home() {
     [],
   );
 
-  /** Stage D: toggle the zoom tool. Arming it disarms any drawing
-   *  tool (handleToolChange(null, false)); a successful zoom does
-   *  NOT disarm it — Esc / tool pick / toggle / view change do. */
-  const toggleZoom = useCallback(() => {
-    if (!zoomArmed) handleToolChange(null, false);
-    setZoomArmed((v) => !v);
-  }, [handleToolChange, zoomArmed]);
-
   const toggleKeepDrawing = useCallback(() => {
     setKeepDrawing((v) => !v);
   }, []);
@@ -1100,8 +1096,6 @@ export default function Home() {
           getClearCounts={() =>
             chartRef.current?.getClearCounts() ?? { all: 0, interval: 0 }
           }
-          zoomArmed={zoomArmed}
-          onToggleZoom={toggleZoom}
           sheetOpen={drawingSheetOpen}
           onSheetOpenChange={setDrawingSheetOpen}
           onUndo={() => chartRef.current?.undo()}

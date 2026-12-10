@@ -67,6 +67,17 @@
  * last-used entries naming them are filtered out on load (the
  * stored values are left untouched until the next save).
  *
+ * Same treatment since 2026-12-10 (Ryan): priceRange, dateRange
+ * and measure are NOT on this toolbar either — the standalone
+ * rail Measure button is gone too, and the Shift+drag measure
+ * gesture is detached in Chart.tsx, so no new measure drawings
+ * can be started. Saved priceRange / dateRange / measure drawings
+ * still render and stay editable / deletable. The Stage D
+ * drag-to-zoom (magnifier) button was removed the same day;
+ * wheel / pinch zoom on the chart is unaffected, and the
+ * drag-zoom engine stays wired in Chart/page but can no longer
+ * be armed (its toggle is gone).
+ *
  * Undo / redo live in the top Toolbar (TradingView puts them
  * there) and in the mobile floating bar (in-bar buttons + the
  * round button below it).
@@ -159,10 +170,10 @@ const TOOL_GROUPS: Array<{
   },
   {
     title: '預測和測量',
-    ids: ['longPosition', 'shortPosition', 'priceRange', 'dateRange', 'datePriceRange', 'measure'],
+    ids: ['longPosition', 'shortPosition', 'datePriceRange'],
     sections: [
       { label: '預測', ids: ['longPosition', 'shortPosition'] },
-      { label: '測量', ids: ['priceRange', 'dateRange', 'datePriceRange', 'measure'] },
+      { label: '測量', ids: ['datePriceRange'] },
     ],
   },
   {
@@ -179,7 +190,8 @@ const TOOL_GROUPS: Array<{
 const TOOL_BY_ID = new Map(DRAWING_TOOLS.map((t) => [t.id, t]));
 
 /** Tools registered but hidden from the toolbar per Ryan's decision
- *  (removed 2026-11-25, reaffirmed 2026-11-26). They stay in
+ *  (vertical lines removed 2026-11-25, reaffirmed 2026-11-26;
+ *  priceRange / dateRange / measure removed 2026-12-10). They stay in
  *  DRAWING_TOOLS / chart-theme / Chart.tsx, so saved drawings still
  *  render and the context menu "加入垂直線" still creates them.
  *  Stored favorites / last-used entries naming them are filtered out
@@ -189,6 +201,9 @@ const TOOLBAR_HIDDEN_TOOLS: ReadonlySet<DrawingTool> = new Set([
   'verticalStraightLine',
   'verticalSegment',
   'verticalRayLine',
+  'priceRange',
+  'dateRange',
+  'measure',
 ]);
 
 /** Phase 2 Step 2 localStorage key — defined here only, never in
@@ -287,12 +302,6 @@ export interface DrawingBarProps {
   onClearScope: (scope: ClearScope) => void;
   /** Stage C: drawing counts for the clear flyout's confirm text. */
   getClearCounts: () => { all: number; interval: number };
-  /** Stage D (parity pass): Zoom-in tool armed (TV magnifier),
-   *  owned by the page. */
-  zoomArmed?: boolean;
-  /** Stage D: toggle the zoom tool (arms it + disarms any drawing
-   *  tool, or disarms it). */
-  onToggleZoom?: () => void;
   /** Mobile full-tools sheet, controlled mode: when given, the sheet
    *  opens/closes from this value (page.tsx wires the bottom-bar
    *  pen button to it); when omitted, the internal state below is
@@ -702,8 +711,13 @@ function ToolIcon({ tool }: { tool: DrawingTool }) {
     case 'datePriceRange':
       return (
         <svg {...ICON_PROPS}>
-          <rect x="3.5" y="5" width="13" height="10" />
-          <line x1="3.5" y1="13" x2="16.5" y2="7" />
+          <rect x="3.5" y="4" width="13" height="11" />
+          <line x1="3.5" y1="9.5" x2="16.5" y2="9.5" />
+          <line x1="14.5" y1="7.5" x2="16.5" y2="9.5" />
+          <line x1="14.5" y1="11.5" x2="16.5" y2="9.5" />
+          <line x1="10" y1="4" x2="10" y2="15" />
+          <line x1="8" y1="13" x2="10" y2="15" />
+          <line x1="12" y1="13" x2="10" y2="15" />
         </svg>
       );
     case 'ellipse':
@@ -837,17 +851,6 @@ function LockAllIcon() {
     <svg {...ICON_PROPS}>
       <rect x="4.5" y="9" width="11" height="7.5" rx="1.5" />
       <path d="M7 9V6.5a3 3 0 0 1 6 0V9" />
-    </svg>
-  );
-}
-
-/** Magnifier (Stage D: Zoom-in tool toggle). Same 20x20 stroke
- *  style as the other bar icons. */
-function ZoomIcon() {
-  return (
-    <svg {...ICON_PROPS}>
-      <circle cx="9" cy="9" r="5.5" />
-      <path d="M13.2 13.2L17.5 17.5" />
     </svg>
   );
 }
@@ -1604,8 +1607,6 @@ export default function DrawingBar({
   onToggleLockAll,
   onClearScope,
   getClearCounts,
-  zoomArmed = false,
-  onToggleZoom,
   sheetOpen: sheetOpenProp,
   onSheetOpenChange,
   onUndo,
@@ -2215,42 +2216,9 @@ export default function DrawingBar({
             </div>
           );
         })}
-        <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
-        {/* TV 測量 (standalone — arms the measure tool; the
-            ranges live in the 預測和測量 flyout's 測量 section). */}
-        <button
-          title="量測（拖曳量測價格／時間距離）"
-          aria-label="量測"
-          aria-pressed={activeTool === 'measure'}
-          data-testid="desktop-rail-measure"
-          onClick={(e) => handleSelect('measure', e.shiftKey)}
-          onDoubleClick={() => handleSelect('measure', true)}
-          className={`${FLOAT_BUTTON_BASE} ${
-            activeTool === 'measure' ? 'bg-[#2a2e39] text-[#2962ff]' : ''
-          }`}
-        >
-          {activeTool === 'measure' && <ActiveBar />}
-          <ToolIcon tool="measure" />
-        </button>
-        {/* Stage D: Zoom-in tool (TV magnifier, 放大). Arms the
-            drag-to-zoom tool; stays armed after a zoom, Esc / tool
-            pick / toggle disarms. Moved here from the pinned bottom
-            (TV puts it right after Measure). */}
-        <button
-          onClick={onToggleZoom}
-          title={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
-          aria-label={zoomArmed ? '關閉縮放工具' : '縮放工具（拖曳矩形縮放）'}
-          aria-pressed={zoomArmed}
-          data-testid="desktop-rail-zoom"
-          className={`${FLOAT_BUTTON_BASE} ${
-            zoomArmed ? 'bg-[#2a2e39] text-[#2962ff]' : ''
-          }`}
-        >
-          <ZoomIcon />
-        </button>
       </div>
       {/* Pinned bottom: magnet / Keep drawing / hide-all /
-          lock-all / zoom / clear + the round undo button (TV
+          lock-all / clear + the round undo button (TV
           f_001). Disabled until page.tsx wires onUndo + canUndo. */}
       <div className="flex shrink-0 flex-col items-center gap-0.5 border-t border-[#2a2e39] py-1">
         <button
@@ -2460,7 +2428,7 @@ export default function DrawingBar({
         (defaults when nothing is starred yet); drag from anywhere
         on the bar (2026-12-03), position persists in localStorage.
         The cursor button exits drawing mode; ⋯ opens the full tool sheet. Magnet +
-        in-bar undo/redo sit in the bar (Keep drawing and zoom live
+        in-bar undo/redo sit in the bar (Keep drawing lives
         on the desktop bar only). Undo/redo live in the bar; no round
         button below the bar (removed 2026-12-01 — the in-bar undo
         made it redundant). The ⋯ sheet's existing undo is

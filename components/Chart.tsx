@@ -138,7 +138,6 @@ import {
   isConstrainableTool,
   isShapeConstrainableTool,
 } from '@/lib/drawing-shift-constrain';
-import { attachShiftMeasureGesture } from '@/lib/drawing-shift-measure';
 import {
   attachPressDragDraw,
   driveCurrentDrawPreview,
@@ -2782,29 +2781,11 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     return controlDir ?? lineDir;
   };
 
-  // Stage A (parity pass): Shift+click-drag from cursor mode starts
-  // the measure tool (TV). The gesture arms the measure synchronously
-  // on the press (capture phase, before the library's own press
-  // handling), so the in-progress press starts the measure draw
-  // instead of a chart pan; the engine's chart-pan tracker cancels on the
-  // first move (mode is Drawing by then).
-  useEffect(() => {
-    return attachShiftMeasureGesture({
-      getChart: () => engineRef.current?.getChart() ?? null,
-      getContainer: () => containerRef.current,
-      getMode: () => modeRef.current,
-      getActiveTool: () => activeToolRef.current,
-      getDrawingId: () => drawingController.getDrawingId(),
-      isDialogOpen: () => dialogOpenRef.current,
-      isNearOverlay: (x, y) => nearestOverlayAt(x, y, 6) !== null,
-      armMeasure: () => drawingController.armOverlay('measure'),
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   // G1 (Phase A): press-drag drawing — press and drag to draw a
-  // rectangle, release to complete (TV). Same attach-once capture
-  // pattern as the Shift measure gesture above.
+  // rectangle, release to complete (TV). Attach-once capture
+  // pattern (the Shift+drag measure gesture that used to sit
+  // above this was detached 2026-12-10 when Ryan removed the
+  // measure tool from the toolbar).
   useEffect(() => {
     return attachPressDragDraw({
       getChart: () => engineRef.current?.getChart() ?? null,

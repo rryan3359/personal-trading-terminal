@@ -190,8 +190,7 @@ export function applyZoomToRect(
 }
 
 // ---------------------------------------------------------------------
-// Drag gesture (window capture, same pattern as Stage A's
-// attachShiftMeasureGesture). Attached once; the press is only
+// Drag gesture (window capture, attach-once pattern). Attached once; the press is only
 // intercepted while zoom is armed, only when it starts on the chart
 // canvas itself (inside the container), and only for the primary
 // button. The press never reaches the library, so no pan, no overlay
