@@ -127,6 +127,14 @@ export interface ChartEngineOptions {
   crosshair: CrosshairController;
   onLastTick?: (atMs: number) => void;
   onConnectionStatus?: (status: BinanceSocketStatus) => void;
+  /**
+   * OKX chart transport ('ws' while the OKX candle socket is live,
+   * 'rest' while the 5s REST poll is serving, null when not on OKX).
+   * The status bar uses it so the OKX label says "OKX WS" only when
+   * data actually flows over the socket — the label used to be a
+   * hardcoded "OKX 輪詢" regardless of transport (2026-12-10).
+   */
+  onOkxTransport?: (transport: 'ws' | 'rest' | null) => void;
   /** Report an init-load failure (null clears it). Chart owns the banner state. */
   onLoadError: (message: string | null) => void;
   /** Last loaded / live candle for the legend. */
@@ -1842,6 +1850,7 @@ export function createChartEngine(
     }
     okxSubscription = null;
     oldSocket?.disconnect();
+    opts.onOkxTransport?.(null);
   };
   const startRestPoll = () => {
     clearRestPoll();
@@ -2229,6 +2238,7 @@ export function createChartEngine(
         const bar = OKX_BAR[opts.getInterval()];
         if (!instId || !bar) {
           restPollSubscribed = true;
+          opts.onOkxTransport?.('rest');
           if (chartVisible && opts.getChartVisible()) startRestPoll();
           return;
         }
@@ -2265,9 +2275,11 @@ export function createChartEngine(
           opts.onConnectionStatus?.(status);
           if (status === 'live') {
             restPollSubscribed = false;
+            opts.onOkxTransport?.('ws');
             clearRestPoll();
           } else {
             restPollSubscribed = true;
+            opts.onOkxTransport?.('rest');
             if (chartVisible && opts.getChartVisible()) startRestPoll();
           }
         });

@@ -244,6 +244,9 @@ export default function Home() {
   const [activeRange, setActiveRange] = useState<RangeId | null>(null);
   const [connectionStatus, setConnectionStatus] =
     useState<BinanceSocketStatus>('closed');
+  /** OKX chart transport for the status bar label ('ws' / 'rest' /
+   *  null). Reported by the chart engine's OKX branch. */
+  const [okxTransport, setOkxTransport] = useState<'ws' | 'rest' | null>(null);
   /** Wall-clock ms of the last live tick (status bar), or null yet. */
   const [lastTickAt, setLastTickAt] = useState<number | null>(null);
   /** Cross-device sync status (status bar indicator). Sync is
@@ -1135,6 +1138,7 @@ export default function Home() {
               onResetView={() => setActiveRange('1M')}
               onConnectionStatus={setConnectionStatus}
               onLastTick={setLastTickAt}
+              onOkxTransport={setOkxTransport}
               continuousDraw={drawContinuous || keepDrawing}
               onHistoryChange={handleHistoryChange}
               onCycleSymbol={cycleSymbol}
@@ -1183,6 +1187,7 @@ export default function Home() {
             interval={interval}
             connectionStatus={connectionStatus}
             lastTickAt={lastTickAt}
+            okxTransport={okxTransport}
             syncStatus={syncStatus}
           />
           </div>

@@ -1,10 +1,19 @@
 /**
  * Browser-side Binance WebSocket client for live kline updates.
  *
- * Connects directly from the browser to Binance's public stream
- * (wss://stream.binance.com:9443) — no backend involved, because Vercel
- * cannot hold long-lived connections. No API key is needed for public
- * market-data streams.
+ * Connects directly from the browser to Binance's public market-data
+ * stream — no backend involved, because Vercel cannot hold long-lived
+ * connections. No API key is needed for public market-data streams.
+ *
+ * Endpoint: wss://data-stream.binance.vision:9443 (Binance's
+ * market-data-only WS base; same streams as stream.binance.com).
+ * stream.binance.com:9443 is NOT used: it returns HTTP 451
+ * (Unavailable For Legal Reasons) from geo-restricted networks —
+ * verified 2026-12-10 from the VM egress (both /ws and /stream
+ * handshakes) and observed failing the same way in the cloud test
+ * browser, while data-stream.binance.vision handshakes 101 and
+ * streams. This mirrors the REST side, which already uses
+ * data-api.binance.vision for the same reason.
  *
  * Behaviour:
  * - Subscribes to `<symbol>@kline_<interval>` (lower-case symbol).
@@ -18,7 +27,7 @@
 import type { Interval, Kline } from '../types';
 
 export const BINANCE_WS_BASE =
-  process.env.NEXT_PUBLIC_BINANCE_WS_BASE ?? 'wss://stream.binance.com:9443';
+  process.env.NEXT_PUBLIC_BINANCE_WS_BASE ?? 'wss://data-stream.binance.vision:9443';
 
 export type BinanceSocketStatus =
   | 'connecting'

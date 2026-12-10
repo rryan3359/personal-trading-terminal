@@ -8,8 +8,11 @@
  *           Yahoo views read "Yahoo Finance" instead of "Binance")
  *   Middle: browser timezone + local clock, and a UTC clock
  *   Right:  data source + connection status + last tick time
- *           ("Binance WS" for Binance, "Yahoo 輪詢" for Yahoo — the
- *           status text itself is source-agnostic)
+ *           ("Binance WS" for Binance, "Yahoo 輪詢" for Yahoo, and
+ *           for OKX "OKX WS" while its candle socket is live,
+ *           "OKX 輪詢" while the REST fallback is serving — the
+ *           transport comes from the chart engine via okxTransport,
+ *           because a hardcoded label hid whether OKX was on WS.)
  *
  * The clock here is the single clock of the bottom area: the old
  * RangeBar clock was removed and merged into this bar (one interval,
@@ -34,6 +37,10 @@ export interface StatusBarProps {
   connectionStatus: BinanceSocketStatus;
   /** Wall-clock ms of the last live tick, or null before the first tick. */
   lastTickAt: number | null;
+  /** OKX chart transport, reported by the chart engine ('ws' while
+   *  the OKX candle socket is live, 'rest' while the REST fallback
+   *  is serving, null when not on OKX). Only the OKX label uses it. */
+  okxTransport?: 'ws' | 'rest' | null;
   /** Cross-device sync status. Absent / 'off' = sync not configured:
    *  nothing is shown (the app is local-only then). */
   syncStatus?: SyncStatusInfo;
@@ -55,6 +62,7 @@ export default function StatusBar({
   interval,
   connectionStatus,
   lastTickAt,
+  okxTransport,
   syncStatus,
 }: StatusBarProps) {
   const [now, setNow] = useState<Date | null>(null);
@@ -129,7 +137,7 @@ export default function StatusBar({
                 : '同步失敗'}
           </span>
         )}
-        <span>{source === 'yahoo' ? 'Yahoo 輪詢' : source === 'okx' ? 'OKX 輪詢' : 'Binance WS'}</span>
+        <span>{source === 'yahoo' ? 'Yahoo 輪詢' : source === 'okx' ? (okxTransport === 'ws' ? 'OKX WS' : 'OKX 輪詢') : 'Binance WS'}</span>
         <span className={`h-2 w-2 rounded-full ${status.dot}`} />
         <span>{status.text}</span>
         <span className="hidden font-mono tabular-nums sm:inline">最後 tick {lastTickText}</span>

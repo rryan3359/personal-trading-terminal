@@ -284,6 +284,12 @@ export interface ChartProps {
   onResetView?: () => void;
   onConnectionStatus?: (status: BinanceSocketStatus) => void;
   /**
+   * OKX chart transport for the status bar label ('ws' / 'rest' /
+   * null). Mirrors onConnectionStatus — Chart forwards it to the
+   * engine, the engine reports it from the OKX branch.
+   */
+  onOkxTransport?: (transport: 'ws' | 'rest' | null) => void;
+  /**
    * Called when a live tick arrives (throttled to at most once per
    * second inside Chart): the page shows it as the last-tick time in
    * the status bar. Never called while the socket is down.
@@ -427,6 +433,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     onResetView,
     onConnectionStatus,
     onLastTick,
+    onOkxTransport,
     continuousDraw = false,
     onHistoryChange,
     zoomArmed = false,
@@ -465,6 +472,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const globalDrawingRef = useRef(globalDrawing);
   const onConnectionStatusRef = useRef(onConnectionStatus);
   const onLastTickRef = useRef(onLastTick);
+  const onOkxTransportRef = useRef(onOkxTransport);
   const activeToolRef = useRef(activeTool);
   const continuousDrawRef = useRef(continuousDraw);
   const onHistoryChangeRef = useRef(onHistoryChange);
@@ -499,6 +507,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   globalDrawingRef.current = globalDrawing;
   onConnectionStatusRef.current = onConnectionStatus;
   onLastTickRef.current = onLastTick;
+  onOkxTransportRef.current = onOkxTransport;
   activeToolRef.current = activeTool;
   continuousDrawRef.current = continuousDraw;
   onHistoryChangeRef.current = onHistoryChange;
@@ -1344,6 +1353,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       crosshair,
       onLastTick: (atMs) => onLastTickRef.current?.(atMs),
       onConnectionStatus: (status) => onConnectionStatusRef.current?.(status),
+      onOkxTransport: (t) => onOkxTransportRef.current?.(t),
       onLoadError: setLoadError,
       onLastKline: setLastKline,
       onReplayState: (s) => {

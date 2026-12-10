@@ -7,7 +7,9 @@
  * api.binance.com — is reachable from regions where api.binance.com returns
  * HTTP 451 "Service unavailable from a restricted location".
  *
- * WebSocket base lives in lib/ws/binance.ts (wss://stream.binance.com:9443).
+ * WebSocket base lives in lib/ws/binance.ts
+ * (wss://data-stream.binance.vision:9443) — the market-data-only WS
+ * host, same 451 reason as the REST base above.
  *
  * Phase 2 change: the fetch logic is unchanged (same URL, same params,
  * same values), but it now runs through the provider contract —
