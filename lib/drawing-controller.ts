@@ -1204,6 +1204,44 @@ export function createDrawingController(
     return typeof first?.value === 'number' ? first.value : null;
   };
 
+  /** Raw (bar-snapped) timestamp at a pane point, the time-side
+   * mirror of pixelToValue. Null when the conversion yields no
+   * numeric timestamp. */
+  const pixelToTimestamp = (
+    chart: Chart,
+    pt: { x: number; y: number },
+  ): number | null => {
+    const raw = chart.convertFromPixel([{ x: pt.x, y: pt.y }]);
+    const first = Array.isArray(raw) ? raw[0] : raw;
+    return typeof first?.timestamp === 'number' ? first.timestamp : null;
+  };
+
+  /**
+   * Release cursor timestamp for a rectangle point drag, from the
+   * raw press -> release pixel delta — the time-side mirror of the
+   * compensation's `beforePt.value + dValue`. The dragged control's
+   * LIVE timestamp must NOT be used here: after a flip the stored
+   * control has re-seated onto the opposite edge, so the live
+   * timestamp is the opposite edge and the commit collapses to
+   * zero width (rect-flip-clean, 2026-12-10 probe: every
+   * horizontal / diagonal flip committed w=0, vertical flips were
+   * unaffected because their value already came from the raw
+   * delta). Null when any input is missing or unconvertible, in
+   * which case the caller keeps today's behaviour (no correction).
+   */
+  const rectangleDragCursorTimestamp = (
+    chart: Chart,
+    beforeTimestamp: number | undefined,
+    pressRaw: { x: number; y: number },
+    releaseRaw: { x: number; y: number },
+  ): number | null => {
+    if (beforeTimestamp === undefined) return null;
+    const pressTs = pixelToTimestamp(chart, pressRaw);
+    const releaseTs = pixelToTimestamp(chart, releaseRaw);
+    if (pressTs === null || releaseTs === null) return null;
+    return beforeTimestamp + (releaseTs - pressTs);
+  };
+
   /**
    * Item 4: whole-drag release-error compensation. The library
    * translated the points by (raw release value - SNAPPED press
@@ -1309,21 +1347,30 @@ export function createDrawingController(
       before.points as Array<{ timestamp: number; value: number }>,
     );
     if (beforePts.length < 2) return false;
-    const livePt = rectangleControlPoint(
-      live.points as Array<{ timestamp: number; value: number }>,
-      pointIndex,
-    );
     const beforePt = rectangleControlPoint(beforePts, pointIndex);
     if (
-      livePt === null ||
       beforePt === null ||
-      livePt.timestamp === undefined ||
+      beforePt.timestamp === undefined ||
       beforePt.value === undefined
     ) {
       return false;
     }
+    // The release cursor timestamp comes from the raw press ->
+    // release delta (rectangleDragCursorTimestamp), NOT from the
+    // live dragged control: after a flip the stored control is the
+    // opposite edge, so the live timestamp would collapse the box
+    // to zero width. The value side already worked this way
+    // (beforePt.value + dValue), which is why vertical flips
+    // committed correctly while horizontal ones did not.
+    const cursorTs = rectangleDragCursorTimestamp(
+      chart,
+      beforePt.timestamp,
+      pressRaw,
+      releaseRaw,
+    );
+    if (cursorTs === null) return false;
     const next = computeRectanglePoints(beforePts, pointIndex, {
-      timestamp: livePt.timestamp,
+      timestamp: cursorTs,
       value: beforePt.value + dValue,
     });
     const livePts = live.points;
@@ -1348,8 +1395,12 @@ export function createDrawingController(
    * so preview and commit agree) but the dragged control's value
    * is the release snap target (an OHLC) instead of the snapshot
    * value + the raw press -> release delta. The control's
-   * timestamp is the live one (already bar-snapped by the drag);
-   * only the value is snapped. A midpoint's unused axis is ignored
+   * timestamp comes from the raw press -> release delta
+   * (rectangleDragCursorTimestamp), NOT the live dragged control:
+   * after a flip the stored control is the opposite edge, so the
+   * live timestamp would collapse the box to zero width — same
+   * defect as the compensation (rect-flip-clean, 2026-12-10).
+   * Only the value is snapped. A midpoint's unused axis is ignored
    * by computeRectanglePoints, same as the compensation.
    */
   const applyRectanglePointDragSnap = (
@@ -1358,6 +1409,8 @@ export function createDrawingController(
     snapshot: SavedOverlay[] | null,
     pointIndex: number,
     ohlc: number,
+    pressRaw: { x: number; y: number },
+    releaseRaw: { x: number; y: number },
   ): boolean => {
     if (snapshot === null) return false;
     const before = snapshot.find((o) => o.id === overlay.id);
@@ -1368,13 +1421,19 @@ export function createDrawingController(
       before.points as Array<{ timestamp: number; value: number }>,
     );
     if (beforePts.length < 2) return false;
-    const livePt = rectangleControlPoint(
-      live.points as Array<{ timestamp: number; value: number }>,
-      pointIndex,
+    const beforePt = rectangleControlPoint(beforePts, pointIndex);
+    if (beforePt === null || beforePt.timestamp === undefined) {
+      return false;
+    }
+    const cursorTs = rectangleDragCursorTimestamp(
+      chart,
+      beforePt.timestamp,
+      pressRaw,
+      releaseRaw,
     );
-    if (livePt === null || livePt.timestamp === undefined) return false;
+    if (cursorTs === null) return false;
     const next = computeRectanglePoints(beforePts, pointIndex, {
-      timestamp: livePt.timestamp,
+      timestamp: cursorTs,
       value: ohlc,
     });
     const livePts = live.points;
@@ -3780,13 +3839,19 @@ export function createDrawingController(
         ) {
           const target = dragMagnetReleaseTarget(e.chart, e.x, e.y);
           if (target !== null) {
-            if (saved.name === 'rectangle' && rectDragPointIndex !== null) {
+            if (
+              saved.name === 'rectangle' &&
+              rectDragPointIndex !== null &&
+              pressRaw !== undefined
+            ) {
               releaseSnapped = applyRectanglePointDragSnap(
                 e.chart,
                 e.overlay,
                 snapshot,
                 rectDragPointIndex,
                 target.ohlc,
+                pressRaw,
+                { x: e.x, y: e.y },
               );
             } else {
               const key = e.figure?.key;

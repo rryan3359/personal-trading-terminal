@@ -397,6 +397,13 @@ export function registerRectangleOverlay(): void {
       // the coordinates from the updated points so THIS render
       // already draws the draft.
       let effectiveCoords = coordinates;
+      // Live cursor data coords during a point drag (Step 0). The
+      // stored control index re-seats onto the opposite edge after
+      // a flip, so the drag guide lines below must anchor to the
+      // cursor — the point on the dragged edge — not to the stored
+      // control's pixel. Null outside a point drag; the guides
+      // fall back to the control pixel.
+      let dragCursor: { timestamp: number; value: number } | null = null;
       // Eight control-point pixels from a coordinate array (stored
       // 0..5 + derived corners 6/7) — shared by the point figures
       // and the drag guide lines, so both always agree on the draft
@@ -556,6 +563,10 @@ export function registerRectangleOverlay(): void {
               )
             : null;
         if (start !== undefined && liveCursor !== null) {
+          // Keep the cursor for the drag guide lines below: after
+          // a flip the stored control below is the opposite edge,
+          // but liveCursor is still the point on the dragged edge.
+          dragCursor = liveCursor;
           const next = computeRectanglePoints(
             start,
             rectangleDraggingPoint,
@@ -702,7 +713,33 @@ export function registerRectangleOverlay(): void {
         rectangleDraggingPoint <= 7
       ) {
         const dp = rectangleDraggingPoint;
-        const dragPos = controlPixelPositions(effectiveCoords)[dp];
+        // Guide anchor: the cursor's pixel, not the stored
+        // control's. After a flip the stored control has re-seated
+        // onto the opposite edge, so its pixel would anchor the
+        // guides to the far edge while the hand is on the near one.
+        // The live cursor (Step 0) sits on the dragged edge in
+        // every frame — the box corner / edge IS the cursor, so
+        // this matches the control pixel exactly before a flip. A
+        // horizontal-only drag (3/5) keeps the vertical guide's
+        // start at the edge midpoint, as before: the cursor's y is
+        // free there and must not move the guide's start point.
+        let dragPos = controlPixelPositions(effectiveCoords)[dp];
+        if (dragCursor !== null) {
+          const raw = chart.convertToPixel([dragCursor]);
+          const c = Array.isArray(raw) ? raw[0] : raw;
+          if (
+            c !== undefined &&
+            typeof c.x === 'number' &&
+            typeof c.y === 'number' &&
+            Number.isFinite(c.x) &&
+            Number.isFinite(c.y)
+          ) {
+            dragPos = {
+              x: c.x,
+              y: dp === 3 || dp === 5 ? y + height / 2 : c.y,
+            };
+          }
+        }
         if (dragPos !== null) {
           if (
             (dp === 2 ||
