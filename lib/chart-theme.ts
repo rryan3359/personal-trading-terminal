@@ -3194,7 +3194,8 @@ function rangeToolFigures(
  * keeps the arrows pointing right / down. Chevrons are open
  * chevrons (two strokes), TV style — not the filled triangle of
  * the line end-markers. Fill uses the overlay's own line colour
- * (default #2962ff) at 0.2 alpha; the cross lines are 2px.
+ * (default #2962ff) at 0.2 alpha; the cross lines are 1px (all
+ * tools' drawn lines default to 1px, Ryan 2026-12-10).
  */
 function datePriceRangeFigures({
   chart,
@@ -3218,7 +3219,7 @@ function datePriceRangeFigures({
   const midY = y + height / 2;
   const rightX = x + width;
   const botY = y + height;
-  const lineStyles = { color, size: 2, style: 'solid' };
+  const lineStyles = { color, size: 1, style: 'solid' };
   // Chevron arms: 16px back along the line, 12px to each side.
   const chevLen = 16;
   const chevHalf = 12;
@@ -3918,7 +3919,7 @@ export function registerMeasureOverlay(): void {
               { x: cx, y: y + height },
             ],
           },
-          styles: { color, size: 2, style: 'solid' },
+          styles: { color, size: 1, style: 'solid' },
         });
         const down = diff < 0;
         const hy = down ? y + height : y;
@@ -3944,7 +3945,7 @@ export function registerMeasureOverlay(): void {
               { x: x + width, y: cy },
             ],
           },
-          styles: { color, size: 2, style: 'solid' },
+          styles: { color, size: 1, style: 'solid' },
         });
         const right = p1.timestamp > p0.timestamp;
         const hx = right ? x + width : x;
