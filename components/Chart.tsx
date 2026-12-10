@@ -375,6 +375,18 @@ const TOUCH_KEEP_RADIUS_PX = 6;
  */
 const TOUCH_TAP_MAX_MOVE_PX = 20;
 /**
+ * Touch crosshair long-press (2026-12-10, Ryan: "按著一秒半在
+ * 顯示出來 不然有點煩"). With no tool armed, a touch press no
+ * longer shows the crosshair at once: the finger must hold still
+ * for this long before it appears. A tap or a pan (move past the
+ * drift allowance below, or release) never shows it. Tool-armed
+ * tap-to-place is untouched (crosshair shows immediately on arm).
+ */
+const TOUCH_CROSSHAIR_LONG_PRESS_MS = 1500;
+/** Max finger drift (px) from the press point while waiting for
+ *  the long-press; past this the press is a pan, not a hold. */
+const TOUCH_LONG_PRESS_MAX_MOVE_PX = 10;
+/**
  * SelectedOverlayState lives in lib/drawing-controller.ts (Phase 3
  * Step 7); re-exported here so existing importers keep working.
  */
@@ -571,6 +583,18 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const touchFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  /** Pending touch-crosshair long-press timer (one at most);
+   *  cleared on unmount, release, cancel, pinch, and tool arm. */
+  const touchLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  /** Cancel a pending touch-crosshair long-press, if any. */
+  const cancelTouchLongPress = (): void => {
+    if (touchLongPressTimerRef.current) {
+      clearTimeout(touchLongPressTimerRef.current);
+      touchLongPressTimerRef.current = null;
+    }
+  };
   /**
    * Overlay id selected when the current touch press began
    * (captured in onContainerPointerDown, before the library's tap
@@ -834,6 +858,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       }
       if (tapHintRefreshTimerRef.current) {
         clearTimeout(tapHintRefreshTimerRef.current);
+      }
+      if (touchLongPressTimerRef.current) {
+        clearTimeout(touchLongPressTimerRef.current);
       }
     },
     [],
@@ -1757,6 +1784,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   // ---- drawing tool arming ---------------------------------------------
 
   useEffect(() => {
+    // A tool change owns the crosshair from here on (persistent
+    // on arm, hidden on disarm): a pending long-press must not
+    // fire behind it.
+    cancelTouchLongPress();
     const chart = engineRef.current?.getChart() ?? null;
     if (!chart) return;
     if (!activeTool) {
@@ -2516,10 +2547,29 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         touchPointerIdsRef.current.has(e.pointerId) &&
         touchPointerIdsRef.current.size === 1
       ) {
-        publishTouchHover(
-          touchCrosshairRef.current?.move(e.clientX, e.clientY) ?? null,
-        );
         lastTouchClientRef.current = { x: e.clientX, y: e.clientY };
+        if (touchLongPressTimerRef.current) {
+          // Long-press pending (no tool armed): drifting past
+          // the hold allowance means a pan, not a hold — cancel
+          // so the crosshair never appears for this press.
+          const start = touchTapStartRef.current;
+          if (
+            start &&
+            Math.hypot(e.clientX - start.x, e.clientY - start.y) >
+              TOUCH_LONG_PRESS_MAX_MOVE_PX
+          ) {
+            cancelTouchLongPress();
+          }
+        } else if (
+          touchCrosshairRef.current?.isVisible() ||
+          shouldKeepTouchCrosshair()
+        ) {
+          // Long-press already fired, or a tool/draw owns the
+          // crosshair (TV tap-to-place): follow the finger.
+          publishTouchHover(
+            touchCrosshairRef.current?.move(e.clientX, e.clientY) ?? null,
+          );
+        }
         // TV tap-to-place: the in-progress preview follows the
         // crosshair from the first pixel of the touch, so the
         // preview line is visible while aiming (not only past the
@@ -2955,16 +3005,43 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       // this tap started from.
       touchTapSelectedRef.current =
         drawingController.getSelected()?.id ?? null;
-      // Touch crosshair (2026-12-09): show it at the press point
+      // Touch crosshair (2026-12-09): with a tool armed or a draw
+      // in progress (TV tap-to-place) it shows at the press point
       // immediately — the finger is already aiming, and the
       // crosshair is what makes a tap-tap second point aimable
-      // instead of blind. A second finger (pinch) hides it.
+      // instead of blind. With no tool, it is a long-press
+      // (2026-12-10): the crosshair only appears after holding
+      // still for 1.5s — a tap or a pan never shows it (Ryan:
+      // it popping up on every touch is annoying). A second
+      // finger (pinch) hides it and cancels the wait.
       touchPointerIdsRef.current.add(e.pointerId);
       if (touchPointerIdsRef.current.size === 1) {
-        publishTouchHover(
-          touchCrosshairRef.current?.move(e.clientX, e.clientY) ?? null,
-        );
         lastTouchClientRef.current = { x: e.clientX, y: e.clientY };
+        if (shouldKeepTouchCrosshair()) {
+          publishTouchHover(
+            touchCrosshairRef.current?.move(e.clientX, e.clientY) ?? null,
+          );
+        } else {
+          cancelTouchLongPress();
+          const px = e.clientX;
+          const py = e.clientY;
+          touchLongPressTimerRef.current = setTimeout(() => {
+            touchLongPressTimerRef.current = null;
+            // Still a single held finger and still no tool/draw:
+            // show at the latest finger position (it may have
+            // drifted inside the hold allowance).
+            if (
+              touchPointerIdsRef.current.size !== 1 ||
+              shouldKeepTouchCrosshair()
+            ) {
+              return;
+            }
+            const last = lastTouchClientRef.current ?? { x: px, y: py };
+            publishTouchHover(
+              touchCrosshairRef.current?.move(last.x, last.y) ?? null,
+            );
+          }, TOUCH_CROSSHAIR_LONG_PRESS_MS);
+        }
         // TV tap-to-place: the in-progress preview jumps to the
         // touch point at once (a press point has no hover behind
         // it, so the magnet gate enters here) — the preview line
@@ -2972,6 +3049,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         driveDrawPreviewTo(e.clientX, e.clientY);
         refreshTapHint();
       } else {
+        cancelTouchLongPress();
         touchCrosshairRef.current?.hide();
       }
       return;
@@ -2997,6 +3075,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     // no tool and no draw does it go away on release, as before.
     // (The library's own frozen crosshair stays either way.)
     if (e.pointerType === 'touch') {
+      cancelTouchLongPress();
       touchPointerIdsRef.current.delete(e.pointerId);
       if (touchPointerIdsRef.current.size === 0) {
         if (!shouldKeepTouchCrosshair()) {
@@ -3121,6 +3200,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     e: ReactPointerEvent<HTMLDivElement>,
   ) => {
     if (e.pointerType !== 'touch') return;
+    cancelTouchLongPress();
     touchPointerIdsRef.current.delete(e.pointerId);
     if (touchPointerIdsRef.current.size === 0) {
       if (!shouldKeepTouchCrosshair()) {
