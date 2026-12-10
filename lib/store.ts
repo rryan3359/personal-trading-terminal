@@ -226,12 +226,15 @@ export function newOverlayId(): string {
   }
 }
 
-/** Magnet (snap-to-price) mode for drawing tools. */
-export type MagnetMode = 'off' | 'weak' | 'strong';
+/** Magnet (snap-to-price) mode for drawing tools. Single magnet
+ * (2026-12-10, Ryan's decision): on or off only, no weak/strong
+ * split. Snap target is the nearest OHLC, single 24px distance. */
+export type MagnetMode = 'off' | 'on';
 
 export function getMagnetMode(): MagnetMode {
-  const v = loadString(STORAGE_KEYS.magnet, 'weak');
-  return v === 'off' || v === 'weak' || v === 'strong' ? v : 'weak';
+  const v = loadString(STORAGE_KEYS.magnet, 'on');
+  // Old installs saved 'weak' / 'strong' — both mean on now.
+  return v === 'off' ? 'off' : 'on';
 }
 
 export function saveMagnetMode(mode: MagnetMode): void {

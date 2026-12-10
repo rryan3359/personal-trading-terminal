@@ -165,7 +165,6 @@ export type DrawPreviewDeps = {
     overlay: Overlay,
     x: number,
     y: number,
-    gateEnter: boolean,
   ) => { timestamp: number; dataIndex?: number; value: number } | null;
 };
 
@@ -174,27 +173,23 @@ export type DrawPreviewDeps = {
 // the library's mouseMoveEvent handler does for a step-drawing.
 // P4 (2026-12-02): the point goes through the magnet snap first
 // (deps.snapPreviewPoint, the controller's replica of the
-// library's _coordinateToPoint rules) — the old raw
-// convertFromPixel meant a weak-magnet press-drag never snapped
-// (mouse or touch) while strong snapped only at release.
+// library's _coordinateToPoint rules for the single magnet) —
+// the old raw convertFromPixel meant a press-drag never snapped
+// (mouse or touch).
 // Returns false when the pixel converts to no point (cursor off
 // the chart); the last good preview point is kept then.
-// gateEnter: true for a press point with no hover behind it
-// (touch pointerdown / the tap that just placed a point), false
-// for a move.
 const drivePreviewTo = (
   deps: DrawPreviewDeps,
   overlay: OverlayImp,
   chart: Chart,
   clientX: number,
   clientY: number,
-  gateEnter = false,
 ): boolean => {
   const rect = canvasRect();
   if (!rect) return false;
   const x = clientX - rect.left;
   const y = clientY - rect.top;
-  let point = deps.snapPreviewPoint?.(chart, overlay, x, y, gateEnter) ?? null;
+  let point = deps.snapPreviewPoint?.(chart, overlay, x, y) ?? null;
   if (!point) {
     const raw = chart.convertFromPixel([{ x, y }]);
     const first = Array.isArray(raw) ? raw[0] : raw;
@@ -231,14 +226,13 @@ export function driveCurrentDrawPreview(
   deps: DrawPreviewDeps,
   clientX: number,
   clientY: number,
-  gateEnter: boolean,
 ): boolean {
   const chart = deps.getChart();
   const id = deps.getDrawingId();
   if (!chart || !id) return false;
   const overlay = chart.getOverlays({ id })[0] as OverlayImp | undefined;
   if (!overlay || overlay.currentStep < 1) return false;
-  return drivePreviewTo(deps, overlay, chart, clientX, clientY, gateEnter);
+  return drivePreviewTo(deps, overlay, chart, clientX, clientY);
 }
 
 export function attachPressDragDraw(deps: {
@@ -248,18 +242,15 @@ export function attachPressDragDraw(deps: {
    * P4 (2026-12-02): magnet snap for a raw preview point
    * (pane-relative cursor x/y), replicating the library's
    * _coordinateToPoint rules so a press-drag preview snaps exactly
-   * like a click-click preview. `gateEnter` applies the P2 gate's
-   * enter decision for a press point with no hover behind it
-   * (touch). Returns null when the cursor converts to no point.
-   * Optional — without it the preview falls back to the raw
-   * convertFromPixel point (the old behaviour).
+   * like a click-click preview. Returns null when the cursor
+   * converts to no point. Optional — without it the preview falls
+   * back to the raw convertFromPixel point (the old behaviour).
    */
   snapPreviewPoint?: (
     chart: Chart,
     overlay: Overlay,
     x: number,
     y: number,
-    gateEnter: boolean,
   ) => { timestamp: number; dataIndex?: number; value: number } | null;
 }): () => void {
   let press: {
@@ -403,11 +394,11 @@ export function attachPressDragDraw(deps: {
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
       // P4 (2026-12-02): no hover ran before this press, so route
-      // the press point through the magnet snap with the gate's
-      // enter decision (gateEnter) — the old raw derivation meant a
-      // touch press-drag never snapped at all. Without a snap
-      // function, fall back to the raw conversion as before.
-      const snapped = deps.snapPreviewPoint?.(chart, overlay, px, py, true);
+      // the press point through the magnet snap — the old raw
+      // derivation meant a touch press-drag never snapped at all.
+      // Without a snap function, fall back to the raw conversion
+      // as before.
+      const snapped = deps.snapPreviewPoint?.(chart, overlay, px, py);
       if (
         snapped &&
         typeof snapped.timestamp === 'number' &&

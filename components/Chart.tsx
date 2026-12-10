@@ -2524,7 +2524,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         // crosshair from the first pixel of the touch, so the
         // preview line is visible while aiming (not only past the
         // press-drag threshold).
-        driveDrawPreviewTo(e.clientX, e.clientY, false);
+        driveDrawPreviewTo(e.clientX, e.clientY);
       }
       return;
     }
@@ -2723,8 +2723,8 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       getChart: () => engineRef.current?.getChart() ?? null,
       getDrawingId: () => drawingController.getDrawingId(),
       // P4 (2026-12-02): press-drag previews snap like click-click.
-      snapPreviewPoint: (chart, overlay, x, y, gateEnter) =>
-        drawingController.snapDrawPoint(chart, overlay, x, y, gateEnter),
+      snapPreviewPoint: (chart, overlay, x, y) =>
+        drawingController.snapDrawPoint(chart, overlay, x, y),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -2912,21 +2912,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
    * press-drag threshold). Same conversion + magnet snap as the
    * press-drag preview. No-op when no draw is in progress.
    */
-  const driveDrawPreviewTo = (
-    clientX: number,
-    clientY: number,
-    gateEnter: boolean,
-  ): void => {
+  const driveDrawPreviewTo = (clientX: number, clientY: number): void => {
     driveCurrentDrawPreview(
       {
         getChart: () => engineRef.current?.getChart() ?? null,
         getDrawingId: () => drawingController.getDrawingId(),
-        snapPreviewPoint: (chart, overlay, x, y, enter) =>
-          drawingController.snapDrawPoint(chart, overlay, x, y, enter),
+        snapPreviewPoint: (chart, overlay, x, y) =>
+          drawingController.snapDrawPoint(chart, overlay, x, y),
       },
       clientX,
       clientY,
-      gateEnter,
     );
   };
 
@@ -2974,7 +2969,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         // touch point at once (a press point has no hover behind
         // it, so the magnet gate enters here) — the preview line
         // is visible from the press, not only after a drag.
-        driveDrawPreviewTo(e.clientX, e.clientY, true);
+        driveDrawPreviewTo(e.clientX, e.clientY);
         refreshTapHint();
       } else {
         touchCrosshairRef.current?.hide();

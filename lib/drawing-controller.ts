@@ -108,7 +108,6 @@ import {
   dragMagnetEngaged,
   dragMagnetRawPressPoint,
   dragMagnetReleaseTarget,
-  magnetOhlcGeometry,
   nearestOhlcToValue,
   snapDragMagnetCursor,
   stepDragMagnet,
@@ -586,17 +585,16 @@ export interface DrawingController {
   /**
    * P4 (2026-12-02): magnet snap for a raw press-drag preview point
    * (pane-relative cursor x/y). Replicates the library's
-   * _coordinateToPoint Y rules so a press-drag preview snaps exactly
-   * like a click-click preview. `gateEnter` applies the P2 gate's
-   * enter decision for a press point with no hover behind it
-   * (touch). Returns null when the cursor converts to no point.
+   * _coordinateToPoint Y rules for the single magnet
+   * ('strong_magnet' while on) so a press-drag preview snaps
+   * exactly like a click-click preview. Returns null when the
+   * cursor converts to no point.
    */
   snapDrawPoint: (
     chart: Chart,
     overlay: Overlay,
     x: number,
     y: number,
-    gateEnter: boolean,
   ) => { timestamp: number; dataIndex?: number; value: number } | null;
   getSelected: () => SelectedOverlayState | null;
   getDrawingId: () => string | null;
@@ -686,41 +684,10 @@ export function createDrawingController(
   };
   const drawingIdRef: { current: string | null } = { current: null };
   /**
-   * P2 (TV Parity Audit Phase A) weak-magnet distance gate state.
-   * klinecharts snaps in-body points to the nearest OHLC at any
-   * distance (audit R2); the gate flips a drawing overlay to
-   * 'normal' while the cursor is far from every OHLC of the candle
-   * under it, and back to 'weak_magnet' when close. The candle
-   * lookup is built once per draw (onDrawStart) and cleared on draw
-   * end / discard; suppression is tracked per drawing id.
-   */
-  const weakMagnetCandlesRef: {
-    current: Map<
-      number,
-      { open: number; high: number; low: number; close: number }
-    >;
-  } = { current: new Map() };
-  const weakMagnetSuppressedRef: { current: Map<string, boolean> } = {
-    current: new Map(),
-  };
-  /**
-   * Item 3 (leftovers): whether the P2 gate EVER flipped this drawing
-   * to 'normal' during the draw. Separate from the live suppression
-   * record above: the non-weak branch deletes the live record when
-   * the mode switches mid-draw (so a return to weak starts clean),
-   * but the draw-end restore must still happen — the finished
-   * overlay keeps the mode in effect at completion, never a stale
-   * 'normal' left behind by the gate. Set when suppression starts,
-   * cleared in onDrawStart / clearWeakMagnetGate.
-   */
-  const weakMagnetEverSuppressedRef: { current: Set<string> } = {
-    current: new Set(),
-  };
-  /**
    * P4 (TV Parity Audit Phase B) drag-time magnet state. While an
    * overlay is dragged its live magnet mode is saved here and the
    * overlay is switched to 'normal', so the drag delta comes from
-   * raw coordinates instead of OHLC-snapped ones (audit R4: weak
+   * raw coordinates instead of OHLC-snapped ones (audit R4: the
    * magnet drifts a dragged anchor 18px in y). Restored in
    * onPressedMoveEnd; no snap is applied on release (Ryan's
    * default). Keyed by overlay id; at most one drag runs at a time.
@@ -808,16 +775,12 @@ export function createDrawingController(
     draftPoints: PositionPoint[] | null;
     cancelled: boolean;
     /**
-     * P3 drag magnet (2026-12-02): the GLOBAL magnet mode at press
-     * time (2026-12-03: follows the current toolbar setting, not
-     * the overlay's creation-time mode; P4 is skipped for
-     * positions, so the overlay keeps its stored mode through the
-     * drag) and the snap gate's engaged flag (hysteresis lives
-     * here, per drag). Only control-point drags snap; body drags
-     * keep the raw cursor.
+     * Single magnet (2026-12-10): whether the magnet was on at
+     * press time (press-time capture — a mid-drag setting switch
+     * does not affect the drag in progress). Only control-point
+     * drags snap; body drags keep the raw cursor.
      */
-    magnetMode: OverlayMode;
-    magnetEngaged: boolean;
+    magnetOn: boolean;
   }
   const positionDragRef: { current: PositionDragSession | null } = {
     current: null,
@@ -1036,174 +999,21 @@ export function createDrawingController(
 
   // ---- magnet ----------------------------------------------------------
 
+  /**
+   * Overlay mode for drawing (single magnet, 2026-12-10): the
+   * magnet is on or off only. On maps to the library's
+   * 'strong_magnet' (hard snap to the cursor candle's OHLC while
+   * placing a point); off maps to 'normal'. Ctrl/Cmd inverts it
+   * while held (off + Ctrl temporarily snaps, on + Ctrl
+   * temporarily does not). Drags do not use this helper — they
+   * read the setting directly (magnet on/off) and snap with the
+   * single 24px gate; drag paths do not handle Ctrl today.
+   */
   const currentOverlayMode = (): OverlayMode => {
     const magnet = deps.getMagnetMode();
     const invert = deps.isModifierHeld();
-    if (magnet === 'off') return invert ? 'weak_magnet' : 'normal';
-    if (magnet === 'weak') return invert ? 'normal' : 'weak_magnet';
+    if (magnet === 'off') return invert ? 'strong_magnet' : 'normal';
     return invert ? 'normal' : 'strong_magnet';
-  };
-
-  /**
-   * Global magnet mode for drags (2026-12-03, Ryan's decision):
-   * every drag follows the CURRENT global setting, not the
-   * overlay's creation-time mode. Deliberately NOT
-   * currentOverlayMode(): that helper also folds in Ctrl
-   * inversion, and drag paths do not handle Ctrl today — this
-   * change must not add it ([待查]: Ctrl held at press time, or
-   * pressed mid-drag, is ignored by drags; drawing already
-   * inverts via currentOverlayMode). 'off' maps to 'normal', so
-   * no gate is built and the drag stays raw, same as before.
-   */
-  const globalMagnetOverlayMode = (): OverlayMode => {
-    const magnet = deps.getMagnetMode();
-    if (magnet === 'weak') return 'weak_magnet';
-    if (magnet === 'strong') return 'strong_magnet';
-    return 'normal';
-  };
-
-  /** P2 thresholds (corrected 2026-11-28 after verification found the
-   * original 8-enter/10-exit pair oscillates: at 9px both conditions
-   * hold on alternating frames, flipping the mode 19/20 mousemoves
-   * and making the preview jump 9px per frame). Correct hysteresis:
-   * enter suppression only when FARTHER than the outer threshold
-   * (>10px from every OHLC) and leave it only when CLOSE to one
-   * (≤8px), so the 8–10px band keeps whichever state it entered
-   * with instead of flapping. A point at 9px therefore snaps or
-   * not depending on approach direction — stable, by design. */
-  const WEAK_MAGNET_SUPPRESS_ENTER_PX = 10;
-  const WEAK_MAGNET_SUPPRESS_EXIT_PX = 8;
-  /**
-   * P5 (2026-12-02): the library's weak snap outside the candle's
-   * [low, high] range only reaches modeSensitivity (8px,
-   * _coordinateToPoint). The gate's 10px enter threshold left an
-   * 8–10px band where the mode said weak_magnet but the preview was
-   * raw. Outside the range the gate now uses the library's own 8px
-   * radius; inside the range (where the library snaps at any
-   * distance — the R2 case) the 10-enter / 8-exit hysteresis above
-   * stands.
-   */
-  const WEAK_MAGNET_OUT_OF_RANGE_PX = 8;
-
-  /**
-   * P2 weak-magnet distance gate, called from onDrawing (after the
-   * library has already computed this frame's preview point with the
-   * old mode, so a switch takes effect on the next mousemove/click —
-   * one frame of lag, accepted by the audit proposal S2).
-   * Only acts while the effective magnet mode is weak; strong keeps
-   * its full-distance snap and off is already normal. The cursor's
-   * candle timestamp comes from convertFromPixel (P1, 2026-12-02:
-   * the bar under the cursor, exactly the candle the library uses
-   * in _coordinateToPoint); the points scan below is only the
-   * fallback when the cursor converts to no timestamp.
-   * Cursor Y (e.y) and convertToPixel Y share the pane-relative
-   * coordinate system (both default absolute=false).
-   * overrideOverlay is only called when the desired mode differs
-   * from the live mode read back via getOverlays.
-   */
-  const applyWeakMagnetGate = (
-    chart: Chart,
-    overlay: Overlay,
-    cursorX: number | undefined,
-    cursorY: number | undefined,
-  ): void => {
-    const id = overlay.id;
-    const effectiveMode = currentOverlayMode();
-    if (effectiveMode !== 'weak_magnet') {
-      // Effective mode is not weak (strong / off / Ctrl-inverted):
-      // the in-progress overlay follows the effective mode live, so
-      // a mid-draw magnet switch applies to the rest of the draw
-      // (item 3: previously the overlay kept its creation mode for
-      // the whole draw, and a switch after a suppression left the
-      // finished overlay at a stale 'normal'). Only when the live
-      // mode differs, so there is no per-frame override cost. The
-      // live suppression record is dropped so a later return to weak
-      // starts clean; the ever-suppressed flag is kept for the
-      // draw-end restore.
-      const live = chart.getOverlays({ id })[0];
-      if (live && live.mode !== effectiveMode) {
-        chart.overrideOverlay({ id, mode: effectiveMode });
-      }
-      weakMagnetSuppressedRef.current.delete(id);
-      return;
-    }
-    if (cursorX === undefined || cursorY === undefined) return;
-    // P1 (2026-12-02): the gate's candle is the CURSOR's candle.
-    // The old code took it from the last point of overlay.points,
-    // but a rectangle is normalised mid-draw to 6 points whose last
-    // entry is the left-edge midpoint (leftTs) — the candle left of
-    // the cursor, not the one under it — so a cross-candle rectangle
-    // measured the cursor against the wrong candle's OHLC and the
-    // gate flipped seemingly at random. convertFromPixel snaps X to
-    // the bar under the cursor, exactly the candle the library uses
-    // in _coordinateToPoint. The points scan stays only as a
-    // fallback for a cursor conversion that yields no timestamp.
-    // The fix is tool-agnostic: any tool whose in-draw points list
-    // does not end at the live preview point is covered (rectangle
-    // is the only one today — normalizeRectanglePoints; fib /
-    // pitchfork / channels keep the preview point last).
-    let timestamp: number | undefined;
-    const raw = chart.convertFromPixel([{ x: cursorX, y: cursorY }]);
-    const first = Array.isArray(raw) ? raw[0] : raw;
-    if (typeof first?.timestamp === 'number') {
-      timestamp = first.timestamp;
-    }
-    if (timestamp === undefined) {
-      const pts = overlay.points;
-      for (let i = pts.length - 1; i >= 0; i--) {
-        const t = pts[i]?.timestamp;
-        if (typeof t === 'number') {
-          timestamp = t;
-          break;
-        }
-      }
-    }
-    if (timestamp === undefined) return;
-    const candle = weakMagnetCandlesRef.current.get(timestamp);
-    // Cursor outside the visible candles: keep the current mode.
-    if (!candle) return;
-    const geo = magnetOhlcGeometry(chart, candle, timestamp, cursorY);
-    if (!geo) return;
-    const { distPx: minDist, inRange } = geo;
-    const suppressed = weakMagnetSuppressedRef.current.get(id) ?? false;
-    // P5 (2026-12-02): outside the range the library only snaps
-    // within 8px, so the gate uses that radius there; inside the
-    // range the 10-enter / 8-exit hysteresis stands.
-    const threshold = inRange
-      ? suppressed
-        ? WEAK_MAGNET_SUPPRESS_EXIT_PX
-        : WEAK_MAGNET_SUPPRESS_ENTER_PX
-      : WEAK_MAGNET_OUT_OF_RANGE_PX;
-    const shouldSuppress = minDist > threshold;
-    // Item 3: the live mode is the authority, not the record. The
-    // record only picks the hysteresis threshold; the overlay's mode
-    // may have been moved by the non-weak branch's live tracking
-    // (mid-draw switch / Ctrl) since the record was written, so a
-    // matching record with a mismatched live mode must still resync
-    // (e.g. Ctrl held then released while the cursor is close: the
-    // record was dropped, the live mode is 'normal', the decision is
-    // weak_magnet — without this the draw would stay unsnapped). In
-    // a pure-gate world live always matches the decision, so this is
-    // identical to the old early return there.
-    const desired: OverlayMode = shouldSuppress ? 'normal' : 'weak_magnet';
-    const live = chart.getOverlays({ id })[0];
-    if (live?.mode === desired) {
-      weakMagnetSuppressedRef.current.set(id, shouldSuppress);
-      if (shouldSuppress) weakMagnetEverSuppressedRef.current.add(id);
-      return;
-    }
-    chart.overrideOverlay({ id, mode: desired });
-    weakMagnetSuppressedRef.current.set(id, shouldSuppress);
-    if (shouldSuppress) weakMagnetEverSuppressedRef.current.add(id);
-  };
-
-  /** Clear the P2 gate state for one drawing (draw end / discard).
-   * The candle map is per-draw (only one draw runs at a time), so
-   * clearing it here is safe. */
-  const clearWeakMagnetGate = (id: string): void => {
-    weakMagnetSuppressedRef.current.delete(id);
-    weakMagnetEverSuppressedRef.current.delete(id);
-    weakMagnetCandlesRef.current.clear();
   };
 
   /**
@@ -1211,33 +1021,20 @@ export function createDrawingController(
    * Replicates the library's `_coordinateToPoint` Y rules
    * (klinecharts 10.1.1) for a step drawing, so a press-drag preview
    * goes through the same snap as a click-click preview: mode
-   * 'normal' -> the raw value; weak / strong -> the nearest OHLC
+   * 'normal' -> the raw value; 'strong_magnet' -> the nearest OHLC
    * inside the candle's [low, high] range, high / low outside it
-   * (weak only within the 8px modeSensitivity buffer). X
-   * (timestamp / dataIndex) is already bar-snapped by
-   * convertFromPixel and passes through untouched. The LIVE overlay
-   * mode is the authority — the library reads o.mode per frame, and
-   * the gate (onDrawing, right after the preview is set) flips it
-   * for the next frame, exactly as on a library-driven move (one
-   * frame of lag, P6).
-   * `gateEnter` is only for a press point with no hover behind it
-   * (touch, or a mouse press with no prior hover move): no hover
-   * ran, so apply the P2 gate's enter decision — snap only when the
-   * cursor is within the enter threshold of an OHLC — and establish
-   * the gate state (mode + records) exactly as the hover gate would
-   * have, so the first drag move is already consistent. Without
-   * this a far in-range touch press would jump to a distant OHLC
-   * (the R2 case the gate exists to prevent).
-   * Returns null when the cursor converts to no point; the raw
-   * point unchanged when there is no candle to snap against or the
-   * mode is normal.
+   * (any distance — the strong rule). X (timestamp / dataIndex) is
+   * already bar-snapped by convertFromPixel and passes through
+   * untouched. The LIVE overlay mode is the authority — the library
+   * reads o.mode per frame. Returns null when the cursor converts
+   * to no point; the raw point unchanged when there is no candle to
+   * snap against or the mode is normal.
    */
   const snapDrawPoint = (
     chart: Chart,
     overlay: Overlay,
     cursorX: number,
     cursorY: number,
-    gateEnter: boolean,
   ): { timestamp: number; dataIndex?: number; value: number } | null => {
     const raw = chart.convertFromPixel([{ x: cursorX, y: cursorY }]);
     const first = Array.isArray(raw) ? raw[0] : raw;
@@ -1255,51 +1052,18 @@ export function createDrawingController(
     const live = chart.getOverlays({ id: overlay.id })[0];
     const mode = live?.mode ?? overlay.mode;
     if (mode === 'normal' || !mode) return point;
-    let candle = weakMagnetCandlesRef.current.get(first.timestamp);
-    if (!candle) {
-      // Defensive: the per-draw map is built in onDrawStart, but a
-      // draw whose start predates it falls back to a direct lookup.
-      const d = chart
-        .getDataList()
-        ?.find((k) => k.timestamp === first.timestamp);
-      if (!d) return point;
-      candle = { open: d.open, high: d.high, low: d.low, close: d.close };
-    }
+    const d = chart
+      .getDataList()
+      ?.find((k) => k.timestamp === first.timestamp);
+    if (!d) return point;
+    const candle = { open: d.open, high: d.high, low: d.low, close: d.close };
     const value = first.value;
-    let geo: { distPx: number; inRange: boolean } | null = null;
-    if (mode === 'weak_magnet') {
-      geo = magnetOhlcGeometry(chart, candle, first.timestamp, cursorY);
-      if (gateEnter && geo) {
-        const enterThreshold = geo.inRange
-          ? WEAK_MAGNET_SUPPRESS_ENTER_PX
-          : WEAK_MAGNET_OUT_OF_RANGE_PX;
-        if (geo.distPx > enterThreshold) {
-          chart.overrideOverlay({ id: overlay.id, mode: 'normal' });
-          weakMagnetSuppressedRef.current.set(overlay.id, true);
-          weakMagnetEverSuppressedRef.current.add(overlay.id);
-          return point;
-        }
-        weakMagnetSuppressedRef.current.set(overlay.id, false);
-      }
-    }
-    // Library Y rules, mirrored from _coordinateToPoint.
+    // Library strong Y rules, mirrored from _coordinateToPoint.
     let snapped = value;
     if (value > candle.high) {
-      if (mode === 'weak_magnet') {
-        if (geo && geo.distPx <= WEAK_MAGNET_OUT_OF_RANGE_PX) {
-          snapped = candle.high;
-        }
-      } else {
-        snapped = candle.high;
-      }
+      snapped = candle.high;
     } else if (value < candle.low) {
-      if (mode === 'weak_magnet') {
-        if (geo && geo.distPx <= WEAK_MAGNET_OUT_OF_RANGE_PX) {
-          snapped = candle.low;
-        }
-      } else {
-        snapped = candle.low;
-      }
+      snapped = candle.low;
     } else {
       const max = Math.max(candle.open, candle.close);
       const min = Math.min(candle.open, candle.close);
@@ -2362,24 +2126,19 @@ export function createDrawingController(
       onDrawStart: (e) => {
         if (deps.restoringRef.current) return;
         drawingIdRef.current = e.overlay.id;
-        // P2: snapshot the candles once per draw for the gate's
-        // timestamp -> OHLC lookup (per-frame work is then a Map
-        // lookup plus four pixel conversions).
-        weakMagnetCandlesRef.current.clear();
-        weakMagnetSuppressedRef.current.delete(e.overlay.id);
-        weakMagnetEverSuppressedRef.current.delete(e.overlay.id);
-        for (const d of e.chart.getDataList()) {
-          weakMagnetCandlesRef.current.set(d.timestamp, {
-            open: d.open,
-            high: d.high,
-            low: d.low,
-            close: d.close,
-          });
-        }
       },
       onDrawing: (e) => {
         if (deps.restoringRef.current) return;
-        applyWeakMagnetGate(e.chart, e.overlay, e.x, e.y);
+        // Single magnet (2026-12-10): the in-progress overlay
+        // follows the effective mode live, so a mid-draw magnet
+        // switch (or Ctrl press/release) applies to the rest of
+        // the draw. Only when the live mode differs, so there is
+        // no per-frame override cost.
+        const live = e.chart.getOverlays({ id: e.overlay.id })[0];
+        const effectiveMode = currentOverlayMode();
+        if (live && live.mode !== effectiveMode) {
+          e.chart.overrideOverlay({ id: e.overlay.id, mode: effectiveMode });
+        }
         // Stage A: live-draw preview hook (Shift constrain). Mutates
         // preview points in place; never overrideOverlays.
         deps.onDrawingPreview?.(e.chart, e.overlay);
@@ -2405,23 +2164,6 @@ export function createDrawingController(
         // swallow the first real onMouseEnter onto it — clear the
         // stale click + hover records now (see resetChartClickOverlay).
         resetChartClickOverlay();
-        // P2: restore the mode the gate may have flipped to 'normal'
-        // during this draw, so the finished overlay drags with the
-        // effective magnet mode (drag-time magnet is Phase B's P4).
-        // Item 3: the condition is the EVER-suppressed flag, not the
-        // live record — the live record is dropped when the mode
-        // switches mid-draw (the non-weak branch), which used to
-        // leave the finished overlay at a stale 'normal'. A
-        // Ctrl-held draw keeps the 'normal' mode it was created
-        // with: the gate never runs while Ctrl is held, so the flag
-        // is never set for it.
-        if (weakMagnetEverSuppressedRef.current.has(e.overlay.id)) {
-          e.chart.overrideOverlay({
-            id: e.overlay.id,
-            mode: currentOverlayMode(),
-          });
-        }
-        clearWeakMagnetGate(e.overlay.id);
         // Position tools (v2, Phase B §4.2): a two-click draw
         // (totalStep: 3) — the first click sets the entry, the
         // second click (or press-drag release) sets the target;
@@ -2599,16 +2341,6 @@ export function createDrawingController(
         }
       },
       onRemoved: (e) => {
-        // P2: a discarded in-progress draw (Esc / disarm / tool
-        // switch) ends without onDrawEnd — drop its gate state here.
-        // Guarded by restoringRef: a restore wipes and recreates
-        // overlays while no draw is in progress.
-        if (
-          !deps.restoringRef.current &&
-          drawingIdRef.current === e.overlay.id
-        ) {
-          clearWeakMagnetGate(e.overlay.id);
-        }
         // P5: a delete-while-hovered leaves no live overlay to
         // restore — drop the saved line width so it never applies
         // to a later overlay that reuses the id.
@@ -2883,15 +2615,15 @@ export function createDrawingController(
           refreshSelected(e.overlay.id);
           deps.multiSelect?.replace([e.overlay.id]);
         }
-        // Magnet global-mode follow (2026-12-03): the drag gate
-        // reads the CURRENT global setting, not the overlay's
-        // creation-time mode (e.overlay.mode) — a rectangle drawn
-        // under weak must drag with the strong rule once the
-        // toolbar is switched to strong. Read before P4 below
+        // Magnet (single magnet, 2026-12-10): the drag gate reads
+        // the CURRENT global setting (on/off), not the overlay's
+        // creation-time mode (e.overlay.mode). Read before P4 below
         // switches the overlay to 'normal'; the global setting is
         // unaffected by that override. A mid-drag setting switch
         // does not affect the drag in progress (press-time capture).
-        const dragLiveMode = globalMagnetOverlayMode();
+        // Drags do not handle Ctrl (drawing inverts via
+        // currentOverlayMode, drags ignore it).
+        const magnetOn = deps.getMagnetMode() === 'on';
         // P4: drag with magnet off — save the overlay's live mode
         // and switch to 'normal' for the drag (see ref comment).
         // The library reads the mode per move event, so the switch
@@ -2917,15 +2649,14 @@ export function createDrawingController(
         // raw press point (guarded internal, same pattern as the
         // forceComplete access in this file) so the anchor is
         // exact, and start the drag gate — the mode is flipped per
-        // move in onPressedMoving (weak ≤8px, strong ≤24px with
-        // 26px exit hysteresis). Body drags keep today's exact path (P4 +
+        // move in onPressedMoving (single 24px gate, no hysteresis).
+        // Body drags keep today's exact path (P4 +
         // compensation, magnet off); position tools own their snap
         // via the drag session below.
         if (
           isControlPoint &&
           !isPositionTool(saved.name) &&
-          (dragLiveMode === 'weak_magnet' ||
-            dragLiveMode === 'strong_magnet') &&
+          magnetOn &&
           typeof e.x === 'number' &&
           typeof e.y === 'number'
         ) {
@@ -2941,7 +2672,6 @@ export function createDrawingController(
             imp.startPressedMove?.(rawPoint);
             dragMagnetGateRef.current = createDragMagnetGate(
               e.overlay.id,
-              dragLiveMode,
               e.x,
               e.y,
             );
@@ -3036,13 +2766,7 @@ export function createDrawingController(
               snap: getPositionSnapConfig(),
               draftPoints: null,
               cancelled: false,
-              // P3 (2026-12-02): drag-time magnet for position
-              // control-point drags. P4 is skipped for positions,
-              // so the overlay keeps its stored mode through the
-              // drag — but the snap rule follows the CURRENT global
-              // setting (2026-12-03), not the overlay's mode.
-              magnetMode: globalMagnetOverlayMode(),
-              magnetEngaged: false,
+              magnetOn: deps.getMagnetMode() === 'on',
             };
             markPositionDragStart(e.overlay.id, controlId);
           }
@@ -3260,24 +2984,15 @@ export function createDrawingController(
             }
             const cursor = pixelToPositionCursor(e.chart, e.x, e.y);
             if (!cursor) return;
-            // P3 (2026-12-02): drag-time magnet for position
-            // control-point drags (entry / target / stop lines).
-            // The library's move is discarded and computePoints
-            // rebuilds from this cursor, so snap the cursor value
-            // to the nearest OHLC of the cursor's candle (weak
-            // ≤8px with 10px exit hysteresis, strong ≤24px
-            // with 26px exit hysteresis). Body drags keep the
-            // raw cursor — no snap, per spec.
-            if (session.controlId !== 'body') {
-              const snapped = snapDragMagnetCursor(
-                e.chart,
-                cursor,
-                e.y,
-                session.magnetMode,
-                session.magnetEngaged,
-              );
-              session.magnetEngaged = snapped.engaged;
-              cursor.value = snapped.value;
+            // Single magnet (2026-12-10): drag-time snap for
+            // position control-point drags (entry / target / stop
+            // lines). The library's move is discarded and
+            // computePoints rebuilds from this cursor, so snap the
+            // cursor value to the nearest OHLC across all loaded
+            // candles within 24px. Body drags keep the raw cursor
+            // — no snap, per spec. Magnet off: raw cursor.
+            if (session.controlId !== 'body' && session.magnetOn) {
+              cursor.value = snapDragMagnetCursor(e.chart, cursor, e.y);
             }
             const draft = computePoints(
               session.startPoints,
@@ -3384,11 +3099,7 @@ export function createDrawingController(
                   e.y,
                   first.timestamp,
                 );
-                const engaged = dragMagnetEngaged(
-                  gate.liveMode,
-                  target,
-                  gate.engaged,
-                );
+                const engaged = dragMagnetEngaged(target);
                 const value =
                   engaged && target !== null ? target.ohlc : first.value;
                 const snapped = live.map((p) => ({ ...p, value }));
@@ -3477,11 +3188,7 @@ export function createDrawingController(
                   e.y,
                   first.timestamp,
                 );
-                const engaged = dragMagnetEngaged(
-                  gate.liveMode,
-                  target,
-                  gate.engaged,
-                );
+                const engaged = dragMagnetEngaged(target);
                 const value =
                   engaged && target !== null ? target.ohlc : first.value;
                 const snapped = live.map((p, i) =>
@@ -3738,8 +3445,8 @@ export function createDrawingController(
         // Click guard (2026-12-03): the release snap only runs
         // for a real drag. A plain click on a control point
         // (press + release, no movement) reaches here with a gate,
-        // and under strong the release evaluation engages within
-        // 24px, so it would snap the point to a nearby OHLC
+        // and the release evaluation engages within 24px, so it
+        // would snap the point to a nearby OHLC
         // and move the drawing without any drag. The 5px Manhattan
         // threshold is the library's click-cancel threshold (same
         // as the drag-priority stage-2 check); a sub-5px gesture
@@ -3771,13 +3478,7 @@ export function createDrawingController(
           !axisXLocked &&
           releaseMovedPx >= 5
         ) {
-          const target = dragMagnetReleaseTarget(
-            e.chart,
-            dragGateAtRelease.liveMode,
-            dragGateAtRelease.engaged,
-            e.x,
-            e.y,
-          );
+          const target = dragMagnetReleaseTarget(e.chart, e.x, e.y);
           if (target !== null) {
             if (saved.name === 'rectangle' && rectDragPointIndex !== null) {
               releaseSnapped = applyRectanglePointDragSnap(

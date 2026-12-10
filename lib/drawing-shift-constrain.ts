@@ -11,10 +11,10 @@
  * frame). The library only writes points[currentStep - 1] on the next
  * mousemove, so the constrained point survives it; the next onDrawing
  * re-constrains after each new preview point (one frame of lag, same
- * pattern as the P2 weak-magnet gate).
+ * pattern as the magnet live-mode sync).
  *
  * Pixel math uses chart.convertToPixel / convertFromPixel with no
- * filter (pane-relative, same as the P2 gate): both points share the
+ * filter (pane-relative, same as the magnet gate): both points share the
  * pane, so the angle is computed in one consistent space.
  */
 import type { Chart, Overlay } from 'klinecharts';

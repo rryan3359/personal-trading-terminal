@@ -1,30 +1,34 @@
 /**
- * lib/drawing-drag-magnet.ts — Drag-time magnet (P3, 2026-12-02).
+ * lib/drawing-drag-magnet.ts — Drag-time magnet.
  *
- * Before this, the magnet only worked while drawing: P4 switches a
- * dragged overlay's mode to 'normal' at press start (audit R4 — a
- * weak magnet once drifted the drag anchor 18px in y), so a drag
- * never snapped to OHLC, and position tools recompute from the raw
- * cursor and never snapped either. TradingView's magnet applies to
- * every movable element, drags included (tv-reference.md B2/B3:
- * strong snaps to OHLC at any distance, weak only when close).
+ * Single magnet (2026-12-10, Ryan's decision): one on/off magnet,
+ * no weak/strong split. Snap target is the OHLC price nearest the
+ * raw cursor value across all loaded candles (nearestOhlcToValue);
+ * the snap distance is a single 24px (the old strong drag gate's
+ * enter distance). No hysteresis: the gate is a pure distance
+ * test, evaluated fresh every frame. The old weak (8/10px) and
+ * strong (24/26px) gate pairs and their hysteresis are deleted.
  *
- * Approach (a), chosen by Ryan 2026-12-02: live snap DURING the
- * drag — weak within 8px, strong within 24px (3x weak; strong
- * was any-distance until 2026-12-09, when the touch probe
- * showed any-distance clamping makes a dragged point
- * undraggable — see DRAG_MAGNET_STRONG_ENTER_PX). The shape is
- * a distance gate, mirroring the P2 draw gate:
+ * History: before the single magnet, the magnet only worked while
+ * drawing; P4 switches a dragged overlay's mode to 'normal' at
+ * press start (audit R4 — a weak magnet once drifted the drag
+ * anchor 18px in y), so a drag never snapped to OHLC, and
+ * position tools recompute from the raw cursor and never snapped
+ * either. TradingView's magnet applies to every movable element,
+ * drags included. The shape is a distance gate:
  *
  * - Non-position control-point drags: the gate flips the overlay's
- *   mode between its live mode and 'normal' once per mousemove
- *   (stepDragMagnet). The library already moved the points for the
- *   current event with the mode the previous step set, so the flip
- *   takes effect on the NEXT move — the same one-frame lag the P2
- *   draw gate has. The press anchor is re-anchored to the raw
- *   press point at press start (controller), so a snapped anchor
- *   can never shift the drag (the R4 drift). At release the
- *   controller evaluates the gate once more at the release cursor
+ *   mode between 'strong_magnet' and 'normal' once per mousemove
+ *   (stepDragMagnet) — this only matters for tools whose live
+ *   value the app does not override (measure); ray anchor,
+ *   generic control points and position drags all override the
+ *   live value themselves from nearestOhlcToValue. The library
+ *   already moved the points for the current event with the mode
+ *   the previous step set, so the flip takes effect on the NEXT
+ *   move. The press anchor is re-anchored to the raw press point
+ *   at press start (controller), so a snapped anchor can never
+ *   shift the drag (the R4 drift). At release the controller
+ *   evaluates the gate once more at the release cursor
  *   (dragMagnetReleaseTarget) and snaps the final geometry when
  *   the release is in the zone — without that, a drag that
  *   releases within one frame of entering the zone would end raw.
@@ -39,51 +43,22 @@
  *   snapped (snapDragMagnetCursor) before computePoints. Body
  *   drags keep the raw cursor — no snap, per spec.
  *
- * Conflict with the library's own weak rule, documented (Ryan's
- * spec wins): klinecharts _coordinateToPoint snaps a weak magnet
- * to the nearest OHLC at ANY distance while the cursor is inside
- * the candle's [low, high] range — only outside the range does it
- * use the 8px modeSensitivity radius. Ryan specified weak = 8px,
- * so the gate, not the library, decides when weak snaps. Strong
- * no longer matches the library for drags (the library clamps a
- * strong-magnet point to the nearest OHLC at any distance, in or
- * out of range) — the drag gate bounds it to 24px so a dragged
- * point stays movable; drawing with strong still uses the
- * library's any-distance snap, since the draw path never calls
- * this gate.
- *
- * Rebase note (2026-12-02): the P1 batch's weakMagnetOhlcGeometry
- * and this module's dragMagnetNearestOhlc measured the same
- * geometry (four convertToPixel calls) — merged into the single
- * magnetOhlcGeometry below, used by both the P2 draw gate / P4
- * press-drag snap (controller) and the drag gate here. The P4
- * batch's snapDrawPoint (draw-preview snap) and this module's
- * drag snap remain separate paths by design.
+ * Draws use the library's own strong snap (overlay mode
+ * 'strong_magnet' while the magnet is on): a point being placed
+ * wants a hard snap to the cursor candle's OHLC. The draw path
+ * never calls this gate.
  */
 import type { Chart, KLineData, OverlayMode } from 'klinecharts';
 
-/** Weak drag magnet engages within 8px of an OHLC (Ryan's spec). */
-export const DRAG_MAGNET_WEAK_ENTER_PX = 8;
-/** ...and stays engaged until 10px, so the snap does not flicker
- * at the boundary (same hysteresis idea as the P2 draw gate's
- * 10-enter / 8-exit, mirrored because the spec fixes entry at 8). */
-export const DRAG_MAGNET_WEAK_EXIT_PX = 10;
 /**
- * Strong drag magnet engages within 24px of an OHLC (3x weak)
- * and stays engaged until 26px. Strong used to engage at ANY
- * distance (mirroring the library, which clamps a strong-magnet
- * point to the nearest OHLC in value space) — that made a
- * dragged point undraggable: a ray sitting at an OHLC extreme
- * could not move vertically within its own candle, and a
- * horizontal drag jumped its price to other candles' OHLCs
- * (2026-12-09 touch probe S-A1/S-A2, same on mouse). A drag is
- * not a draw: placing a point wants a hard snap, moving one
- * wants it to follow the finger and snap only when near an
- * OHLC. Draws are unaffected — the draw path never calls this
- * gate, so drawing with strong still snaps at any distance.
+ * Single magnet snap distance: engage within 24px of the nearest
+ * OHLC (the old strong drag gate's enter distance). No exit
+ * threshold, no hysteresis — the gate is a pure distance test,
+ * evaluated fresh every frame. The old weak (8px enter / 10px
+ * exit) and strong (24px enter / 26px exit) pairs are deleted
+ * with the weak/strong split (2026-12-10).
  */
-export const DRAG_MAGNET_STRONG_ENTER_PX = 24;
-export const DRAG_MAGNET_STRONG_EXIT_PX = 26;
+export const MAGNET_SNAP_PX = 24;
 
 export interface DragMagnetTarget {
   /** Nearest OHLC value of the cursor's candle. */
@@ -118,17 +93,16 @@ export function dragMagnetCandle(
 }
 
 /**
- * Shared OHLC geometry for the P2 draw gate, the P4 press-drag
- * snap, and the P3 drag gate (P1 weakMagnetOhlcGeometry +
- * P3 dragMagnetNearestOhlc, merged at the P3 rebase 2026-12-02):
- * the nearest OHLC of a candle to a pane-relative cursor Y, its
- * px distance, and whether the cursor sits inside the candle's
- * [low, high] range. convertToPixel / cursor Y share the
- * pane-relative system (both default absolute=false). Null when
- * no OHLC converts (off-chart candle). The high/low px
- * comparison is orientation-proof (min/max), so a reversed
- * y-axis is safe. Ties on distance keep the first OHLC in
- * [open, high, low, close] order (strict <).
+ * Shared OHLC geometry: the nearest OHLC of a candle to a
+ * pane-relative cursor Y, its px distance, and whether the cursor
+ * sits inside the candle's [low, high] range. Used by the drag
+ * gate (dragMagnetTarget) and the draw-preview snap
+ * (snapDrawPoint, via the cursor candle). convertToPixel /
+ * cursor Y share the pane-relative system (both default
+ * absolute=false). Null when no OHLC converts (off-chart candle).
+ * The high/low px comparison is orientation-proof (min/max), so a
+ * reversed y-axis is safe. Ties on distance keep the first OHLC
+ * in [open, high, low, close] order (strict <).
  */
 export function magnetOhlcGeometry(
   chart: Chart,
@@ -224,43 +198,27 @@ export function nearestOhlcToValue(
 }
 
 /**
- * The engage rule. Weak: enter within 8px, exit past 10px.
- * Strong: enter within 24px, exit past 26px (same shape, 3x
- * weak). Strong used to engage at any distance; that clamped
- * a dragged point to the nearest OHLC and made it
- * undraggable (see DRAG_MAGNET_STRONG_ENTER_PX). Anything
- * else (normal / off) never engages. A null target never
- * engages.
+ * The engage rule (single magnet, 2026-12-10): engage when the
+ * nearest OHLC is within MAGNET_SNAP_PX (24px) of the cursor.
+ * No mode, no hysteresis — a pure distance test, evaluated fresh
+ * every frame. A null target never engages.
  */
 export function dragMagnetEngaged(
-  liveMode: OverlayMode,
   target: DragMagnetTarget | null,
-  engaged: boolean,
 ): boolean {
   if (target === null) return false;
-  if (liveMode === 'strong_magnet') {
-    return (
-      target.distPx <= DRAG_MAGNET_STRONG_ENTER_PX ||
-      (engaged && target.distPx <= DRAG_MAGNET_STRONG_EXIT_PX)
-    );
-  }
-  if (liveMode !== 'weak_magnet') return false;
-  return (
-    target.distPx <= DRAG_MAGNET_WEAK_ENTER_PX ||
-    (engaged && target.distPx <= DRAG_MAGNET_WEAK_EXIT_PX)
-  );
+  return target.distPx <= MAGNET_SNAP_PX;
 }
 
 export interface DragMagnetGate {
   id: string;
-  liveMode: 'weak_magnet' | 'strong_magnet';
   engaged: boolean;
   /**
    * Press-time pane coordinates (the press pixel). The release
    * snap must only run for a real drag: a plain click (press +
    * release with no movement) must never move the point — under
-   * strong the release evaluation engages within 24px, so
-   * without this a click on a control point near an OHLC would
+   * the single magnet the release evaluation engages within 24px,
+   * so without this a click on a control point near an OHLC would
    * snap it to that OHLC. The controller compares these against
    * the release cursor with the library's 5px Manhattan
    * click-cancel threshold (same as the drag-priority stage-2
@@ -282,11 +240,10 @@ export interface DragMagnetGate {
 
 export function createDragMagnetGate(
   id: string,
-  liveMode: 'weak_magnet' | 'strong_magnet',
   pressX: number,
   pressY: number,
 ): DragMagnetGate {
-  return { id, liveMode, engaged: false, snappedLive: false, pressX, pressY };
+  return { id, engaged: false, snappedLive: false, pressX, pressY };
 }
 
 /**
@@ -296,9 +253,12 @@ export function createDragMagnetGate(
  * previous step's decision — the press itself was raw, P4 having
  * switched the mode to 'normal'), then the gate is evaluated from
  * the current raw cursor and the returned mode (null = unchanged)
- * governs the NEXT move. One frame of lag, same as the P2 gate;
- * the release snap (dragMagnetReleaseTarget) covers a release
- * that lands within one frame of entering the zone.
+ * governs the NEXT move. One frame of lag, same as the old draw
+ * gate; the release snap (dragMagnetReleaseTarget) covers a release
+ * that lands within one frame of entering the zone. The mode flip
+ * only matters for tools whose live value the app does not
+ * override (measure) — ray anchor, generic control points and
+ * position drags all override the live value themselves.
  */
 export function stepDragMagnet(
   gate: DragMagnetGate,
@@ -308,20 +268,20 @@ export function stepDragMagnet(
 ): OverlayMode | null {
   gate.snappedLive = gate.engaged;
   const target = dragMagnetTarget(chart, x, y);
-  const next = dragMagnetEngaged(gate.liveMode, target, gate.engaged);
+  const next = dragMagnetEngaged(target);
   if (next === gate.engaged) return null;
   gate.engaged = next;
-  return next ? gate.liveMode : 'normal';
+  return next ? 'strong_magnet' : 'normal';
 }
 
 /**
  * Release-time snap target. The library computes each move's point
  * BEFORE onPressedMoving runs, so a mode flip only takes effect on
- * the NEXT move (one frame of lag, same as the P2 draw gate). A
+ * the NEXT move (one frame of lag, same as the old draw gate). A
  * drag that releases within one frame of entering the snap zone
  * would otherwise end raw — the controller evaluates the gate at
- * the release cursor (same rule, same hysteresis flag) and snaps
- * the final geometry instead of running the Item 4 compensation.
+ * the release cursor (same rule) and snaps the final geometry
+ * instead of running the Item 4 compensation.
  * Returns the target when the release cursor is in the snap zone,
  * else null.
  *
@@ -336,8 +296,6 @@ export function stepDragMagnet(
  */
 export function dragMagnetReleaseTarget(
   chart: Chart,
-  liveMode: OverlayMode,
-  engaged: boolean,
   x: number,
   y: number,
 ): DragMagnetTarget | null {
@@ -351,7 +309,7 @@ export function dragMagnetReleaseTarget(
   }
   const target = nearestOhlcToValue(chart, first.value, y, first.timestamp);
   if (target === null) return null;
-  return dragMagnetEngaged(liveMode, target, engaged) ? target : null;
+  return dragMagnetEngaged(target) ? target : null;
 }
 
 /**
@@ -385,10 +343,9 @@ export function dragMagnetRawPressPoint(
 
 /**
  * Position drags: snap a raw cursor value to the nearest OHLC
- * price across ALL loaded candles under the same gate rule.
+ * price across ALL loaded candles under the single 24px gate.
  * Returns the value to feed computePoints (the OHLC when
- * engaged, else the raw value) and the updated engaged flag
- * (hysteresis lives in the drag session). Callers pass the
+ * engaged, else the raw value). Callers pass the
  * already-converted cursor and its pane Y.
  *
  * The cursor's candle alone is the wrong scope (2026-12-09,
@@ -408,18 +365,13 @@ export function snapDragMagnetCursor(
   chart: Chart,
   cursor: { timestamp: number; value: number },
   cursorYPx: number,
-  liveMode: OverlayMode,
-  engaged: boolean,
-): { value: number; engaged: boolean } {
+): number {
   const target = nearestOhlcToValue(
     chart,
     cursor.value,
     cursorYPx,
     cursor.timestamp,
   );
-  const next = dragMagnetEngaged(liveMode, target, engaged);
-  return {
-    value: next && target !== null ? target.ohlc : cursor.value,
-    engaged: next,
-  };
+  const engaged = dragMagnetEngaged(target);
+  return engaged && target !== null ? target.ohlc : cursor.value;
 }

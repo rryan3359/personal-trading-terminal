@@ -325,11 +325,10 @@ export interface DrawingBarProps {
   onToggleKeepDrawing?: () => void;
 }
 
-const MAGNET_ORDER: MagnetMode[] = ['off', 'weak', 'strong'];
+const MAGNET_ORDER: MagnetMode[] = ['off', 'on'];
 const MAGNET_LABELS: Record<MagnetMode, string> = {
   off: '關',
-  weak: '弱',
-  strong: '強',
+  on: '開',
 };
 
 const ICON_PROPS = {
@@ -2256,7 +2255,7 @@ export default function DrawingBar({
       <div className="flex shrink-0 flex-col items-center gap-0.5 border-t border-[#2a2e39] py-1">
         <button
           onClick={cycleMagnet}
-          title={`磁吸：${MAGNET_LABELS[magnet]}（點擊切換，關 → 弱 → 強）`}
+          title={`磁吸：${MAGNET_LABELS[magnet]}（點擊切換）`}
           aria-label={`磁吸：${MAGNET_LABELS[magnet]}`}
           aria-pressed={magnet !== 'off'}
           data-testid="desktop-rail-magnet"
@@ -2528,13 +2527,13 @@ export default function DrawingBar({
           );
         })}
         <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
-        {/* Magnet (mobile): same cycle as desktop (off → weak →
-            strong, persisted `ptt:magnet`). Takes the pencil's
+        {/* Magnet (mobile): same toggle as desktop (off → on,
+            persisted `ptt:magnet`). Takes the pencil's
             former slot; the Keep drawing toggle lives on the
             desktop bar only now. */}
         <button
           onClick={cycleMagnet}
-          title={`磁吸：${MAGNET_LABELS[magnet]}（點擊切換，關 → 弱 → 強）`}
+          title={`磁吸：${MAGNET_LABELS[magnet]}（點擊切換）`}
           aria-label={`磁吸：${MAGNET_LABELS[magnet]}`}
           aria-pressed={magnet !== 'off'}
           data-testid="mobile-floating-magnet"
