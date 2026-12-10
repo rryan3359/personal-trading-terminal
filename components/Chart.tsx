@@ -2336,7 +2336,9 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
    * Closest visible overlay to a tap (client coords), within
    * `radiusPx`. Anchor polyline, segment distance; single-point
    * tools count as a point. Skipped: the transient measure overlay,
-   * text-annotation companions (':text') and invisible overlays.
+   * text-annotation companions (':text'), invisible overlays, and
+   * the in-progress overlay itself (its id is the active drawing
+   * id) — only completed overlays are "existing objects".
    * Locked overlays stay selectable, exactly like a mouse click
    * today. Only overlays on this interval's chart exist in the
    * chart, so the search is already interval-scoped. Anchor points
@@ -2344,11 +2346,19 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
    * against klinecharts 10.1.1 source: x is container-relative and
    * absolute y is the pane top + pane-relative y, i.e. also
    * container-relative.
+   * `opts.includeInterior` (default true) counts a press inside a
+   * rectangle/position fill as a hit (distance 0). Pass false when
+   * the caller only cares about the border/line — e.g. the P1(a)
+   * armed-tool disarm, where a fill click must start a new draw
+   * instead of disarming (rect-cannot-draw fix, cb481de6
+   * regression: a large existing rectangle's fill blocked any new
+   * draw over its whole interior).
    */
   const nearestOverlayAt = (
     clientX: number,
     clientY: number,
     radiusPx: number,
+    opts?: { includeInterior?: boolean },
   ): { id: string; dist: number } | null => {
     const chart = engineRef.current?.getChart() ?? null;
     const container = containerRef.current;
@@ -2356,11 +2366,14 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     const rect = container.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
+    const includeInterior = opts?.includeInterior !== false;
+    const drawingId = drawingControllerRef.current?.getDrawingId() ?? null;
     let best: { id: string; dist: number } | null = null;
     for (const o of chart.getOverlays()) {
       if (o.visible === false) continue;
       if (o.name === MEASURE_NAME) continue;
       if (o.id.endsWith(':text')) continue;
+      if (drawingId !== null && o.id === drawingId) continue;
       const pts = o.points.filter(
         (p): p is { timestamp: number; value: number } =>
           p.timestamp !== undefined && p.value !== undefined,
@@ -2438,7 +2451,13 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         const by1 = Math.max(coords[1].y, coords[2].y);
         const dx = Math.max(bx0 - x, 0, x - bx1);
         const dy = Math.max(by0 - y, 0, y - by1);
-        d = Math.hypot(dx, dy);
+        if (includeInterior || dx !== 0 || dy !== 0) {
+          d = Math.hypot(dx, dy);
+        } else {
+          // Inside the box and the caller does not count the fill
+          // (P1(a) disarm): distance to the nearest edge, border only.
+          d = Math.min(x - bx0, bx1 - x, y - by0, by1 - y);
+        }
       } else if (
         (o.name === 'rectangle' ||
           o.name === 'priceRange' ||
@@ -2483,7 +2502,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         // on the fill now deletes the shape, and a Shift+press on
         // the fill now grabs the shape instead of arming measure
         // (same as a Shift+press on its border since the g1 fix).
-        if (x >= leftX && x <= rightX && y >= topY && y <= botY) {
+        // Only when the caller counts the interior (default); the
+        // P1(a) disarm passes includeInterior: false so a fill
+        // click starts a new draw instead of disarming.
+        if (
+          includeInterior &&
+          x >= leftX &&
+          x <= rightX &&
+          y >= topY &&
+          y <= botY
+        ) {
           d = 0;
         }
       } else if (coords.length === 1) {
@@ -3117,8 +3145,16 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     // and the draw proceeds. modeRef is still 'Drawing' here; the
     // controller's onPressedMoveStart safety net (P1(a)) finishes
     // the Drawing→Selected transition when the press lands.
+    // includeInterior: false — a press inside a rectangle/position
+    // fill is NOT a hit here (only the border/line counts). A fill
+    // click starts a new draw; without this, a large existing
+    // rectangle's fill blocked any new draw over its whole
+    // interior (rect-cannot-draw, cb481de6 regression). Border and
+    // line presses still disarm and drag as before.
     if (modeRef.current === 'Drawing') {
-      const hit = nearestOverlayAt(e.clientX, e.clientY, 14);
+      const hit = nearestOverlayAt(e.clientX, e.clientY, 14, {
+        includeInterior: false,
+      });
       if (hit) {
         // P2: keep the touch crosshair visible for the drag that
         // follows (the disarm effect would otherwise hide it with
