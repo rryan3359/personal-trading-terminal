@@ -1271,6 +1271,24 @@ export default function Home() {
             >
               <PeakLogo />
             </div>
+            {/* Mobile (<md): same PEAK logo, TV-style bottom-left
+                inside the chart pane, above the time axis (Ryan
+                2026-12-11, TV mobile screenshot: TV puts its logo
+                in the same spot). Mobile only (md:hidden); the
+                desktop overlay above is untouched. Same
+                pointer-events-none + --peak-logo-ink behaviour and
+                the same bottom-8 (clears the ~22px time axis) and
+                text-[15px] size as desktop. The capsule row lives
+                below the chart pane (real flex row, not an overlay),
+                so the logo cannot cover it. */}
+            <div
+              data-testid="chart-peak-logo-mobile"
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-8 left-3 z-10 block text-[15px] md:hidden"
+              style={{ color: 'var(--peak-logo-ink)' }}
+            >
+              <PeakLogo />
+            </div>
           </div>
           {/* Desktop only: hidden on mobile, the chart fills to the
               capsules instead (see the layout comment at the top). */}
