@@ -324,6 +324,15 @@ export function stepDragMagnet(
  * the final geometry instead of running the Item 4 compensation.
  * Returns the target when the release cursor is in the snap zone,
  * else null.
+ *
+ * The target is the OHLC nearest the raw release value across ALL
+ * loaded candles (nearestOhlcToValue) — the same target as the live
+ * drag snaps (ray anchor, position, generic control-point override).
+ * The cursor's candle alone can sit far from the raw value when the
+ * drag crosses many bars, so its nearest OHLC goes the wrong way —
+ * and it differs from the live value, which would jump the point at
+ * release (2026-12-10: strong stuck to the cursor candle's wick tip
+ * while weak followed raw; unifying the target on nearestOhlcToValue).
  */
 export function dragMagnetReleaseTarget(
   chart: Chart,
@@ -332,7 +341,15 @@ export function dragMagnetReleaseTarget(
   x: number,
   y: number,
 ): DragMagnetTarget | null {
-  const target = dragMagnetTarget(chart, x, y);
+  const raw = chart.convertFromPixel([{ x, y }]);
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (
+    typeof first?.value !== 'number' ||
+    typeof first?.timestamp !== 'number'
+  ) {
+    return null;
+  }
+  const target = nearestOhlcToValue(chart, first.value, y, first.timestamp);
   if (target === null) return null;
   return dragMagnetEngaged(liveMode, target, engaged) ? target : null;
 }

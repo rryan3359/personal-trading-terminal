@@ -3401,11 +3401,106 @@ export function createDrawingController(
             }
           }
         }
-        // Anchor drags (Resizing) stop here: the ray live pin
-        // above is the only shared logic they need. The Shift
-        // axis lock and followers below are whole-drag (Moving)
-        // logic; anchor drags keep the existing move-end 45°
-        // behaviour.
+        // Generic control-point drags (segment, rectangle, fib, …):
+        // snap the dragged point's value to the OHLC nearest the raw
+        // cursor value, across all loaded candles — the same target
+        // as the ray anchor and position drags. Before this the live
+        // value came from the library's own snap (cursor-candle
+        // OHLC, strong clamping to high/low at any distance), so
+        // strong stuck to the cursor candle's wick tip while weak
+        // followed raw (2026-12-10 probe: segment dragged up stuck
+        // at the candle's high 60301.43 for 4 steps, weak never
+        // snapped). Only the dragged point's value is overridden
+        // (identified by the pressed figure's key, same as the
+        // release snap); its timestamp stays the library's. When
+        // the gate is not engaged, use the raw cursor value
+        // (corrects the library's one-frame-late mode flip, same
+        // as the ray anchor). Rectangle derived corners 6/7 are
+        // not stored points: resolve to the stored corner that
+        // defines that edge (top = the higher of p0/p1, bottom =
+        // the lower), so the override lands on a stored point.
+        // Body drags (Moving) never enter here — magnet-free.
+        if (
+          deps.mode.modeRef.current === 'Resizing' &&
+          !isPositionTool(saved.name) &&
+          saved.name !== 'horizontalRayLine' &&
+          saved.name !== MEASURE_NAME &&
+          typeof e.x === 'number' &&
+          typeof e.y === 'number'
+        ) {
+          const gate = dragMagnetGateRef.current;
+          const key = e.figure?.key;
+          let pointIndex: number | null = null;
+          if (
+            typeof key === 'string' &&
+            key.startsWith('overlay_figure_point_')
+          ) {
+            const n = Number(key.slice('overlay_figure_point_'.length));
+            pointIndex = Number.isInteger(n) ? n : null;
+          }
+          if (
+            gate !== null &&
+            gate.id === e.overlay.id &&
+            pointIndex !== null
+          ) {
+            let targetIndex = pointIndex;
+            if (
+              saved.name === 'rectangle' &&
+              (pointIndex === 6 || pointIndex === 7) &&
+              live.length >= 2
+            ) {
+              const v0 = live[0]?.value;
+              const v1 = live[1]?.value;
+              if (typeof v0 === 'number' && typeof v1 === 'number') {
+                targetIndex =
+                  pointIndex === 6
+                    ? v0 >= v1
+                      ? 0
+                      : 1
+                    : v0 <= v1
+                      ? 0
+                      : 1;
+              } else {
+                targetIndex = -1;
+              }
+            }
+            if (targetIndex >= 0 && targetIndex < live.length) {
+              const raw = e.chart.convertFromPixel([{ x: e.x, y: e.y }]);
+              const first = Array.isArray(raw) ? raw[0] : raw;
+              if (
+                typeof first?.value === 'number' &&
+                typeof first?.timestamp === 'number'
+              ) {
+                const target = nearestOhlcToValue(
+                  e.chart,
+                  first.value,
+                  e.y,
+                  first.timestamp,
+                );
+                const engaged = dragMagnetEngaged(
+                  gate.liveMode,
+                  target,
+                  gate.engaged,
+                );
+                const value =
+                  engaged && target !== null ? target.ohlc : first.value;
+                const snapped = live.map((p, i) =>
+                  i === targetIndex ? { ...p, value } : { ...p },
+                );
+                e.chart.overrideOverlay({
+                  id: e.overlay.id,
+                  points: snapped,
+                });
+                live = snapped;
+              }
+            }
+          }
+        }
+        // Control-point drags (Resizing) stop here: the ray live
+        // pin and the generic control-point snap above are the only
+        // shared logic they need. The Shift axis lock and followers
+        // below are whole-drag (Moving) logic; control-point drags
+        // keep the existing move-end 45° behaviour.
         if (deps.mode.modeRef.current === 'Resizing') return;
         // Item 5: Shift axis lock, whole drags of non-position tools
         // only. The lock is decided once per drag from the dominant
