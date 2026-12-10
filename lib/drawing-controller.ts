@@ -582,6 +582,20 @@ export interface DrawingController {
   clearSelection: () => void;
   resetChartClickOverlay: () => void;
   finishDrawing: (id: string) => boolean;
+  /**
+   * Mobile y-axis tap (2026-12-10, position-mobile-short-fix): a tap
+   * that lands on the price (y) axis places the draw point (at
+   * touchStart) but never reaches the library's draw-step handler
+   * (it lives on the main widget's OverlayView), so a position draw
+   * stays in progress with 2 raw points and the next tap completes
+   * it with the wrong price (TP ≈ entry → R:R 0.00). Finish such a
+   * stuck draw — position tool, last placement step, 2 complete
+   * points — via the same forceComplete + onDrawEnd sequence as a
+   * normal completion. Returns false when nothing is stuck.
+   * Deliberately NOT a widening of finishDrawing: Esc still cancels
+   * a position draw instead of finishing it.
+   */
+  finishStuckPositionDraw: () => boolean;
   currentOverlayMode: () => OverlayMode;
   /**
    * P4 (2026-12-02): magnet snap for a raw press-drag preview point
@@ -1980,6 +1994,61 @@ export function createDrawingController(
   };
 
   /**
+   * Finish a position draw stuck on the y-axis tap (see the
+   * interface note): the library placed the 2nd point but never
+   * advanced the step, so the draw sits at its last placement
+   * step with both points committed. Completing it here runs the
+   * normal onDrawEnd path (createPositionPointsFromDraw), so the
+   * saved points are the tap's own entry/TP at 1:2R — never the
+   * next tap's price. A draw at step 1 (only the entry placed) or
+   * any non-position draw is left alone.
+   */
+  const finishStuckPositionDraw = (): boolean => {
+    const chart = deps.getChart();
+    if (!chart) return false;
+    const id = drawingIdRef.current;
+    if (!id) return false;
+    try {
+      const overlay = chart.getOverlays({ id })[0];
+      if (!overlay) return false;
+      if (!isPositionTool(overlay.name)) return false;
+      // Stuck = waiting on the last placement step (totalStep 3:
+      // currentStep 2) with both points already committed by the
+      // tap. Anything else is a draw still in progress.
+      if (overlay.currentStep !== overlay.totalStep - 1) return false;
+      const complete = overlay.points.filter(
+        (p) => p.timestamp !== undefined && p.value !== undefined,
+      );
+      if (complete.length < 2) return false;
+      const imp = overlay as unknown as {
+        forceComplete?: () => void;
+        onDrawEnd?: (e: { chart: Chart; overlay: Overlay }) => void;
+      };
+      const store = (
+        chart as unknown as {
+          getChartStore?: () => {
+            progressOverlayComplete?: () => void;
+            getProgressOverlayInfo?: () => unknown;
+          };
+        }
+      ).getChartStore?.();
+      if (
+        typeof imp.forceComplete !== 'function' ||
+        typeof store?.progressOverlayComplete !== 'function' ||
+        store?.getProgressOverlayInfo?.() == null
+      ) {
+        return false;
+      }
+      imp.forceComplete();
+      store.progressOverlayComplete();
+      imp.onDrawEnd?.({ chart, overlay });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
    * Programmatic deselect: clear the React selection AND the chart's
    * stored click-overlay record, so the next click on the same drawing
    * still fires onSelected — the store short-circuits when id +
@@ -2042,6 +2111,47 @@ export function createDrawingController(
       ext.v = POSITION_V2;
       delete ext.posBoxLeft;
       return clamped;
+    }
+    // v2 save with only 2 points: an interactive draw that was
+    // persisted mid-draw (e.g. the y-axis tap never advanced the
+    // step, and a later persist saved the in-progress overlay).
+    // Its 2nd point is the TP candidate, NOT the legacy stop —
+    // complete it exactly like onDrawEnd does (1:2R from entry/TP)
+    // instead of the legacy branch, which would read it as the stop
+    // and derive a degenerate target at the entry. Genuine legacy
+    // 2-point saves have ext.v !== 2 and keep the old migration.
+    if (ext.v === POSITION_V2 && points.length === 2) {
+      const p0 = points[0];
+      const p1 = points[1];
+      if (
+        p0.timestamp !== undefined &&
+        p0.value !== undefined &&
+        p1.timestamp !== undefined &&
+        p1.value !== undefined
+      ) {
+        const chart = deps.getChart();
+        const completed = createPositionPointsFromDraw(
+          p0.timestamp,
+          p0.value,
+          p1.timestamp,
+          p1.value,
+          chart ? getVisiblePriceRange(chart) : null,
+          snap.tickSize,
+          snap.intervalMs,
+        );
+        if (
+          completed.some(
+            (p, i) =>
+              p.timestamp !== points[i]?.timestamp ||
+              p.value !== points[i]?.value,
+          )
+        ) {
+          positionMigrationWritebackRef.current = true;
+        }
+        ext.v = POSITION_V2;
+        delete ext.posBoxLeft;
+        return completed;
+      }
     }
     const posRR =
       typeof ext.posRR === 'number' && ext.posRR > 0 ? ext.posRR : 2;
@@ -5943,6 +6053,7 @@ export function createDrawingController(
     clearSelection,
     resetChartClickOverlay,
     finishDrawing,
+    finishStuckPositionDraw,
     currentOverlayMode,
     snapDrawPoint,
     getSelected,

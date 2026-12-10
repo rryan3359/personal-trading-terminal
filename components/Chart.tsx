@@ -3286,6 +3286,20 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         tapHintRefreshTimerRef.current = setTimeout(() => {
           tapHintRefreshTimerRef.current = null;
           refreshTapHint();
+          // Y-axis tap (2026-12-10, position-mobile-short-fix):
+          // a tap on the price axis places the draw point but
+          // never advances the library's draw step, so a position
+          // draw can sit stuck with both points committed; the
+          // next tap would then complete it with the wrong price.
+          // Finish it here — the tap's own price becomes the TP.
+          // Deliberately NOT at pointerup: the library's touchend
+          // may run after pointerup, and finishing first makes it
+          // treat the tap as an empty-space click and deselect the
+          // just-finished position (verified: mode ended Idle).
+          // At +120ms the library has settled: a main-pane tap
+          // already completed the draw (no-op here, stays
+          // Selected), a y-axis tap is finished now (Selected).
+          drawingController.finishStuckPositionDraw();
         }, 120);
       }
     }
