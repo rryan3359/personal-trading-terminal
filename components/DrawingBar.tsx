@@ -22,11 +22,13 @@
  * no direction toggle on the rail itself.
  *
  * The desktop floating favorites bar (TV bottom bar): horizontal
- * row of the starred tools in group order (or the 3 defaults when
+ * row of the starred tools in starred order (or the 3 defaults when
  * nothing is starred yet), draggable from anywhere on the bar,
  * position in `ptt:desktop-favorites-pos`, visibility in
  * `ptt:desktop-favorites-visible` (default on, toggled by the rail
- * star). Desktop only (`hidden md:flex`).
+ * star). Drag a tool icon to reorder the bar (Ryan 2026-12-10);
+ * the order persists in `ptt:favorite-tools`. Desktop only
+ * (`hidden md:flex`).
  *
  * Mobile (<md): the draggable floating favorites bar is untouched
  * (grip, drag, position in `ptt:mobile-tools-pos`, in-bar undo/redo,
@@ -44,7 +46,8 @@
  * removed the writes when the fixed rail went away; item 4
  * restores them because the rail is back.
  * The favorites list is shared between the desktop floating bar
- * and the mobile bar (one state); both show them in group order.
+ * and the mobile bar (one state); both show them in the same
+ * stored order (see the reorder note on loadFavoriteTools).
  *
  * The full tool list: mobile uses the bottom sheet below, desktop
  * uses one small flyout per group (GroupFlyout), each tool with a
@@ -210,6 +213,15 @@ const TOOLBAR_HIDDEN_TOOLS: ReadonlySet<DrawingTool> = new Set([
  *  lib/store.ts. Favorites: array of tool ids, in starred order. */
 const FAVORITE_TOOLS_KEY = 'ptt:favorite-tools';
 
+/** One-time order migration flag (favorites-bar-reorder,
+ *  2026-12-10): the bars used to display favorites in
+ *  TOOL_GROUPS order, not starred order. The stored order is now
+ *  the display order, so the first load after this change rewrites
+ *  the stored list into the order currently on screen (group
+ *  order) — existing bars keep their order, and manual reorders
+ *  after that win. */
+const FAV_ORDER_MIGRATED_KEY = 'ptt:favorite-tools-order-v1';
+
 /** Per-group last-used tool (TV UI parity batch 2, item 4): what
  *  each rail group button shows. Defined here only, never in
  *  lib/store.ts (same convention as the favorites key). Stored as
@@ -265,6 +277,21 @@ function loadFavoriteTools(): DrawingTool[] {
       if (typeof v === 'string' && known.has(v as DrawingTool) && !TOOLBAR_HIDDEN_TOOLS.has(v as DrawingTool) && !out.includes(v as DrawingTool)) {
         out.push(v as DrawingTool);
       }
+    }
+    // One-time migration (see FAV_ORDER_MIGRATED_KEY): the stored
+    // order becomes the display order, so rewrite it once into
+    // the group order the bars showed before this change.
+    try {
+      if (window.localStorage.getItem(FAV_ORDER_MIGRATED_KEY) === null) {
+        const sorted = sortToolsByGroup(out);
+        if (JSON.stringify(sorted) !== JSON.stringify(out)) {
+          window.localStorage.setItem(FAVORITE_TOOLS_KEY, JSON.stringify(sorted));
+        }
+        window.localStorage.setItem(FAV_ORDER_MIGRATED_KEY, '1');
+        return sorted;
+      }
+    } catch {
+      // Migration must never break loading favorites.
     }
     return out;
   } catch {
@@ -1051,8 +1078,10 @@ function clampFloatPos(
   return next.x === p.x && next.y === p.y ? p : next;
 }
 
-/** Display order for compact-bar favorites: group order, then tool
- *  order within the group (not starred order). */
+/** Group order for favorites: group order, then tool order within
+ *  the group. Used only by the one-time order migration in
+ *  loadFavoriteTools now — the bars display the stored order
+ *  (favorites-bar-reorder, 2026-12-10). */
 function sortToolsByGroup(ids: DrawingTool[]): DrawingTool[] {
   const order = new Map<DrawingTool, [number, number]>();
   TOOL_GROUPS.forEach((g, gi) =>
@@ -2051,12 +2080,12 @@ export default function DrawingBar({
     saveDeskFavPos(deskFavPosRef.current);
   };
 
-  /** Mobile compact bar: starred tools in group order, or the 3
-   *  defaults when nothing is starred yet. */
+  /** Compact-bar tools (both floating bars): the stored starred
+   *  order — manual drag-reorders persist in `ptt:favorite-tools`
+   *  and are the display order — or the 3 defaults when nothing
+   *  is starred yet. */
   const compactTools =
-    favorites.length > 0
-      ? sortToolsByGroup(favorites)
-      : DEFAULT_COMPACT_TOOLS;
+    favorites.length > 0 ? favorites : DEFAULT_COMPACT_TOOLS;
   const cycleMagnet = () => {
     const next =
       MAGNET_ORDER[(MAGNET_ORDER.indexOf(magnet) + 1) % MAGNET_ORDER.length];
@@ -2118,6 +2147,209 @@ export default function DrawingBar({
       onToolChange(id, continuous);
     }
   };
+
+  /** Manual reorder of the floating favorites bars (Ryan
+   *  2026-12-10): press a starred tool and drag it to a new slot;
+   *  release commits the order to `ptt:favorite-tools` (the same
+   *  key that stores the starred order, so it survives reload).
+   *  Same delayed-capture + 6px threshold pattern as the bar
+   *  drags: a press only becomes a reorder past the threshold, so
+   *  plain taps still reach the button as a click and arm the
+   *  tool. While dragging, the icon follows the pointer and a 2px
+   *  accent line marks the drop slot. Only real favorites are
+   *  reorderable — the 3 defaults (nothing starred yet) are not,
+   *  because reordering them would have to star them implicitly.
+   *  The bar-position drag never starts from a tool button (the
+   *  button stops the press from reaching the bar), so dragging
+   *  a tool reorders it and dragging the grip / gaps still moves
+   *  the whole bar. */
+  const [reorderDrag, setReorderDrag] = useState<{
+    id: DrawingTool;
+    fromIndex: number;
+    dx: number;
+    dy: number;
+    dropIndex: number;
+    dir: 'horizontal' | 'vertical';
+  } | null>(null);
+  const reorderRef = useRef<{
+    pointerId: number;
+    id: DrawingTool;
+    fromIndex: number;
+    startX: number;
+    startY: number;
+    started: boolean;
+    dir: 'horizontal' | 'vertical';
+    /** Slot centers (px, viewport) of the tool buttons in display
+     *  order, cached at drag start — used to compute the drop
+     *  slot. The dragged button's own center is included; the
+     *  drop count skips it. */
+    centers: number[];
+    minCenter: number;
+    maxCenter: number;
+    dropIndex: number;
+  } | null>(null);
+  /** Set when a reorder drag just committed: the click that
+   *  follows pointerup targets the same button (pointer capture),
+   *  so it must not arm the tool. */
+  const suppressFavClickRef = useRef(false);
+  /** Reorder only applies to real favorites (see above). */
+  const canReorder = favorites.length > 0;
+
+  /** Drop slot for a pointer position: how many OTHER buttons have
+   *  their slot center before the pointer. That count is the index
+   *  in the final array (others with the dragged item inserted
+   *  there). Computed from the slot centers cached at drag start,
+   *  so it is stable while the dragged icon follows the pointer. */
+  const dropIndexForPos = (
+    pos: number,
+    d: { centers: number[]; fromIndex: number },
+  ): number => {
+    let drop = 0;
+    for (let i = 0; i < d.centers.length; i++) {
+      if (i === d.fromIndex) continue;
+      if (d.centers[i] < pos) drop++;
+    }
+    return drop;
+  };
+
+  const onFavReorderPointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    id: DrawingTool,
+    dir: 'horizontal' | 'vertical',
+  ) => {
+    // A new press supersedes any stale click-suppress from a
+    // previous drag: Chrome fires no click after a long captured
+    // drag, so the flag set on pointerup would otherwise swallow
+    // the next tap on any tool button. The click that follows this
+    // press (if it is a tap) runs after this handler, so clearing
+    // here can never eat a click that belongs to this press.
+    suppressFavClickRef.current = false;
+    if (!canReorder) return;
+    // This press belongs to the tool button, not the bar body —
+    // keep the bar-position drag from recording it.
+    e.stopPropagation();
+    const barEl =
+      dir === 'horizontal' ? deskFavBarRef.current : floatBarRef.current;
+    if (!barEl) return;
+    const fromIndex = compactTools.indexOf(id);
+    if (fromIndex < 0) return;
+    const btns = Array.from(
+      barEl.querySelectorAll<HTMLButtonElement>('[data-fav-tool]'),
+    );
+    const centers = btns.map((b) => {
+      const r = b.getBoundingClientRect();
+      return dir === 'horizontal' ? r.left + r.width / 2 : r.top + r.height / 2;
+    });
+    if (centers.length === 0) return;
+    reorderRef.current = {
+      pointerId: e.pointerId,
+      id,
+      fromIndex,
+      startX: e.clientX,
+      startY: e.clientY,
+      started: false,
+      dir,
+      centers,
+      minCenter: centers[0],
+      maxCenter: centers[centers.length - 1],
+      dropIndex: fromIndex,
+    };
+  };
+
+  const onFavReorderPointerMove = (
+    e: React.PointerEvent<HTMLButtonElement>,
+  ) => {
+    const d = reorderRef.current;
+    if (!d || e.pointerId !== d.pointerId) return;
+    const pos = d.dir === 'horizontal' ? e.clientX : e.clientY;
+    const start = d.dir === 'horizontal' ? d.startX : d.startY;
+    if (!d.started) {
+      if (Math.abs(pos - start) <= FLOAT_DRAG_THRESHOLD_PX) return;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Pointer already gone; the drag still tracks by pointerId.
+      }
+      d.started = true;
+    }
+    // Drop slot from the pointer position (see dropIndexForPos).
+    const drop = dropIndexForPos(pos, d);
+    d.dropIndex = drop;
+    // Keep the dragged icon inside the tool row.
+    const origCenter = d.centers[d.fromIndex] ?? pos;
+    const clamped = Math.min(Math.max(pos, d.minCenter), d.maxCenter);
+    const offset = clamped - origCenter;
+    setReorderDrag({
+      id: d.id,
+      fromIndex: d.fromIndex,
+      dx: d.dir === 'horizontal' ? offset : 0,
+      dy: d.dir === 'vertical' ? offset : 0,
+      dropIndex: drop,
+      dir: d.dir,
+    });
+  };
+
+  const onFavReorderPointerUp = (
+    e: React.PointerEvent,
+  ) => {
+    const d = reorderRef.current;
+    if (!d || e.pointerId !== d.pointerId) return;
+    reorderRef.current = null;
+    if (!d.started) return; // Plain tap: the click arms the tool.
+    // A reorder drag just ran: swallow the click that follows.
+    suppressFavClickRef.current = true;
+    // The drop slot comes from the RELEASE position, not the last
+    // processed move — pointermove events can be coalesced or lag
+    // behind a fast release, which would otherwise commit a stale
+    // slot (a quick flick could land one slot off, or not move).
+    const to = dropIndexForPos(
+      d.dir === 'horizontal' ? e.clientX : e.clientY,
+      d,
+    );
+    const from = d.fromIndex;
+    setReorderDrag(null);
+    if (to === from) return;
+    setFavorites((prev) => {
+      const fromIdx = prev.indexOf(d.id);
+      if (fromIdx < 0) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(Math.min(to, next.length), 0, moved);
+      saveFavoriteTools(next);
+      return next;
+    });
+  };
+
+  /** Tool-button click for both floating bars: a click that
+   *  follows a reorder drag is swallowed (see above); any other
+   *  click arms the tool as before. */
+  const onFavToolClick = (e: React.MouseEvent, id: DrawingTool) => {
+    if (suppressFavClickRef.current) {
+      suppressFavClickRef.current = false;
+      return;
+    }
+    handleSelect(id, e.shiftKey);
+  };
+
+  /** Drop-slot indicator position for a bar rendering `tools` in
+   *  original order while a reorder drag is active: the index
+   *  before which the 2px line renders (0..tools.length). Derived
+   *  from the drop index in the final array — when the item moves
+   *  right, the line goes after the button at that final index,
+   *  i.e. one slot further in the original order. */
+  const reorderIndicatorAt = (
+    tools: DrawingTool[],
+    dir: 'horizontal' | 'vertical',
+  ): number | null => {
+    if (!reorderDrag || reorderDrag.dir !== dir) return null;
+    const k =
+      reorderDrag.dropIndex <= reorderDrag.fromIndex
+        ? reorderDrag.dropIndex
+        : reorderDrag.dropIndex + 1;
+    return Math.min(Math.max(k, 0), tools.length);
+  };
+  const deskFavIndicatorAt = reorderIndicatorAt(compactTools, 'horizontal');
+  const mobileFavIndicatorAt = reorderIndicatorAt(compactTools, 'vertical');
 
   return (
     <>
@@ -2366,10 +2598,12 @@ export default function DrawingBar({
     )}
     {/* Desktop (>=md): horizontal floating favorites bar (TV
         bottom bar, Ryan 2026-12-09 — restored alongside the fixed
-        rail, not instead of it). Shows the starred tools in group
+        rail, not instead of it). Shows the starred tools in stored
         order (or the 3 defaults when nothing is starred yet);
-        drag from anywhere on the bar, position persists in
-        localStorage; the rail star button toggles its visibility.
+        drag a tool icon to reorder it (order persists in
+        `ptt:favorite-tools`, 2026-12-10); drag from anywhere else
+        on the bar to move it, position persists in localStorage;
+        the rail star button toggles its visibility.
         Rendered only after mount (deskFavPos null on the server). */}
     {deskFavPos !== null && deskFavVisible && (
     <div
@@ -2383,8 +2617,8 @@ export default function DrawingBar({
         className="flex h-10 flex-row items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#000000]/75 px-1 shadow-2xl backdrop-blur-xl"
         onPointerDown={onDeskFavPointerDown}
         onPointerMove={onDeskFavPointerMove}
-        onPointerUp={onDeskFavPointerUp}
-        onPointerCancel={onDeskFavPointerUp}
+        onPointerUp={(e) => { onDeskFavPointerUp(e); onFavReorderPointerUp(e); }}
+        onPointerCancel={(e) => { onDeskFavPointerUp(e); onFavReorderPointerUp(e); }}
       >
         <div
           data-testid="desktop-fav-handle"
@@ -2395,19 +2629,40 @@ export default function DrawingBar({
         >
           <GripIcon />
         </div>
-        {compactTools.map((id) => {
+        {compactTools.map((id, i) => {
           const tool = TOOL_BY_ID.get(id);
           if (!tool) return null;
           const active = activeTool === id;
-          return (
+          const isDragging =
+            reorderDrag !== null &&
+            reorderDrag.dir === 'horizontal' &&
+            reorderDrag.id === id;
+          const btn = (
             <button
               key={id}
               title={hotkeyTitle(id, tool.label)}
               aria-label={tool.label}
               aria-pressed={active}
               data-testid={`desktop-fav-tool-${id}`}
-              onClick={(e) => handleSelect(id, e.shiftKey)}
+              data-fav-tool
+              onClick={(e) => onFavToolClick(e, id)}
               onDoubleClick={() => handleSelect(id, true)}
+              onPointerDown={(e) => onFavReorderPointerDown(e, id, 'horizontal')}
+              onPointerMove={onFavReorderPointerMove}
+              onPointerUp={onFavReorderPointerUp}
+              onPointerCancel={onFavReorderPointerUp}
+              style={
+                isDragging
+                  ? {
+                      transform: `translateX(${reorderDrag.dx}px) scale(1.06)`,
+                      opacity: 0.9,
+                      zIndex: 10,
+                      position: 'relative',
+                      cursor: 'grabbing',
+                      boxShadow: '0 4px 16px rgba(0,0,0,0.65)',
+                    }
+                  : undefined
+              }
               className={`${FLOAT_BUTTON_BASE} ${
                 active ? 'bg-[#2a2e39] text-[#2962ff]' : ''
               }`}
@@ -2416,7 +2671,24 @@ export default function DrawingBar({
               <ToolIcon tool={id} />
             </button>
           );
+          if (deskFavIndicatorAt === i) {
+            return [
+              <span
+                key={`ind-${id}`}
+                aria-hidden="true"
+                className="h-8 w-0.5 shrink-0 rounded bg-[#2962ff]"
+              />,
+              btn,
+            ];
+          }
+          return btn;
         })}
+        {deskFavIndicatorAt === compactTools.length && (
+          <span
+            aria-hidden="true"
+            className="h-8 w-0.5 shrink-0 rounded bg-[#2962ff]"
+          />
+        )}
       </div>
     </div>
     )}
@@ -2436,8 +2708,9 @@ export default function DrawingBar({
         2026-11-26 — replaces the fixed left rail, like the
         TradingView mobile toolbar in his screenshot). Narrow 40px,
         dark, icon-only, grip on top; only the starred tools show
-        (defaults when nothing is starred yet); drag from anywhere
-        on the bar (2026-12-03), position persists in localStorage.
+        (defaults when nothing is starred yet); drag a tool icon
+        to reorder it (2026-12-10); drag from anywhere else on the
+        bar (2026-12-03), position persists in localStorage.
         The cursor button exits drawing mode; ⋯ opens the full tool sheet. Magnet +
         in-bar undo/redo sit in the bar (Keep drawing lives
         on the desktop bar only). Undo/redo live in the bar; no round
@@ -2457,8 +2730,8 @@ export default function DrawingBar({
         className="flex w-10 flex-col items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#000000]/75 py-1 shadow-2xl backdrop-blur-xl"
         onPointerDown={onFloatBarPointerDown}
         onPointerMove={onFloatBarPointerMove}
-        onPointerUp={onFloatBarPointerUp}
-        onPointerCancel={onFloatBarPointerUp}
+        onPointerUp={(e) => { onFloatBarPointerUp(e); onFavReorderPointerUp(e); }}
+        onPointerCancel={(e) => { onFloatBarPointerUp(e); onFavReorderPointerUp(e); }}
       >
         <div
           data-testid="mobile-floating-handle"
@@ -2483,19 +2756,40 @@ export default function DrawingBar({
           <CursorModeIcon mode={cursorMode} />
         </button>
         <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
-        {compactTools.map((id) => {
+        {compactTools.map((id, i) => {
           const tool = TOOL_BY_ID.get(id);
           if (!tool) return null;
           const active = activeTool === id;
-          return (
+          const isDragging =
+            reorderDrag !== null &&
+            reorderDrag.dir === 'vertical' &&
+            reorderDrag.id === id;
+          const btn = (
             <button
               key={id}
               title={hotkeyTitle(id, tool.label)}
               aria-label={tool.label}
               aria-pressed={active}
               data-testid={`floating-tool-${id}`}
-              onClick={(e) => handleSelect(id, e.shiftKey)}
+              data-fav-tool
+              onClick={(e) => onFavToolClick(e, id)}
               onDoubleClick={() => handleSelect(id, true)}
+              onPointerDown={(e) => onFavReorderPointerDown(e, id, 'vertical')}
+              onPointerMove={onFavReorderPointerMove}
+              onPointerUp={onFavReorderPointerUp}
+              onPointerCancel={onFavReorderPointerUp}
+              style={
+                isDragging
+                  ? {
+                      transform: `translateY(${reorderDrag.dy}px) scale(1.06)`,
+                      opacity: 0.9,
+                      zIndex: 10,
+                      position: 'relative',
+                      cursor: 'grabbing',
+                      boxShadow: '0 4px 16px rgba(0,0,0,0.65)',
+                    }
+                  : undefined
+              }
               className={`${FLOAT_BUTTON_BASE} ${
                 active ? 'bg-[#2a2e39] text-[#2962ff]' : ''
               }`}
@@ -2504,7 +2798,24 @@ export default function DrawingBar({
               <ToolIcon tool={id} />
             </button>
           );
+          if (mobileFavIndicatorAt === i) {
+            return [
+              <span
+                key={`ind-${id}`}
+                aria-hidden="true"
+                className="h-0.5 w-8 shrink-0 rounded bg-[#2962ff]"
+              />,
+              btn,
+            ];
+          }
+          return btn;
         })}
+        {mobileFavIndicatorAt === compactTools.length && (
+          <span
+            aria-hidden="true"
+            className="h-0.5 w-8 shrink-0 rounded bg-[#2962ff]"
+          />
+        )}
         <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
         {/* Magnet (mobile): same toggle as desktop (off → on,
             persisted `ptt:magnet`). Takes the pencil's
