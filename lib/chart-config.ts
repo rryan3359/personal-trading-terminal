@@ -397,8 +397,11 @@ export const INDICATOR_OPTIONS: Array<{ id: string; label: string; mainPane: boo
   { id: 'MACD', label: 'MACD', mainPane: false },
 ];
 
-/** Indicators enabled on first visit. */
-export const DEFAULT_INDICATORS = ['MA', 'VOL'];
+/** Indicators enabled on first visit: none (Ryan 2026-12-11 — reopening
+ *  used to show MA + VOL by default; fresh state now starts with no
+ *  indicators. A saved preference, including an explicitly saved
+ *  empty list, always wins over this — see app/page.tsx load). */
+export const DEFAULT_INDICATORS: string[] = [];
 
 /** Milliseconds per candle for each timeframe (measure tool, copy offset,
  *  range bar). '1M' is approximate (30 days) — only used for counts. */

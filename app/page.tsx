@@ -392,9 +392,19 @@ export default function Home() {
     setWatchlistCollapsed(
       loadString(STORAGE_KEYS.watchlistCollapsed, '0') === '1',
     );
-    const savedIndicators = loadJSON<string[]>(STORAGE_KEYS.indicators, []);
+    // 'ptt:indicators' may legitimately be [] (the user turned every
+    // indicator off) — an empty array IS a saved preference, not "no
+    // preference". Only a missing / corrupt value (loadJSON returns
+    // the null fallback) falls back to DEFAULT_INDICATORS. The old
+    // `saved.length > 0 ? saved : DEFAULT` treated [] as unset, so
+    // turning everything off never survived a reload — reopening
+    // always restored MA + VOL (Ryan 2026-12-11).
+    const savedIndicators = loadJSON<string[] | null>(
+      STORAGE_KEYS.indicators,
+      null,
+    );
     setIndicators(
-      savedIndicators.length > 0 ? savedIndicators : DEFAULT_INDICATORS,
+      Array.isArray(savedIndicators) ? savedIndicators : DEFAULT_INDICATORS,
     );
     const savedChartType = loadString(
       STORAGE_KEYS.chartType,

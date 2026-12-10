@@ -10,18 +10,20 @@
  * props change (symbol / interval / indicators / lastKline /
  * loadError / connection / lastTick) or the hover target changes.
  *
- * The live-feed status ("Binance WS ● 即時 最後 tick …") sits next
- * to the symbol name here since 2026-12-11 (Ryan): it moved out of
- * the deleted status bar. The candle countdown ("收線 …") was
- * removed the same day (Ryan: "先刪掉") — CandleCountdown.tsx is
- * now unreferenced; do not re-add the countdown without Ryan.
+ * The last-tick readout ("最後 tick HH:MM:SS") sits next to the
+ * symbol name here since 2026-12-11 (Ryan): it moved out of the
+ * deleted status bar. The transport + live text ("Binance WS ● 即
+ * 時") was dropped 2026-12-11 01:30 (Ryan) — the legend shows only
+ * the last-tick time, inline, no extra line. The candle countdown
+ * ("收線 …") was removed the same day (Ryan: "先刪掉") —
+ * CandleCountdown.tsx is now unreferenced; do not re-add the
+ * countdown without Ryan.
  */
 import { memo, useEffect, useState } from 'react';
 import type { Chart, KLineData } from 'klinecharts';
 import type { Interval, DataSourceId } from '@/lib/types';
 import { INTERVAL_LABELS } from '@/lib/types';
 import { formatPrice } from '@/lib/format';
-import { STATUS_META } from '@/components/Toolbar';
 import type { BinanceSocketStatus } from '@/lib/ws/binance';
 import type { HoverTarget } from '@/lib/chart-crosshair';
 
@@ -57,10 +59,12 @@ interface ChartLegendProps {
   labelColor?: string;
   /**
    * Live-feed status, moved here from the deleted status bar
-   * (2026-12-11, Ryan): shown next to the symbol name.
-   * connectionStatus is the socket state; lastTickAt is the
-   * wall-clock ms of the last live tick (null before the first
-   * tick); okxTransport picks the OKX label (WS vs 輪詢).
+   * (2026-12-11, Ryan). Only lastTickAt is displayed now — the
+   * legend shows "最後 tick HH:MM:SS" next to the symbol name
+   * (transport + live text dropped 2026-12-11 01:30, Ryan).
+   * connectionStatus / okxTransport are still passed by Chart but
+   * currently not rendered; kept in the props so the plumbing
+   * survives if Ryan wants the status back.
    */
   connectionStatus?: BinanceSocketStatus;
   lastTickAt?: number | null;
@@ -98,9 +102,7 @@ const ChartLegend = memo(function ChartLegend({
   upColor = '#26a69a',
   downColor = '#ef5350',
   labelColor = '#787b86',
-  connectionStatus = 'closed',
   lastTickAt = null,
-  okxTransport = null,
 }: ChartLegendProps) {
   // Hover starts empty: no crosshair event can precede this mount,
   // and symbol switches clear it through the subscription below.
@@ -118,20 +120,10 @@ const ChartLegend = memo(function ChartLegend({
       ? ((legendKline.close - legendKline.open) / legendKline.open) * 100
       : 0;
 
-  // ---- live-feed status (ex-status bar) ---------------------------
-  // Transport label, same wording as the old status bar: Yahoo is
-  // REST polling, OKX shows WS vs 輪詢 by its live transport,
-  // Binance is WS. The dot + text come from Toolbar's STATUS_META
-  // so the legend and the top bar never disagree.
-  const transportLabel =
-    source === 'yahoo'
-      ? 'Yahoo 輪詢'
-      : source === 'okx'
-        ? okxTransport === 'ws'
-          ? 'OKX WS'
-          : 'OKX 輪詢'
-        : 'Binance WS';
-  const status = STATUS_META[connectionStatus];
+  // ---- last-tick readout (ex-status bar) ---------------------------
+  // Only the last-tick time is shown next to the symbol name
+  // ("· 最後 tick HH:MM:SS"); the transport label + live dot/text
+  // were dropped 2026-12-11 01:30 (Ryan) — no extra line.
   const lastTickText = lastTickAt !== null ? formatHMS(lastTickAt) : '—';
 
   // ---- legend indicator values ---------------------------------------
@@ -212,12 +204,7 @@ const ChartLegend = memo(function ChartLegend({
           data-testid="legend-connection"
           className="font-normal text-tv-muted"
         >
-          {' '}· {transportLabel}{' '}
-          <span
-            className={`inline-block h-2 w-2 rounded-full align-middle ${status.dot}`}
-            aria-hidden="true"
-          />{' '}
-          {status.text}{' '}
+          {' '}·{' '}
           <span className="font-mono tabular-nums">最後 tick {lastTickText}</span>
         </span>
       </div>
