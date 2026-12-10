@@ -36,6 +36,13 @@ import {
 } from '@/lib/google-auth';
 
 const COOKIE_NAME = 'ptt_session';
+/** Display profile for the account menu avatar (Google sign-in
+ *  only): base64url JSON { email, name, picture }. httpOnly, so
+ *  client JS never reads or tampers with it — GET /api/auth/me
+ *  serves it after verifying the session. Password sign-in never
+ *  sets it; /api/auth/me then falls back to the allowlisted email
+ *  with no name/picture. Cleared by POST /api/logout. */
+const PROFILE_COOKIE = 'ptt_profile';
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 /** Clear the one-time state/verifier cookies on a response. */
@@ -115,6 +122,8 @@ export async function GET(request: NextRequest) {
 
   // Same session cookie as POST /api/auth (see its header comment for
   // the format). The Google access token is dropped here, never stored.
+  // The display profile goes in its own httpOnly cookie (see the
+  // PROFILE_COOKIE comment above) for the account menu avatar.
   const expiry = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
   const sig = createHmac('sha256', secret)
     .update(String(expiry))
@@ -127,6 +136,23 @@ export async function GET(request: NextRequest) {
     path: '/',
     maxAge: SESSION_TTL_SECONDS,
   });
+  res.cookies.set(
+    PROFILE_COOKIE,
+    Buffer.from(
+      JSON.stringify({
+        email: userInfo.email,
+        name: userInfo.name,
+        picture: userInfo.picture,
+      }),
+    ).toString('base64url'),
+    {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: SESSION_TTL_SECONDS,
+    },
+  );
   clearOAuthCookies(res);
   return res;
 }

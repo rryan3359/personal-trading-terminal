@@ -26,6 +26,7 @@ import {
   useState,
   type RefObject,
 } from 'react';
+import AccountMenu from '@/components/AccountMenu';
 import { INTERVALS, INTERVAL_LABELS, type Interval } from '@/lib/types';
 import {
   CHART_TYPES,
@@ -302,6 +303,10 @@ export default function Toolbar({
 
   return (
     <header onScroll={closeAllMenus} className="flex h-10 shrink-0 items-center gap-3 overflow-x-auto whitespace-nowrap border-b border-tv-border bg-tv-workspace px-3">
+      {/* Account avatar, far left (TV-style, 2026-12-11): opens the
+          account menu (Google account / 首頁 / 語言 / 登出). */}
+      <AccountMenu onLogout={onLogout} />
+
       <button
         onClick={onOpenWatchlist}
         className="shrink-0 rounded px-2 py-1 text-xs text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong md:hidden"

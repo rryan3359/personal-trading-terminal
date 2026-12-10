@@ -149,11 +149,22 @@ export async function exchangeCodeForAccessToken(
 export interface GoogleUserInfo {
   email: string;
   emailVerified: boolean;
+  /** Display name from the `profile` scope, or null when Google
+   *  omits it. Used only for the account menu header — never for
+   *  auth decisions. */
+  name: string | null;
+  /** Profile picture URL from the `profile` scope (Google serves
+   *  these from lh3.googleusercontent.com), or null when Google
+   *  omits it. The account menu falls back to an initial-letter
+   *  circle when there is no picture. */
+  picture: string | null;
 }
 
 /**
- * Fetch the signed-in user's email from Google's userinfo endpoint.
- * Returns null on any failure (including a missing email field).
+ * Fetch the signed-in user's profile from Google's userinfo
+ * endpoint. Returns null on any failure (including a missing
+ * email field). Only email + email_verified gate sign-in; name /
+ * picture are display-only and may be null.
  */
 export async function fetchGoogleUserInfo(
   accessToken: string,
@@ -168,11 +179,21 @@ export async function fetchGoogleUserInfo(
     const json = (await res.json()) as {
       email?: unknown;
       email_verified?: unknown;
+      name?: unknown;
+      picture?: unknown;
     };
     if (typeof json.email !== 'string') return null;
     return {
       email: json.email.trim().toLowerCase(),
       emailVerified: json.email_verified === true,
+      name:
+        typeof json.name === 'string' && json.name.trim() !== ''
+          ? json.name.trim()
+          : null,
+      picture:
+        typeof json.picture === 'string' && json.picture !== ''
+          ? json.picture
+          : null,
     };
   } catch {
     return null;

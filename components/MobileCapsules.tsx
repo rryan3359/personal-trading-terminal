@@ -97,6 +97,7 @@ import {
 import { addSyncAppliedListener } from '@/lib/sync-engine';
 import type { WatchlistEntry } from '@/lib/watchlists';
 import CryptoIcon from '@/components/CryptoIcon';
+import AccountMenu from '@/components/AccountMenu';
 import { MoonIcon, SunIcon } from '@/components/ThemeIcons';
 import type { ResolvedTheme } from '@/lib/theme';
 import { baseAssetOf } from '@/lib/crypto-icons';
@@ -1432,6 +1433,11 @@ export function MobileTopBar({
       className="absolute left-0 right-0 top-0 z-20 flex items-start justify-between px-2 pt-2 md:hidden"
       data-testid="mobile-top-bar"
     >
+      {/* Left: account avatar (TV-style, 2026-12-11) + symbol /
+          interval pill. The avatar opens the account menu; the
+          pill stays exactly as before. */}
+      <div className="flex shrink-0 items-start gap-2">
+        <AccountMenu onLogout={onLogout} />
       <div
         className={`flex items-center gap-2 rounded-full px-2.5 py-1.5 ${CAPSULE_BG}`}
         data-testid="mobile-top-pill"
@@ -1466,6 +1472,7 @@ export function MobileTopBar({
           />
           {INTERVAL_LABELS[interval]}
         </button>
+      </div>
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <button

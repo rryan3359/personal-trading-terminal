@@ -96,6 +96,10 @@ export const STORAGE_KEYS = {
    *  TV UI parity batch 1, item 5: desktop bar only, mobile bar stays
    *  vertical. Unknown stored values fall back to 'vertical'. */
   favoritesOrientation: 'ptt:favorites-orientation',
+  /** UI language ('zh-TW' today; English is a later i18n task).
+   *  Only values the UI actually ships are ever stored — the
+   *  language picker never writes a language with no translations. */
+  language: 'ptt:language',
 } as const;
 
 /** Current drawings-store format version. v1 was keyed `${symbol}:${interval}`. v2 keyed bare symbols with scope/interval. v3 replaces scope/interval with visibleIntervals + text. v4 keys `${source}:${symbol}` (TV scopes drawings per symbol+exchange). */
