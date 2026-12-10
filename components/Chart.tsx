@@ -3129,6 +3129,26 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         onToolDoneRef.current();
       }
     }
+    // Rect-magnet draw gate (pointerdown pre-click): the
+    // onDrawing flip only governs the NEXT placement, so a first
+    // click with no hover behind it would use the ungated
+    // strong_magnet and snap mid-gap. Set the in-progress
+    // overlay's mode from the press pixel now, before the
+    // library's click places the point. Only while a draw is in
+    // progress (mode 'Drawing'); after a P1(a) disarm above
+    // there is no in-progress draw and this is a no-op. The
+    // press-drag path reads the same live mode, so its first
+    // point is covered too.
+    if (modeRef.current === 'Drawing') {
+      const container = containerRef.current;
+      if (container) {
+        const rect = container.getBoundingClientRect();
+        drawingController.setDrawMagnetModeAt(
+          e.clientX - rect.left,
+          e.clientY - rect.top,
+        );
+      }
+    }
     if (e.pointerType === 'touch') {
       touchTapStartRef.current = {
         pointerId: e.pointerId,

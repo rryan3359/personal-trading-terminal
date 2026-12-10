@@ -108,6 +108,7 @@ import {
   dragMagnetEngaged,
   dragMagnetRawPressPoint,
   dragMagnetReleaseTarget,
+  dragMagnetTarget,
   nearestOhlcToValue,
   snapDragMagnetCursor,
   stepDragMagnet,
@@ -601,6 +602,13 @@ export interface DrawingController {
   clearDrawingId: () => void;
   cancelDrawing: () => boolean;
   /**
+   * Rect-magnet draw gate (pointerdown pre-click): set the
+   * in-progress overlay's mode from a pane-coordinate press
+   * pixel, before the library's click places the point.
+   * Returns false when no draw is in progress.
+   */
+  setDrawMagnetModeAt: (paneX: number, paneY: number) => boolean;
+  /**
    * Position v2 (rule 4): cancel an in-progress position drag
    * (Esc / window blur) — restore the mousedown snapshot. Returns
    * whether a drag was cancelled.
@@ -1017,18 +1025,101 @@ export function createDrawingController(
   };
 
   /**
+   * Draw-time magnet gate (rect-magnet-fix, 2026-12-10): the
+   * library's strong_magnet snaps a placed point to the cursor
+   * candle's OHLC at ANY distance — aiming mid-gap between OHLCs
+   * lands the point up to half the gap away (probe, ZEC 15m:
+   * +8.40 / -7.92; Ryan's video ~+16). The 24px drag gate does
+   * not apply to draws, and snapDrawPoint mirrors the same
+   * ungated strong rule. So the draw mode is gated live:
+   * strong_magnet only when the cursor is within 24px of the
+   * cursor candle's nearest OHLC (dragMagnetTarget scope — the
+   * same bar, so both distance AND time are near); otherwise
+   * 'normal' and the point lands raw. No candle under the cursor
+   * (empty future area) -> 'normal', which matches the library
+   * (it skips the magnet block without a candle). Returns null
+   * when the event carries no cursor position; the caller then
+   * keeps the ungated mode.
+   */
+  const drawMagnetMode = (
+    chart: Chart,
+    x: number | undefined,
+    y: number | undefined,
+  ): OverlayMode | null => {
+    if (typeof x !== 'number' || typeof y !== 'number') return null;
+    const target = dragMagnetTarget(chart, x, y);
+    if (target === null) return 'normal';
+    return dragMagnetEngaged(target) ? 'strong_magnet' : 'normal';
+  };
+
+  /**
+   * Apply the gated draw mode to one in-progress overlay (shared
+   * by onDrawing and the pointerdown pre-click gate). A no-op
+   * when the overlay is gone or the mode already matches.
+   */
+  const applyDrawMagnetMode = (
+    chart: Chart,
+    overlayId: string,
+    x: number | undefined,
+    y: number | undefined,
+  ): void => {
+    const live = chart.getOverlays({ id: overlayId })[0];
+    if (!live) return;
+    const baseMode = currentOverlayMode();
+    let effectiveMode = baseMode;
+    if (baseMode === 'strong_magnet') {
+      const gated = drawMagnetMode(chart, x, y);
+      if (gated !== null) effectiveMode = gated;
+    }
+    if (live.mode !== effectiveMode) {
+      chart.overrideOverlay({ id: overlayId, mode: effectiveMode });
+    }
+  };
+
+  /**
+   * Pointerdown pre-click gate (rect-magnet-fix): the onDrawing
+   * flip only governs the NEXT placement, so a first click with
+   * no hover behind it (probe, or a click without moving the
+   * mouse) would still use the ungated strong_magnet. Call this
+   * from the container pointerdown, before the library's click,
+   * while a draw is in progress; it sets the in-progress
+   * overlay's mode from the press pixel (pane coords). Returns
+   * false when no draw is in progress. The press-drag path also
+   * reads the live mode (snapDrawPoint), so this covers its
+   * first point too. Continuous drawing (Keep drawing) sets its
+   * first point on mousedown, before this handler runs — its
+   * first point may still snap ungated; later points are gated
+   * by onDrawing.
+   */
+  const setDrawMagnetModeAt = (paneX: number, paneY: number): boolean => {
+    const id = drawingIdRef.current;
+    const chart = deps.getChart();
+    if (!id || !chart) return false;
+    applyDrawMagnetMode(chart, id, paneX, paneY);
+    return true;
+  };
+
+  /**
    * P4 (2026-12-02): magnet snap for a raw press-drag preview point.
    * Replicates the library's `_coordinateToPoint` Y rules
    * (klinecharts 10.1.1) for a step drawing, so a press-drag preview
    * goes through the same snap as a click-click preview: mode
    * 'normal' -> the raw value; 'strong_magnet' -> the nearest OHLC
-   * inside the candle's [low, high] range, high / low outside it
-   * (any distance — the strong rule). X (timestamp / dataIndex) is
-   * already bar-snapped by convertFromPixel and passes through
+   * inside the candle's [low, high] range, high / low outside it.
+   * Rect-magnet draw gate (2026-12-10): the strong rule snaps at
+   * ANY distance, so this replica is gated by the same 24px rule
+   * as the mode flip (drawMagnetMode) — strong only when the
+   * cursor is within 24px of the cursor candle's nearest OHLC,
+   * else the raw value. The gate has to live here, not only in
+   * the mode flip: the press-drag's capture-phase pointerdown
+   * derives its first point through this function BEFORE the
+   * React pointerdown gate runs, so an ungated replica would
+   * still snap its first point mid-gap. X (timestamp / dataIndex)
+   * is already bar-snapped by convertFromPixel and passes through
    * untouched. The LIVE overlay mode is the authority — the library
    * reads o.mode per frame. Returns null when the cursor converts
    * to no point; the raw point unchanged when there is no candle to
-   * snap against or the mode is normal.
+   * snap against, the mode is normal, or the gate is not engaged.
    */
   const snapDrawPoint = (
     chart: Chart,
@@ -1052,6 +1143,13 @@ export function createDrawingController(
     const live = chart.getOverlays({ id: overlay.id })[0];
     const mode = live?.mode ?? overlay.mode;
     if (mode === 'normal' || !mode) return point;
+    // Rect-magnet draw gate: same 24px rule as the mode flip.
+    // Without this, a press-drag / touch preview derived here
+    // snaps mid-gap even when the live mode predates the
+    // pointerdown gate (see the docstring above).
+    if (drawMagnetMode(chart, cursorX, cursorY) !== 'strong_magnet') {
+      return point;
+    }
     const d = chart
       .getDataList()
       ?.find((k) => k.timestamp === first.timestamp);
@@ -2134,11 +2232,17 @@ export function createDrawingController(
         // switch (or Ctrl press/release) applies to the rest of
         // the draw. Only when the live mode differs, so there is
         // no per-frame override cost.
-        const live = e.chart.getOverlays({ id: e.overlay.id })[0];
-        const effectiveMode = currentOverlayMode();
-        if (live && live.mode !== effectiveMode) {
-          e.chart.overrideOverlay({ id: e.overlay.id, mode: effectiveMode });
-        }
+        // Rect-magnet draw gate: a strong_magnet base is gated by
+        // drawMagnetMode — strong only when the cursor is within
+        // 24px of the cursor candle's nearest OHLC, else normal
+        // so the point lands raw. The library reads o.mode per
+        // frame, so this flip governs the next preview point and
+        // the click that places it; the click uses the mode from
+        // the last mousemove, which is the click pixel (the mouse
+        // hovers there before clicking). The FIRST click with no
+        // hover behind it is covered by the pointerdown gate
+        // (setDrawMagnetModeAt), which runs before the click.
+        applyDrawMagnetMode(e.chart, e.overlay.id, e.x, e.y);
         // Stage A: live-draw preview hook (Shift constrain). Mutates
         // preview points in place; never overrideOverlays.
         deps.onDrawingPreview?.(e.chart, e.overlay);
@@ -2164,6 +2268,18 @@ export function createDrawingController(
         // swallow the first real onMouseEnter onto it — clear the
         // stale click + hover records now (see resetChartClickOverlay).
         resetChartClickOverlay();
+        // Rect-magnet draw gate: the draw leaves the overlay mode
+        // at the last gated value ('normal' when the final click
+        // was far from any OHLC). Restore the canonical mode so
+        // the finished overlay's stored mode is the same as
+        // before the gate existed (strong_magnet when the magnet
+        // is on) — the drag press-start saves/restores this mode,
+        // and a later draw on a fresh overlay re-derives it.
+        const liveEnd = e.chart.getOverlays({ id: e.overlay.id })[0];
+        const canonicalMode = currentOverlayMode();
+        if (liveEnd && liveEnd.mode !== canonicalMode) {
+          e.chart.overrideOverlay({ id: e.overlay.id, mode: canonicalMode });
+        }
         // Position tools (v2, Phase B §4.2): a two-click draw
         // (totalStep: 3) — the first click sets the entry, the
         // second click (or press-drag release) sets the target;
@@ -5833,6 +5949,7 @@ export function createDrawingController(
     getDrawingId,
     clearDrawingId,
     cancelDrawing,
+    setDrawMagnetModeAt,
     cancelPositionDrag,
     cancelRectangleDrag,
     cancelRayDrag,
