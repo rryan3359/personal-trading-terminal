@@ -8,9 +8,11 @@
  * The first version was an INLINE horizontal lockup (small mark left
  * of the text); Ryan said the text was too big, the mark too small,
  * "看起來很廉價" (looks cheap). Proportions now follow the
- * reference: mark visual height : text height ≈ 4.4:1, mark width
- * ≈ 0.93 × text width. No tagline, no "FORGE STUDIO", no K-line /
- * candlestick elements.
+ * reference: mark ink height : text ink height ≈ 3.74:1, the
+ * PEAKFORGE STUDIO reference's true ratio (pixel analysis of the
+ * reference image: mark 187px tall — arc apex to mountain base —
+ * over text 50px tall; mark 289 wide, text 377 wide). No tagline,
+ * no "FORGE STUDIO", no K-line / candlestick elements.
  *
  * Font note (2026-12-11): the wordmark is NOT a font. The status
  * bar rendered "PEAK" as plain HTML text in a generic sans-serif,
@@ -29,9 +31,24 @@
  *
  * Sizing is em-based: the overlay wrapper sets the font-size
  * (desktop 16px, mobile 13px) and the whole lockup scales. The
- * mark SVG viewBox is cropped to its drawn content (arc top
- * y=12, base y=27) so the flex column has no dead space at the
+ * mark SVG viewBox is cropped to its drawn content (ink top
+ * y≈14.5, base y=27) so the flex column has no dead space at the
  * top; the wordmark viewBox is already tight.
+ *
+ * Arc geometry (2026-12-11, corrected — the earlier comment's
+ * "arc top y=12" was wrong, and the stacked batch's 4.46 ratio
+ * was computed from that false premise): the arc spans the
+ * 28-unit chord x=2..30 at y=27 with radius 14.3, so its
+ * sagitta is ≈11.4 and its centreline apex is y≈15.6 (ink top
+ * y≈14.6 with the 2-unit stroke). Mark ink height is therefore
+ * ≈12.5 units, giving an ink ratio ≈3.7 by canvas scan. A full
+ * semicircle (r=14, apex y=13) would give an ink ratio ≈4.5
+ * and overshoot the reference 3.74, so the radius is set by
+ * the ratio target, not by the y=12 figure (an apex at y=12
+ * would give ≈4.9). Ratio is measured by canvas ink scan, not
+ * by box ratio: the mark box still carries a small margin, so
+ * box ratio (≈ mark box / text box) reads slightly higher than
+ * the ink ratio.
  */
 
 const WORDMARK_D =
@@ -54,7 +71,7 @@ export default function PeakLogo({ className }: { className?: string }) {
   return (
     <span className={`inline-flex flex-col items-center ${className ?? ''}`}>
       <svg
-        viewBox="0 10 32 18"
+        viewBox="0 14 32 13"
         fill="none"
         aria-hidden="true"
         data-testid="peak-logo-mark"
@@ -62,7 +79,7 @@ export default function PeakLogo({ className }: { className?: string }) {
       >
         {/* Thick circular arc over the peaks (ends at the base line). */}
         <path
-          d="M2 27 A 15 15 0 0 1 30 27"
+          d="M2 27 A 14.3 14.3 0 0 1 30 27"
           stroke="currentColor"
           strokeWidth="2"
           strokeLinecap="butt"
