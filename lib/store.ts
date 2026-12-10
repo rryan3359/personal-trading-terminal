@@ -61,6 +61,12 @@ export const STORAGE_KEYS = {
    *  (removeDeletedFavorite) instead of minting a fresh id. */
   favoritesDeleted: 'ptt:favorites-deleted',
   indicators: 'ptt:indicators',
+  /** One-time migration flag (Ryan 2026-12-11): '1' once the
+   *  ['MA','VOL'] old-default migration has been considered on this
+   *  device. Without it, a ['MA','VOL'] the user turns on by choice
+   *  after the migration would look identical to the old default
+   *  and be wiped on the next reload. See app/page.tsx load. */
+  indicatorsMigrated: 'ptt:indicators-migrated-v1',
   lastSymbol: 'ptt:last-symbol',
   lastInterval: 'ptt:last-interval',
   /** Last-selected data source ('binance' | 'yahoo'), restored on load. */

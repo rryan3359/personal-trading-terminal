@@ -94,6 +94,7 @@ import {
 import {
   DEFAULT_CHART_TYPE,
   DEFAULT_INDICATORS,
+  LEGACY_DEFAULT_INDICATORS,
   type ChartType,
   type DrawingTool,
   type RangeId,
@@ -399,13 +400,56 @@ export default function Home() {
     // `saved.length > 0 ? saved : DEFAULT` treated [] as unset, so
     // turning everything off never survived a reload — reopening
     // always restored MA + VOL (Ryan 2026-12-11).
+    //
+    // One-time migration (Ryan 2026-12-11): the old default was
+    // ['MA','VOL'] and was auto-written on first visit, so a stored
+    // value exactly equal to it (in this order) is the old default,
+    // not a user choice — treat it as unset and use the new default
+    // [] instead, so a device that never chose indicators shows
+    // none on the first reload after the default-off change. The
+    // 'ptt:indicators-migrated-v1' flag makes this run at most once
+    // per device: it is set on the first load that considers the
+    // migration, whether or not it triggers, so a ['MA','VOL'] the
+    // user turns on afterwards is left alone. Any other saved value
+    // (including [], ["MA"], ["VOL"], or a different order) is
+    // never touched.
+    //
+    // The migrated [] is written back to storage synchronously
+    // here, not only via the save effect below: this hydration
+    // effect can run twice (React StrictMode double-invokes
+    // effects in dev) — the second run sees the flag already set
+    // and would otherwise restore the old value from storage
+    // before the save effect has written []. Writing [] now makes
+    // the migration atomic: any later run reads [] and keeps [].
     const savedIndicators = loadJSON<string[] | null>(
       STORAGE_KEYS.indicators,
       null,
     );
-    setIndicators(
-      Array.isArray(savedIndicators) ? savedIndicators : DEFAULT_INDICATORS,
-    );
+    const indicatorsMigrated =
+      loadString(STORAGE_KEYS.indicatorsMigrated, '') === '1';
+    if (!indicatorsMigrated) {
+      saveString(STORAGE_KEYS.indicatorsMigrated, '1');
+      const isOldDefault =
+        Array.isArray(savedIndicators) &&
+        savedIndicators.length === LEGACY_DEFAULT_INDICATORS.length &&
+        savedIndicators.every(
+          (v, i) => v === LEGACY_DEFAULT_INDICATORS[i],
+        );
+      if (isOldDefault) {
+        saveJSON(STORAGE_KEYS.indicators, DEFAULT_INDICATORS);
+      }
+      setIndicators(
+        isOldDefault
+          ? DEFAULT_INDICATORS
+          : Array.isArray(savedIndicators)
+            ? savedIndicators
+            : DEFAULT_INDICATORS,
+      );
+    } else {
+      setIndicators(
+        Array.isArray(savedIndicators) ? savedIndicators : DEFAULT_INDICATORS,
+      );
+    }
     const savedChartType = loadString(
       STORAGE_KEYS.chartType,
       DEFAULT_CHART_TYPE,

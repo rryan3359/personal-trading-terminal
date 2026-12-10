@@ -403,6 +403,15 @@ export const INDICATOR_OPTIONS: Array<{ id: string; label: string; mainPane: boo
  *  empty list, always wins over this — see app/page.tsx load). */
 export const DEFAULT_INDICATORS: string[] = [];
 
+/** The pre-2026-12-11 default indicator set (MA + VOL). It was
+ *  auto-written to 'ptt:indicators' on first visit, so a stored value
+ *  exactly equal to this is NOT proof the user chose it — it is the
+ *  old default. app/page.tsx migrates exactly this value (in this
+ *  order) to the new default [] once per device; any other saved
+ *  value, and any ['MA','VOL'] the user saves afterwards, is left
+ *  alone. */
+export const LEGACY_DEFAULT_INDICATORS: string[] = ['MA', 'VOL'];
+
 /** Milliseconds per candle for each timeframe (measure tool, copy offset,
  *  range bar). '1M' is approximate (30 days) — only used for counts. */
 export const INTERVAL_MS: Record<string, number> = {
