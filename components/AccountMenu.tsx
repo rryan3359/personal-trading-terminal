@@ -1,9 +1,13 @@
 'use client';
 
 /**
- * components/AccountMenu.tsx — circular avatar at the far left of the
- * top bar (desktop Toolbar + mobile top bar) and the account menu it
- * opens, TV-style (2026-12-11, Ryan).
+ * components/AccountMenu.tsx — circular avatar at the far left of
+ * the desktop top bar (Toolbar) and the account menu it opens,
+ * TV-style (2026-12-11, Ryan). On mobile the top-bar avatar is
+ * gone (2026-12-11, Ryan: the account lives in the menu page) —
+ * the menu page renders this component with hideAvatar + a
+ * controlled `open` prop and opens the same bottom sheet from its
+ * 帳號 row. Desktop is unchanged.
  *
  * Avatar: the Google profile picture when sign-in provided one,
  * otherwise a deterministic-colour circle with the email's first
@@ -98,8 +102,9 @@ function PersonIcon() {
 }
 
 /** Avatar circle: picture, initial fallback, or a person glyph
- *  while the profile is still loading. */
-function AvatarCircle({
+ *  while the profile is still loading. Exported for the mobile
+ *  menu page's 帳號 row (same rendering as the top-bar avatar). */
+export function AvatarCircle({
   profile,
   imgFailed,
   onImgError,
@@ -154,13 +159,34 @@ function AvatarCircle({
 
 export default function AccountMenu({
   onLogout,
+  hideAvatar = false,
+  open: openProp,
+  onOpenChange,
 }: {
   /** Log out: clear the session cookie and return to /login. */
   onLogout: () => void;
+  /** Hide the avatar button — the sheet is opened externally via
+   *  the controlled `open` prop (mobile menu page, 2026-12-11:
+   *  the top-left avatar is gone on mobile; the menu page's
+   *  帳號 row opens the sheet). */
+  hideAvatar?: boolean;
+  /** Controlled open state (mobile menu page). When omitted, the
+   *  avatar button owns the state as before (desktop top bar). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [openInternal, setOpenInternal] = useState(false);
+  const controlled = openProp !== undefined;
+  const open = controlled ? openProp : openInternal;
+  const setOpen = useCallback(
+    (v: boolean) => {
+      if (controlled) onOpenChange?.(v);
+      else setOpenInternal(v);
+    },
+    [controlled, onOpenChange],
+  );
   const [view, setView] = useState<MenuView>('main');
   /** Current UI language. State, not a render-time localStorage
    *  read (SSR has no window; the mount effect below syncs the
@@ -218,7 +244,7 @@ export default function AccountMenu({
   const close = useCallback(() => {
     setOpen(false);
     setView('main');
-  }, []);
+  }, [setOpen]);
 
   const openMenu = useCallback(() => {
     const btn = btnRef.current;
@@ -231,7 +257,7 @@ export default function AccountMenu({
     }
     setView('main');
     setOpen(true);
-  }, []);
+  }, [setOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -432,23 +458,25 @@ export default function AccountMenu({
 
   return (
     <>
-      <button
-        ref={btnRef}
-        type="button"
-        onClick={() => (open ? close() : openMenu())}
-        aria-label="帳號選單"
-        aria-expanded={open}
-        data-testid="account-avatar"
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full ring-1 ring-tv-border hover:ring-tv-text-2"
-      >
-        <AvatarCircle
-          profile={profile}
-          imgFailed={imgFailed}
-          onImgError={() => setImgFailed(true)}
-          sizeClass="h-7 w-7"
-          textClass="text-xs"
-        />
-      </button>
+      {!hideAvatar && (
+        <button
+          ref={btnRef}
+          type="button"
+          onClick={() => (open ? close() : openMenu())}
+          aria-label="帳號選單"
+          aria-expanded={open}
+          data-testid="account-avatar"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full ring-1 ring-tv-border hover:ring-tv-text-2"
+        >
+          <AvatarCircle
+            profile={profile}
+            imgFailed={imgFailed}
+            onImgError={() => setImgFailed(true)}
+            sizeClass="h-7 w-7"
+            textClass="text-xs"
+          />
+        </button>
+      )}
 
       {open &&
         createPortal(

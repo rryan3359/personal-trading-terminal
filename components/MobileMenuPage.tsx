@@ -1,7 +1,10 @@
 /**
  * components/MobileMenuPage.tsx — mobile-only menu page (TV home-page
- * copy, 2026-12-04). Only real rows: 設定 (opens the existing
- * ChartAppearanceDialog) / 登出 (existing handler) / 關於 (static).
+ * copy, 2026-12-04). Only real rows: 帳號 (small avatar + name /
+ * email — the mobile top-bar avatar moved here 2026-12-11, Ryan;
+ * taps open the same account bottom sheet as the desktop avatar)
+ * / 設定 (opens the existing ChartAppearanceDialog) / 登出
+ * (existing handler) / 關於 (static).
  * TV's menu page is mostly account/social features (profile,
  * subscribe, refer, rate, help) that do not apply to a single-user
  * private terminal — all omitted, along with any TV branding.
@@ -12,7 +15,10 @@
 
 'use client';
 
+import { useEffect, useState } from 'react';
+import AccountMenu, { AvatarCircle } from '@/components/AccountMenu';
 import DataSourcesAttribution from '@/components/DataSourcesAttribution';
+import { fetchUserProfile, type UserProfile } from '@/lib/profile';
 
 export default function MobileMenuPage({
   onOpenAppearanceSettings,
@@ -27,10 +33,25 @@ export default function MobileMenuPage({
    *  the tab-in mount animation. */
   leaving?: boolean;
 }) {
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [imgFailed, setImgFailed] = useState(false);
+  /** Account sheet open state (controlled AccountMenu below). */
+  const [accountOpen, setAccountOpen] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchUserProfile().then((p) => {
+      if (!cancelled) setProfile(p);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   return (
     <div
       data-testid="mobile-menu-page"
-      className={`flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#000000] text-[#d1d4dc] md:hidden ${
+      className={`flex h-full min-h-0 min-w-0 flex-1 flex-col bg-tv-app text-tv-text md:hidden ${
         leaving
           ? 'pointer-events-none animate-[tab-out_200ms_ease-in_forwards]'
           : 'animate-[tab-in_200ms_ease-out]'
@@ -47,6 +68,39 @@ export default function MobileMenuPage({
           content's bottom edge, so the last item needs ~64px of
           clearance to stay reachable above the capsule. */}
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-16 pt-3">
+        {/* 帳號 (2026-12-11, Ryan: the mobile top-bar avatar is
+            gone; the account lives here). Small avatar + name /
+            email; taps open the same account bottom sheet as the
+            desktop avatar (Google account / 首頁 / 語言 / 資訊 /
+            登出, unchanged). */}
+        <button
+          type="button"
+          data-testid="mobile-menu-account"
+          onClick={() => setAccountOpen(true)}
+          className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left hover:bg-tv-hover"
+        >
+          <AvatarCircle
+            profile={profile}
+            imgFailed={imgFailed}
+            onImgError={() => setImgFailed(true)}
+            sizeClass="h-8 w-8"
+            textClass="text-sm"
+          />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-semibold text-tv-text-strong">
+              {profile?.name ?? profile?.email ?? '帳號'}
+            </span>
+            {profile?.name !== null && profile?.name !== undefined && (
+              <span className="block truncate text-xs text-tv-muted">
+                {profile.email}
+              </span>
+            )}
+          </span>
+          <span aria-hidden className="text-tv-muted">
+            ›
+          </span>
+        </button>
+        <div className="my-1 border-t border-tv-border" aria-hidden="true" />
         <button
           type="button"
           data-testid="mobile-menu-settings"
@@ -88,6 +142,15 @@ export default function MobileMenuPage({
           </p>
         </div>
       </div>
+      {/* Account sheet, opened from the 帳號 row above. No avatar
+          button here (hideAvatar) — the sheet is portalled to
+          document.body, so it shows above this page. */}
+      <AccountMenu
+        onLogout={onLogout}
+        hideAvatar
+        open={accountOpen}
+        onOpenChange={setAccountOpen}
+      />
     </div>
   );
 }
