@@ -953,12 +953,21 @@ const DEFAULT_COMPACT_TOOLS: DrawingTool[] = [
 /** Floating tools bar position (mobile), persisted in localStorage. */
 const FLOATING_TOOLS_POS_KEY = 'ptt:mobile-tools-pos';
 /** Bar width (px) and the bottom clearance (px) the drag clamp keeps
- *  free so the bar can never cover the bottom stack (bottom bar +
- *  mini quote bar + bottom nav ≈ 190px on a phone; 200 leaves a
- *  small margin). The clearance applies to the bar's BOTTOM edge —
- *  see clampFloatPos, which subtracts the measured bar height. */
+ *  free so the bar can never cover the bottom capsule bar. The
+ *  clearance applies to the bar's BOTTOM edge — see clampFloatPos,
+ *  which subtracts the measured bar height.
+ *  (2026-12-11 fix: was 200, based on a stale "bottom bar + mini
+ *  quote bar + bottom nav ≈ 190px". The mini quote bar + bottom nav
+ *  are NEVER on the chart tab since 2026-12-05 — only the
+ *  MobileBottomBar capsule row is. Probe-measured on 390×844:
+ *  bottom bar is 82px tall at safe-area 0 (top y=762), and
+ *  ~112px with a 34px iPhone home-indicator safe area
+ *  (10px pt + 48px capsule/buttons + max(24px, safe+20px)
+ *  padding). 120 = 112 + 8px margin, so the bar can be dragged
+ *  down to just above the capsule instead of stopping 200px
+ *  short — that 200px wall was the "air wall" Ryan reported.) */
 const FLOAT_W = 40;
-const FLOAT_BOTTOM_CLEAR = 200;
+const FLOAT_BOTTOM_CLEAR = 120;
 /** Pre-measure bar-height estimate (px) for the clamp before the
  *  first render measures the real height: grip + cursor + 3 default
  *  tools + magnet + hide/lock/clear + undo/redo + ⋯ ≈ 500px. The
