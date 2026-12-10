@@ -1306,29 +1306,34 @@ export default function Home() {
                 2026-12-11, Ryan). Desktop only; pointer-events-none
                 so it never intercepts a press; ink follows the
                 theme via --peak-logo-ink (white on dark, black on
-                light). bottom-8 clears the ~22px time axis. */}
+                light). bottom-8 clears the ~22px time axis.
+                STACKED lockup since 2026-12-11 (Ryan: inline mark
+                looked cheap) — big arc+peaks mark on top, small
+                PEAK text below; text-[16px] sets the em scale
+                (~104px wide, ~75px tall). */}
             <div
               data-testid="chart-peak-logo"
               aria-hidden="true"
-              className="pointer-events-none absolute bottom-8 left-3 z-10 hidden text-[15px] md:block"
+              className="pointer-events-none absolute bottom-8 left-3 z-10 hidden text-[16px] md:block"
               style={{ color: 'var(--peak-logo-ink)' }}
             >
               <PeakLogo />
             </div>
-            {/* Mobile (<md): same PEAK logo, TV-style bottom-left
-                inside the chart pane, above the time axis (Ryan
-                2026-12-11, TV mobile screenshot: TV puts its logo
-                in the same spot). Mobile only (md:hidden); the
-                desktop overlay above is untouched. Same
+            {/* Mobile (<md): same STACKED PEAK logo, TV-style
+                bottom-left inside the chart pane, above the time
+                axis (Ryan 2026-12-11, TV mobile screenshot: TV puts
+                its logo in the same spot). Mobile only (md:hidden);
+                the desktop overlay above is untouched. Same
                 pointer-events-none + --peak-logo-ink behaviour and
-                the same bottom-8 (clears the ~22px time axis) and
-                text-[15px] size as desktop. The capsule row lives
-                below the chart pane (real flex row, not an overlay),
-                so the logo cannot cover it. */}
+                the same bottom-8 (clears the ~22px time axis), at
+                text-[13px] so the stacked lockup is narrower
+                (~85px wide, ~61px tall) on the 390px screen. The
+                capsule row lives below the chart pane (real flex
+                row, not an overlay), so the logo cannot cover it. */}
             <div
               data-testid="chart-peak-logo-mobile"
               aria-hidden="true"
-              className="pointer-events-none absolute bottom-8 left-3 z-10 block text-[15px] md:hidden"
+              className="pointer-events-none absolute bottom-8 left-3 z-10 block text-[13px] md:hidden"
               style={{ color: 'var(--peak-logo-ink)' }}
             >
               <PeakLogo />

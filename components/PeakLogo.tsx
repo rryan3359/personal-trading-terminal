@@ -1,8 +1,16 @@
 /**
- * PeakLogo.tsx — PEAK brand lockup (v2, Ryan 2026-12-10/11): bold
- * mountain peaks under a thick circular arc + the geometric PEAK
- * wordmark, recreated as clean inline SVG (no raster image, no
- * tagline, no K-line / candlestick elements).
+ * PeakLogo.tsx — PEAK brand lockup (v2, Ryan 2026-12-10/11), STACKED
+ * layout (Ryan 2026-12-11 02:27): the arc+mountain mark sits on TOP
+ * and dominates, the geometric PEAK wordmark sits BELOW it, smaller
+ * — like the PEAKFORGE STUDIO reference Ryan sent (big arc + three
+ * peaks on top, bold condensed text underneath, no tagline).
+ *
+ * The first version was an INLINE horizontal lockup (small mark left
+ * of the text); Ryan said the text was too big, the mark too small,
+ * "看起來很廉價" (looks cheap). Proportions now follow the
+ * reference: mark visual height : text height ≈ 4.4:1, mark width
+ * ≈ 0.93 × text width. No tagline, no "FORGE STUDIO", no K-line /
+ * candlestick elements.
  *
  * Font note (2026-12-11): the wordmark is NOT a font. The status
  * bar rendered "PEAK" as plain HTML text in a generic sans-serif,
@@ -18,6 +26,12 @@
  * hardcoded here. The parent sets the colour (the chart overlay
  * uses the --peak-logo-ink token), so the lockup is white on dark
  * surfaces and black on light ones.
+ *
+ * Sizing is em-based: the overlay wrapper sets the font-size
+ * (desktop 16px, mobile 13px) and the whole lockup scales. The
+ * mark SVG viewBox is cropped to its drawn content (arc top
+ * y=12, base y=27) so the flex column has no dead space at the
+ * top; the wordmark viewBox is already tight.
  */
 
 const WORDMARK_D =
@@ -38,13 +52,13 @@ const WORDMARK_D =
 
 export default function PeakLogo({ className }: { className?: string }) {
   return (
-    <span className={`inline-flex items-center gap-[0.35em] ${className ?? ''}`}>
+    <span className={`inline-flex flex-col items-center ${className ?? ''}`}>
       <svg
-        viewBox="0 0 32 32"
+        viewBox="0 10 32 18"
         fill="none"
         aria-hidden="true"
         data-testid="peak-logo-mark"
-        className="h-[1.3em] w-[1.3em] shrink-0"
+        className="h-auto w-[6.5em] shrink-0"
       >
         {/* Thick circular arc over the peaks (ends at the base line). */}
         <path
@@ -68,7 +82,7 @@ export default function PeakLogo({ className }: { className?: string }) {
         fill="currentColor"
         aria-hidden="true"
         data-testid="peak-logo-wordmark"
-        className="h-[1em] w-auto shrink-0"
+        className="mt-[0.3em] h-[0.7em] w-auto shrink-0"
       >
         <path d={WORDMARK_D} fillRule="evenodd" />
       </svg>
