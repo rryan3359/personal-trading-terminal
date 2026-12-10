@@ -48,7 +48,9 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { type KLineData } from 'klinecharts';
 import type { Interval, DataSourceId } from '@/lib/types';
 import { INTERVAL_LABELS } from '@/lib/types';
@@ -276,6 +278,13 @@ export interface ChartProps {
    *  gear, context menu). */
   onOpenAppearanceSettings?: () => void;
   /**
+   * Top-bar slot (in Toolbar, immediately left of 登出) that hosts
+   * the chart's settings-gear + object-list buttons via a portal,
+   * so they keep Chart-local state (object-list count / open) while
+   * rendering in the top bar. Moved from the chart's top-right
+   * corner 2026-12-11 (Ryan). */
+  chartActionsSlotRef?: RefObject<HTMLDivElement | null>;
+  /**
    * Called after the context menu's 重設圖表檢視 restores the default
    * view, so the page can sync the RangeBar highlight (activeRange
    * lives in the page, not in Chart).
@@ -435,6 +444,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     chartType,
     appearance,
     onOpenAppearanceSettings,
+    chartActionsSlotRef,
     onResetView,
     onConnectionStatus,
     onLastTick,
@@ -735,6 +745,14 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const objectListPanelRef = useRef<HTMLDivElement | null>(null);
   /** Object-list toggle button (outside-click close excludes it). */
   const objectListToggleRef = useRef<HTMLButtonElement | null>(null);
+  /**
+   * Portal target for the top-bar chart-actions slot (Toolbar
+   * renders the container before Chart mounts, so the ref is set
+   * by the time this effect runs). */
+  const [topBarSlot, setTopBarSlot] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    setTopBarSlot(chartActionsSlotRef?.current ?? null);
+  }, [chartActionsSlotRef]);
   /** Shown when the current symbol's init load delivered no bars. */
   const [loadError, setLoadError] = useState<string | null>(null);
   /** K-line replay state (IDLE_REPLAY when replay is off). */
@@ -3574,57 +3592,60 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         onStepBack={() => engineRef.current?.stepBackReplay()}
         onSpeed={(ms) => engineRef.current?.setReplaySpeed(ms)}
       />
-      {/* Top-right corner: chart settings gear + object list toggle
-          (Phase 2 Step 5, G-07/G-08). The legend owns the top-left
-          and the floating bar the bottom centre, so this corner is
-          free on desktop and mobile. The gear is the always-visible
-          appearance entry — the toolbar gear sits at the far right of
-          a horizontally scrolling bar, so it needs a scroll to reach
-          on phones. Desktop-only since 2026-11-27: on mobile the
-          entries live in the 分析中心, and this row would collide
-          with the MobileTopBar's collapse chevron at the same
-          corner. */}
-      <div className="absolute right-2 top-2 z-20 hidden items-center gap-1.5 md:flex">
-        <button
-          data-testid="chart-appearance-settings"
-          title="圖表設定"
-          aria-label="圖表設定"
-          onClick={() => onOpenAppearanceSettingsRef.current?.()}
-          className="flex h-8 w-8 items-center justify-center rounded-md border border-tv-border bg-tv-panel/75 text-tv-text shadow-tv-chip backdrop-blur-xl hover:bg-tv-elevated"
-        >
-          <BarGearIcon />
-        </button>
-        <button
-          ref={objectListToggleRef}
-          data-testid="object-list-toggle"
-          title="物件清單"
-          aria-label="物件清單"
-          aria-expanded={objectListOpen}
-          onClick={() => drawingController.toggleObjectList()}
-          className="flex h-8 items-center gap-1.5 rounded-md border border-tv-border bg-tv-panel/75 px-2.5 text-xs text-tv-text shadow-tv-chip backdrop-blur-xl hover:bg-tv-elevated"
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 14 14"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            aria-hidden="true"
-          >
-            <line x1="2" y1="3.5" x2="12" y2="3.5" />
-            <line x1="2" y1="7" x2="12" y2="7" />
-            <line x1="2" y1="10.5" x2="12" y2="10.5" />
-          </svg>
-          物件清單
-          {objectListItems.length > 0 && (
-            <span className="rounded-full bg-tv-accent px-1.5 py-px text-[10px] font-semibold text-tv-text-strong">
-              {objectListItems.length}
-            </span>
-          )}
-        </button>
-      </div>
+      {/* Chart actions (settings gear + object list toggle,
+          Phase 2 Step 5, G-07/G-08): portaled into Toolbar's slot
+          immediately left of 登出, so they render in the top bar
+          while keeping Chart-local state (object-list count/open).
+          Moved from this corner 2026-12-11 (Ryan) — the old
+          absolute row is gone, no duplicate buttons remain.
+          Desktop-only via the top bar itself (Toolbar renders
+          inside `hidden md:block`); on mobile the entries live in
+          the 分析中心. */}
+      {topBarSlot &&
+        createPortal(
+          <>
+            <button
+              data-testid="chart-appearance-settings"
+              title="圖表設定"
+              aria-label="圖表設定"
+              onClick={() => onOpenAppearanceSettingsRef.current?.()}
+              className="flex h-7 w-7 items-center justify-center rounded text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
+            >
+              <BarGearIcon />
+            </button>
+            <button
+              ref={objectListToggleRef}
+              data-testid="object-list-toggle"
+              title="物件清單"
+              aria-label="物件清單"
+              aria-expanded={objectListOpen}
+              onClick={() => drawingController.toggleObjectList()}
+              className="flex h-7 items-center gap-1.5 rounded px-2 text-xs text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 14 14"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <line x1="2" y1="3.5" x2="12" y2="3.5" />
+                <line x1="2" y1="7" x2="12" y2="7" />
+                <line x1="2" y1="10.5" x2="12" y2="10.5" />
+              </svg>
+              物件清單
+              {objectListItems.length > 0 && (
+                <span className="rounded-full bg-tv-accent px-1.5 py-px text-[10px] font-semibold text-tv-text-strong">
+                  {objectListItems.length}
+                </span>
+              )}
+            </button>
+          </>,
+          topBarSlot,
+        )}
       {objectListOpen && (
         <div ref={objectListPanelRef}>
           <ObjectList

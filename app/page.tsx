@@ -310,6 +310,9 @@ export default function Home() {
   /** Binance spot symbols, or null while still loading. */
   const [symbolList, setSymbolList] = useState<SymbolInfo[] | null>(null);
   const chartRef = useRef<ChartHandle | null>(null);
+  /** Top-bar slot for the chart's settings-gear + object-list
+   *  buttons (Chart portals them into Toolbar, left of 登出). */
+  const chartActionsSlotRef = useRef<HTMLDivElement | null>(null);
   const router = useRouter();
 
   // Log out (Phase 1 gate): clear the session cookie server-side, then
@@ -1070,6 +1073,7 @@ export default function Home() {
               : 'idle'
         }
         onLogout={handleLogout}
+        chartActionsSlotRef={chartActionsSlotRef}
       />
       </div>
       <div
@@ -1128,6 +1132,7 @@ export default function Home() {
               chartType={chartType}
               appearance={appearance}
               onOpenAppearanceSettings={() => setAppearanceDialogOpen(true)}
+              chartActionsSlotRef={chartActionsSlotRef}
               onResetView={() => setActiveRange('1M')}
               onConnectionStatus={setConnectionStatus}
               onLastTick={setLastTickAt}

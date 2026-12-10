@@ -18,7 +18,14 @@
  * Magnet and clear live in the left vertical DrawingBar.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import { INTERVALS, INTERVAL_LABELS, type Interval } from '@/lib/types';
 import {
   CHART_TYPES,
@@ -57,6 +64,13 @@ export interface ToolbarProps {
   replayMode: 'idle' | 'picking' | 'active';
   /** Log out: clear the session cookie and return to /login. */
   onLogout: () => void;
+  /**
+   * Slot for the chart's settings-gear + object-list buttons,
+   * portaled in by Chart so they keep Chart-local state
+   * (object-list count / open). Rendered immediately left of 登出;
+   * the theme toggle goes between this slot and 登出. Moved from
+   * the chart's top-right corner 2026-12-11 (Ryan). */
+  chartActionsSlotRef?: RefObject<HTMLDivElement | null>;
 }
 
 /** Shared with the StatusBar so both show the same dot + label. */
@@ -198,6 +212,7 @@ export default function Toolbar({
   onReplayToggle,
   replayMode,
   onLogout,
+  chartActionsSlotRef,
 }: ToolbarProps) {
   const status = STATUS_META[connectionStatus];
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
@@ -532,6 +547,15 @@ export default function Toolbar({
         className="ml-auto flex shrink-0 items-center gap-1.5"
         title={status.text}
       >
+        {/* Chart actions slot (Chart portals its settings-gear +
+            object-list buttons here). Theme toggle: insert
+            immediately left of 登出, i.e. between this slot and
+            登出 — final order [gear][object list][theme][登出]. */}
+        <div
+          ref={chartActionsSlotRef}
+          data-testid="toolbar-chart-actions"
+          className="flex shrink-0 items-center gap-1.5"
+        />
         <button
           onClick={onLogout}
           title="登出"
