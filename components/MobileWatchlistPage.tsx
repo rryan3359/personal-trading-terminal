@@ -290,7 +290,7 @@ export default function MobileWatchlistPage({
         transform: `translateY(${drag.dy}px)`,
         position: 'relative',
         zIndex: 20,
-        backgroundColor: '#1e222d',
+        backgroundColor: 'var(--color-tv-hover)',
         boxShadow: '0 4px 16px rgba(0,0,0,0.5)',
       };
     }
@@ -380,7 +380,7 @@ export default function MobileWatchlistPage({
   return (
     <div
       data-testid="mobile-watchlist-page"
-      className={`flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#000000] text-[#d1d4dc] md:hidden ${
+      className={`flex h-full min-h-0 min-w-0 flex-1 flex-col bg-tv-app text-tv-text md:hidden ${
         leaving
           ? 'pointer-events-none animate-[tab-out_200ms_ease-in_forwards]'
           : 'animate-[tab-in_200ms_ease-out]'
@@ -446,7 +446,7 @@ export default function MobileWatchlistPage({
               onClick={() => onCategoryChange(group)}
               className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium ${
                 isActive
-                  ? 'bg-white text-black'
+                  ? 'bg-tv-inverted text-tv-on-inverted'
                   : 'bg-tv-panel text-tv-text-2 hover:text-tv-text-strong'
               }`}
             >

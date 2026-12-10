@@ -112,7 +112,7 @@ export default function MobileMiniQuoteBar({
       type="button"
       data-testid="mobile-mini-quote-bar"
       onClick={onTap}
-      className="pointer-events-auto flex w-full shrink-0 animate-[mini-bar-in_250ms_ease-out] items-center gap-2 rounded-full border border-[#2a2e39]/60 bg-[#000000]/10 px-3 py-2 text-left shadow-2xl backdrop-blur-xl md:hidden"
+      className="pointer-events-auto flex w-full shrink-0 animate-[mini-bar-in_250ms_ease-out] items-center gap-2 rounded-full border border-tv-border/60 bg-tv-app/10 px-3 py-2 text-left shadow-2xl backdrop-blur-xl md:hidden"
     >
       {isCrypto ? (
         <CryptoIcon

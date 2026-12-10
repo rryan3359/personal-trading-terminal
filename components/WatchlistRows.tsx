@@ -107,8 +107,8 @@ export function WatchlistCryptoRow({
       onClick={() => onSelect(symbol, source)}
       className={`group relative flex cursor-pointer items-center gap-2 px-2 py-2 ${
         active
-          ? 'bg-[#1e222d] md:bg-tv-active'
-          : 'hover:bg-[#1a1e29] md:hover:bg-tv-hover'
+          ? 'bg-tv-hover md:bg-tv-active'
+          : 'hover:bg-tv-hover'
       }`}
     >
       {active && (
@@ -192,8 +192,8 @@ export function WatchlistStockRow({
       onClick={() => onSelect(ticker)}
       className={`group relative flex cursor-pointer items-center gap-2 px-2 py-2 ${
         active
-          ? 'bg-[#1e222d] md:bg-tv-active'
-          : 'hover:bg-[#1a1e29] md:hover:bg-tv-hover'
+          ? 'bg-tv-hover md:bg-tv-active'
+          : 'hover:bg-tv-hover'
       }`}
     >
       {active && (

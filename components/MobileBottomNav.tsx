@@ -78,7 +78,7 @@ export default function MobileBottomNav({
     >
       <nav
         aria-label="主導覽"
-        className="flex items-center rounded-[20px] border border-[#2a2e39]/60 bg-[#000000]/80 p-1 shadow-2xl backdrop-blur-xl"
+        className="flex items-center rounded-[20px] border border-tv-border/60 bg-tv-app/80 p-1 shadow-2xl backdrop-blur-xl"
       >
         {TABS.map(({ id, label, testid, Icon }) => (
           <button
@@ -89,8 +89,8 @@ export default function MobileBottomNav({
             onClick={() => onTabChange(id)}
             className={`flex flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl py-1.5 text-[10px] font-medium ${
               tab === id
-                ? 'bg-[#262b36] text-white'
-                : 'text-[#787b86] hover:text-[#d1d4dc]'
+                ? 'bg-tv-elevated text-tv-text-strong'
+                : 'text-tv-muted hover:text-tv-text'
             }`}
           >
             <Icon />
