@@ -128,67 +128,44 @@ body {
   }
 }
 
-/* Mobile chart minimise/expand transition (2026-12-05, Ryan:
-   TV-style collapse animation). Transform/opacity only — the
-   klinecharts canvas is never resized mid-animation; the wrapper
-   transform is composited and restored to none at rest. The chart
-   shrinks toward the bottom (where the mini bar appears) with
-   transform-origin bottom-centre. */
-@keyframes chart-minimize {
+/* Mobile tab slide transition (2026-12-11, Ryan: TV-style push).
+   Transform only — the klinecharts canvas is never resized
+   mid-animation; the sliding page's transform is composited and
+   removed at rest. Forward (to a deeper tab in the order
+   watchlist < chart < menu): the incoming page slides in from the
+   right while the outgoing one slides out to the left. Back is
+   the mirror. Both pages run simultaneously (~300ms ease-out) so
+   the push reads as one motion, like the TV app. */
+@keyframes slide-in-right {
   from {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-    transform-origin: 50% 100%;
+    transform: translateX(100%);
   }
   to {
-    opacity: 0;
-    transform: translateY(28px) scale(0.94);
-    transform-origin: 50% 100%;
+    transform: translateX(0);
   }
 }
-@keyframes chart-expand {
+@keyframes slide-in-left {
   from {
-    opacity: 0;
-    transform: translateY(28px) scale(0.94);
-    transform-origin: 50% 100%;
+    transform: translateX(-100%);
   }
   to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-    transform-origin: 50% 100%;
+    transform: translateX(0);
   }
 }
-/* Watchlist/menu page mount (after a minimise) and leave (before an
-   expand). */
-@keyframes tab-in {
+@keyframes slide-out-left {
   from {
-    opacity: 0;
-    transform: translateY(10px);
+    transform: translateX(0);
   }
   to {
-    opacity: 1;
-    transform: translateY(0);
+    transform: translateX(-100%);
   }
 }
-@keyframes tab-out {
+@keyframes slide-out-right {
   from {
-    opacity: 1;
-    transform: translateY(0);
+    transform: translateX(0);
   }
   to {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-}
-/* Mini bar + bottom nav leave (before an expand). */
-@keyframes mini-bar-out {
-  from {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: translateY(8px) scale(0.95);
+    transform: translateX(100%);
   }
 }
 
