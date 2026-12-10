@@ -1069,7 +1069,6 @@ export default function Home() {
               ? 'active'
               : 'idle'
         }
-        onOpenAppearanceSettings={() => setAppearanceDialogOpen(true)}
         onLogout={handleLogout}
       />
       </div>

@@ -55,8 +55,6 @@ export interface ToolbarProps {
   onReplayToggle: () => void;
   /** Replay mode, for the button's active (blue) state. */
   replayMode: 'idle' | 'picking' | 'active';
-  /** Open the chart appearance (chart settings) dialog. */
-  onOpenAppearanceSettings: () => void;
   /** Log out: clear the session cookie and return to /login. */
   onLogout: () => void;
 }
@@ -181,65 +179,6 @@ function RewindIcon() {
   );
 }
 
-/** Proper cog: toothed ring + centre hole (same as Chart's
- *  BarGearIcon — a circle-and-spokes reads as a sun on phones). */
-function GearIcon() {
-  return (
-    <svg
-      width={16}
-      height={16}
-      viewBox="0 0 20 20"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.5}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="10" cy="10" r="6" />
-      <circle cx="10" cy="10" r="2.6" />
-      <g fill="currentColor" stroke="none">
-        <rect x="8.8" y="2" width="2.4" height="2.8" rx="0.6" />
-        <rect x="8.8" y="15.2" width="2.4" height="2.8" rx="0.6" />
-        <rect x="2" y="8.8" width="2.8" height="2.4" rx="0.6" />
-        <rect x="15.2" y="8.8" width="2.8" height="2.4" rx="0.6" />
-        <rect
-          x="13.4"
-          y="4.2"
-          width="2.4"
-          height="2.4"
-          rx="0.6"
-          transform="rotate(45 14.6 5.4)"
-        />
-        <rect
-          x="4.2"
-          y="4.2"
-          width="2.4"
-          height="2.4"
-          rx="0.6"
-          transform="rotate(45 5.4 5.4)"
-        />
-        <rect
-          x="4.2"
-          y="13.4"
-          width="2.4"
-          height="2.4"
-          rx="0.6"
-          transform="rotate(45 5.4 14.6)"
-        />
-        <rect
-          x="13.4"
-          y="13.4"
-          width="2.4"
-          height="2.4"
-          rx="0.6"
-          transform="rotate(45 14.6 14.6)"
-        />
-      </g>
-    </svg>
-  );
-}
-
 export default function Toolbar({
   symbol,
   interval,
@@ -258,7 +197,6 @@ export default function Toolbar({
   canRedo,
   onReplayToggle,
   replayMode,
-  onOpenAppearanceSettings,
   onLogout,
 }: ToolbarProps) {
   const status = STATUS_META[connectionStatus];
@@ -594,15 +532,6 @@ export default function Toolbar({
         className="ml-auto flex shrink-0 items-center gap-1.5"
         title={status.text}
       >
-        <button
-          onClick={onOpenAppearanceSettings}
-          title="圖表設定"
-          aria-label="圖表設定"
-          data-testid="toolbar-appearance-settings"
-          className="flex h-7 w-7 items-center justify-center rounded text-tv-text-2 hover:bg-tv-hover hover:text-tv-text-strong"
-        >
-          <GearIcon />
-        </button>
         <button
           onClick={onLogout}
           title="登出"
