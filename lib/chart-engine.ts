@@ -62,6 +62,8 @@ import {
 } from 'klinecharts';
 import type { DataSourceId, Interval, Kline } from '@/lib/types';
 import { BinanceKlineSocket, type BinanceSocketStatus } from '@/lib/ws/binance';
+import { OkxPublicSocket } from '@/lib/ws/okx';
+import { OKX_BAR, toOkxInstId } from '@/lib/datasources/okx';
 import {
   DARK_STYLES,
   registerFibonacciRetracementOverlay,
@@ -431,6 +433,9 @@ export function createChartEngine(
 ): ChartEngine {
   /** Live socket for the current view (null while unsubscribed). */
   let socket: BinanceKlineSocket | null = null;
+  /** OKX candle socket for the current view (null while unsubscribed). */
+  let okxSocket: OkxPublicSocket | null = null;
+  let okxSubscription: { instId: string; bar: string } | null = null;
   /** Yahoo live-poll timer (null while unsubscribed / non-Yahoo). */
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let restPollSubscribed = false;
@@ -1815,8 +1820,9 @@ export function createChartEngine(
   chart.setSymbol({ ticker: opts.getSymbol(), pricePrecision: 2, volumePrecision: 0 });
   chart.setPeriod(periodFor(opts.getInterval()));
 
-  // ---- REST live polling (Yahoo / OKX) -------------------------------
-  // Yahoo and OKX have no WebSocket: the last bar is polled every 5s
+  // ---- REST live polling (Yahoo / OKX fallback) ---------------------
+  // Yahoo uses REST polling; OKX polls only while its WebSocket is down.
+  // The last bar is polled every 5s
   // through /api/klines (limit=2). Both returned bars are fed through
   // liveCallback so the forming bar updates and a new bar appends —
   // the same callback the Binance socket uses, so the chart treats
@@ -1827,6 +1833,15 @@ export function createChartEngine(
       clearInterval(pollTimer);
       pollTimer = null;
     }
+  };
+  const disconnectOkxSocket = () => {
+    const oldSocket = okxSocket;
+    okxSocket = null;
+    if (oldSocket && okxSubscription) {
+      oldSocket.unsubscribeCandles(okxSubscription.instId, okxSubscription.bar);
+    }
+    okxSubscription = null;
+    oldSocket?.disconnect();
   };
   const startRestPoll = () => {
     clearRestPoll();
@@ -2187,21 +2202,75 @@ export function createChartEngine(
         clearRestPoll();
         socket?.disconnect();
         socket = null;
+        disconnectOkxSocket();
         opts.onConnectionStatus?.('closed');
         return;
       }
       socket?.disconnect();
+      socket = null;
+      disconnectOkxSocket();
+      restPollSubscribed = false;
+      clearRestPoll();
       // The last init load delivered no data (unknown/delisted symbol):
       // do not open a socket that can never receive candles.
       if (!initOk) {
         opts.onConnectionStatus?.('closed');
         return;
       }
-      // Yahoo / OKX have no WebSocket: poll the last bar every 5s
-      // instead. (Binance falls through to the socket below.)
-      if (opts.getSource() === 'yahoo' || opts.getSource() === 'okx') {
+      // Yahoo remains REST polled. OKX prefers its public candle socket
+      // and uses the same poll only while that socket is unavailable.
+      if (opts.getSource() === 'yahoo') {
         restPollSubscribed = true;
         if (chartVisible && opts.getChartVisible()) startRestPoll();
+        return;
+      }
+      if (opts.getSource() === 'okx') {
+        const instId = toOkxInstId(opts.getSymbol());
+        const bar = OKX_BAR[opts.getInterval()];
+        if (!instId || !bar) {
+          restPollSubscribed = true;
+          if (chartVisible && opts.getChartVisible()) startRestPoll();
+          return;
+        }
+        const newOkxSocket = new OkxPublicSocket();
+        okxSocket = newOkxSocket;
+        okxSubscription = { instId, bar };
+        newOkxSocket.subscribeCandles(instId, bar, ({ row }) => {
+          const timestamp = Number(row[0]);
+          const open = Number.parseFloat(String(row[1]));
+          const high = Number.parseFloat(String(row[2]));
+          const low = Number.parseFloat(String(row[3]));
+          const close = Number.parseFloat(String(row[4]));
+          const volume = Number.parseFloat(String(row[5]));
+          if (!Number.isFinite(timestamp) || !Number.isFinite(close)) return;
+          const kline: Kline = {
+            timestamp,
+            open,
+            high,
+            low,
+            close,
+            volume,
+            closed: row[8] === '1' || row[8] === 1,
+          };
+          liveCallback?.(kline as KLineData);
+          opts.onLastKline(kline as KLineData);
+          const now = Date.now();
+          if (now - lastTickReport >= 1000) {
+            lastTickReport = now;
+            opts.onLastTick?.(now);
+          }
+        });
+        newOkxSocket.connect((status) => {
+          if (okxSocket !== newOkxSocket) return;
+          opts.onConnectionStatus?.(status);
+          if (status === 'live') {
+            restPollSubscribed = false;
+            clearRestPoll();
+          } else {
+            restPollSubscribed = true;
+            if (chartVisible && opts.getChartVisible()) startRestPoll();
+          }
+        });
         return;
       }
       const newSocket = new BinanceKlineSocket();
@@ -2229,6 +2298,7 @@ export function createChartEngine(
       clearRestPoll();
       socket?.disconnect();
       socket = null;
+      disconnectOkxSocket();
     },
   };
   chart.setDataLoader(dataLoader);
@@ -2750,6 +2820,7 @@ export function createChartEngine(
     replayGen += 1;
     socket?.disconnect();
     socket = null;
+    disconnectOkxSocket();
     liveCallback = null;
     chart = null;
     dispose(container);

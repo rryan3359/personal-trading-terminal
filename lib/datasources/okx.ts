@@ -64,7 +64,7 @@ const OKX_MAX_PAGES = 4;
  * natively (OKX has 3D; the terminal's 1M is OKX 1Mutc). 6h and above
  * use the UTC+0 variants so bars align with Binance (see header).
  */
-const OKX_BAR: Record<Interval, string> = {
+export const OKX_BAR: Record<Interval, string> = {
   '1m': '1m',
   '3m': '3m',
   '5m': '5m',
@@ -273,7 +273,7 @@ export const okxProvider: MarketDataProvider = {
     intervals: [...SWIPE_INTERVALS],
     adjusted: false, // crypto has no splits/dividends — no adjusted series
     intraday: true,
-    websocket: false, // no OKX WS in this adapter (REST only)
+    websocket: false, // REST adapter; browser sockets live in lib/ws/okx.ts
     persistence: 'unverified', // no terms check confirms storage; history-store must refuse
   },
 

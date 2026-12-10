@@ -1,8 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { STORAGE_KEYS, loadJSON, saveJSON } from '@/lib/store';
 import type { StockQuote } from '@/lib/stock-tickers';
+import { BinanceTickerSocket } from '@/lib/ws/binance-tickers';
+import { OkxPublicSocket } from '@/lib/ws/okx';
+import { toOkxInstId } from '@/lib/datasources/okx';
 
 export const TICKER_POLL_MS = 5000;
 export const STOCK_QUOTE_POLL_MS = 30_000;
@@ -46,13 +49,21 @@ export function useWatchlistQuotes(
       : validStockQuotes(loadJSON<unknown>(STORAGE_KEYS.lastStockQuotes, {})),
   );
   const [okxPrices, setOkxPrices] = useState<Record<string, TickerPrice>>({});
+  const [okxWsStatus, setOkxWsStatus] = useState<'connecting' | 'live' | 'reconnecting' | 'closed'>('connecting');
+  const [okxHasTick, setOkxHasTick] = useState(false);
+  const binanceSocket = useRef<BinanceTickerSocket | null>(null);
+  const okxSocket = useRef<OkxPublicSocket | null>(null);
+  const okxSubscriptions = useRef<string[]>([]);
 
   useEffect(() => {
-    if (symbols.length === 0) return;
+    const socket = new BinanceTickerSocket();
+    binanceSocket.current = socket;
     let cancelled = false;
+    let gotTick = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
     const load = async () => {
       try {
-        const res = await fetch(`/api/tickers?symbols=${symbols.join(',')}`);
+        const res = await fetch(`/api/tickers?symbols=${encodeURIComponent(symbols.join(','))}`);
         if (!res.ok) return;
         const json = (await res.json()) as { tickers?: Array<{ symbol: string; lastPrice: number; priceChangePercent: number }> };
         if (cancelled || !Array.isArray(json.tickers)) return;
@@ -62,19 +73,57 @@ export function useWatchlistQuotes(
           for (const ticker of json.tickers ?? []) next[ticker.symbol] = { price: ticker.lastPrice, change: ticker.priceChangePercent };
           return next;
         });
-      } catch { /* Keep the last-known prices; the next poll retries. */ }
+      } catch { /* Keep last-known values and retry on the next fallback poll. */ }
     };
-    void load();
-    const id = setInterval(load, TICKER_POLL_MS);
-    return () => { cancelled = true; clearInterval(id); };
-  }, [symbols]);
+    const startFallback = () => {
+      if (timer === null && !gotTick && symbols.length) { void load(); timer = setInterval(() => { if (!gotTick) void load(); }, TICKER_POLL_MS); }
+    };
+    const stopFallback = () => { if (timer !== null) clearInterval(timer); timer = null; };
+    if (symbols.length) {
+      startFallback();
+      socket.connect((ticks) => {
+        gotTick = true; stopFallback();
+        setPrices((prev) => {
+          const next = { ...prev };
+          for (const tick of ticks) next[tick.symbol] = { price: tick.price, change: tick.change };
+          return next;
+        });
+      }, (status) => { if (cancelled) return; if (status === 'reconnecting' || status === 'closed') { gotTick = false; startFallback(); } });
+      socket.setSymbols(symbols);
+    }
+    return () => { cancelled = true; stopFallback(); socket.disconnect(); binanceSocket.current = null; };
+  }, [symbols.join(',')]);
 
   useEffect(() => {
-    if (okxSymbols.length === 0) {
-      queueMicrotask(() => setOkxPrices({}));
-      return;
-    }
+    const socket = new OkxPublicSocket();
+    okxSocket.current = socket;
     let cancelled = false;
+    socket.connect((status) => {
+      if (cancelled) return;
+      setOkxWsStatus(status);
+      if (status === 'reconnecting' || status === 'closed') setOkxHasTick(false);
+    });
+    return () => { cancelled = true; socket.disconnect(); okxSocket.current = null; okxSubscriptions.current = []; };
+  }, []);
+
+  useEffect(() => {
+    const next = [...new Set(okxSymbols.map(toOkxInstId).filter((v): v is string => v !== null))];
+    const previous = okxSubscriptions.current;
+    const removed = previous.filter((id) => !next.includes(id));
+    const added = next.filter((id) => !previous.includes(id));
+    if (removed.length) okxSocket.current?.unsubscribeTickers(removed);
+    if (added.length) okxSocket.current?.subscribeTickers(added, (tick) => {
+      setOkxHasTick(true);
+      const symbol = okxSymbols.find((s) => toOkxInstId(s) === tick.instId);
+      if (symbol) setOkxPrices((prev) => ({ ...prev, [symbol]: { price: tick.price, change: tick.changePct } }));
+    });
+    okxSubscriptions.current = next;
+  }, [okxSymbols.join(',')]);
+
+  useEffect(() => {
+    if (!okxSymbols.length) { queueMicrotask(() => setOkxPrices({})); return; }
+    let cancelled = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
     const load = async () => {
       try {
         const res = await fetch(`/api/quotes?source=okx&symbols=${encodeURIComponent(okxSymbols.join(','))}`);
@@ -87,12 +136,24 @@ export function useWatchlistQuotes(
           for (const quote of json.quotes ?? []) if (quote.changePct !== null) next[quote.symbol] = { price: quote.price, change: quote.changePct };
           return next;
         });
-      } catch { /* Keep the last-known prices; the next poll retries. */ }
+      } catch { /* REST fallback retries; current quotes remain available. */ }
     };
-    void load();
-    const id = setInterval(load, STOCK_QUOTE_POLL_MS);
-    return () => { cancelled = true; clearInterval(id); };
-  }, [okxSymbols]);
+    const shouldFallback = okxWsStatus !== 'live' || !okxHasTick;
+    const start = () => { if (shouldFallback && timer === null) { void load(); timer = setInterval(() => { if (shouldFallback) void load(); }, STOCK_QUOTE_POLL_MS); } };
+    start();
+    // Reconnect status is observed by the socket; a successful ticker frame
+    // proves the feed is flowing and stops fallback polling for this set.
+    const instIds = okxSymbols.map(toOkxInstId).filter((v): v is string => v !== null);
+    okxSocket.current?.subscribeTickers(instIds, (tick) => {
+      setOkxHasTick(true);
+      if (timer !== null) clearInterval(timer);
+      timer = null;
+      const symbol = okxSymbols.find((s) => toOkxInstId(s) === tick.instId);
+      if (symbol) setOkxPrices((prev) => ({ ...prev, [symbol]: { price: tick.price, change: tick.changePct } }));
+    });
+    return () => { cancelled = true; if (timer !== null) clearInterval(timer); };
+  }, [okxSymbols.join(','), okxWsStatus, okxHasTick]);
+
 
   const refreshStockQuote = useCallback((ticker: string) => {
     const clean = ticker.trim().toUpperCase();
