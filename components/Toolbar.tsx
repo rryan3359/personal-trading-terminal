@@ -72,10 +72,8 @@ const MAX_SUGGESTIONS = 8;
 /** Chart-type icons (TV-style: the top-bar button shows the current
  *  type's icon, the dropdown shows icon + label per row). K線 = three
  *  outlined candles; 線形圖 = a line over a faint area fill. Only the
- *  two existing types — no ohlc / Heikin Ashi (see chart-config.ts).
- *  Exported so the settings dialog's 商品 tab can preview the same
- *  icon as the top bar. */
-export function ChartTypeIcon({ type }: { type: ChartType }) {
+ *  two existing types — no ohlc / Heikin Ashi (see chart-config.ts). */
+function ChartTypeIcon({ type }: { type: ChartType }) {
   if (type === 'area') {
     return (
       <svg

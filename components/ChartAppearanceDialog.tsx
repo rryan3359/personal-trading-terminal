@@ -25,11 +25,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import ColorPicker from '@/components/ColorPicker';
-import { ChartTypeIcon } from '@/components/Toolbar';
-import {
-  CHART_TYPES,
-  type ChartType,
-} from '@/lib/chart-config';
 import {
   APPEARANCE_FONT_SIZES,
   DEFAULT_APPEARANCE,
@@ -44,14 +39,6 @@ export interface ChartAppearanceDialogProps {
   /** Called on every change (live apply). The parent persists it. */
   onChange: (next: AppearanceSettings) => void;
   onClose: () => void;
-  /** Current chart type (top bar state). When given with
-   *  onChartTypeChange the 商品 tab shows the chart-type selector;
-   *  both are optional so the dialog also works standalone. */
-  chartType?: ChartType;
-  /** Called when the 商品 tab's chart-type selector changes. The
-   *  parent owns the state, so the top bar follows at once and the
-   *  choice is persisted by the parent's existing save. */
-  onChartTypeChange?: (type: ChartType) => void;
 }
 
 const FIELD_LABEL = 'mb-1 block text-xs text-[#b2b5be]';
@@ -303,8 +290,6 @@ export default function ChartAppearanceDialog({
   initial,
   onChange,
   onClose,
-  chartType,
-  onChartTypeChange,
 }: ChartAppearanceDialogProps) {
   const [draft, setDraft] = useState<AppearanceSettings>(initial);
   const draftRef = useRef(draft);
@@ -627,40 +612,6 @@ export default function ChartAppearanceDialog({
           <div className="min-w-0 flex-1 overflow-y-auto px-4 py-4">
             {tab === 'symbol' && (
               <div className="space-y-4">
-                {chartType !== undefined && onChartTypeChange && (
-                  <div
-                    className="flex items-center gap-3"
-                    data-testid="appearance-chart-type-row"
-                  >
-                    <span className="shrink-0 text-sm text-[#d1d4dc]">
-                      圖表類型
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <select
-                        value={chartType}
-                        data-testid="appearance-chart-type"
-                        aria-label="圖表類型"
-                        onChange={(e) =>
-                          onChartTypeChange(e.target.value as ChartType)
-                        }
-                        className={SELECT}
-                      >
-                        {CHART_TYPES.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            價格，{t.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <span
-                      data-testid="appearance-chart-type-preview"
-                      aria-hidden="true"
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-[#2a2e39] text-[#d1d4dc]"
-                    >
-                      <ChartTypeIcon type={chartType} />
-                    </span>
-                  </div>
-                )}
                 <Section title="K線">
                   <label className={CHECK_ROW}>
                     <input
