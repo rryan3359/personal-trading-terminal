@@ -176,9 +176,9 @@ function formatBarDate(timestamp: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-const FIELD_LABEL = 'mb-1 block text-xs text-[#b2b5be]';
+const FIELD_LABEL = 'mb-1 block text-xs text-tv-text-2';
 const INPUT =
-  'w-full rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-base text-[#d1d4dc] outline-none focus:border-[#2962ff]';
+  'w-full rounded border border-tv-border bg-tv-app px-2 py-1.5 text-base text-tv-text outline-none focus:border-[#2962ff]';
 const SELECT = `${INPUT} cursor-pointer`;
 const CHECK_ROW = 'flex cursor-pointer items-center gap-2 text-sm';
 
@@ -218,8 +218,8 @@ function CoordRow({
       ? formatBarDate(bars[index].timestamp)
       : `${formatBarDate(point.timestamp)}（未載入）`;
   return (
-    <div className="rounded border border-[#2a2e39] p-2">
-      <div className="mb-2 text-sm font-semibold text-white">{label}</div>
+    <div className="rounded border border-tv-border p-2">
+      <div className="mb-2 text-sm font-semibold text-tv-text-strong">{label}</div>
       <div className="grid grid-cols-2 gap-2">
         <div>
           <label className={FIELD_LABEL}>價格</label>
@@ -270,7 +270,7 @@ function CoordRow({
           />
         </div>
       </div>
-      <div className="mt-1 text-xs text-[#787b86]">該 K 棒：{dateText}</div>
+      <div className="mt-1 text-xs text-tv-muted">該 K 棒：{dateText}</div>
     </div>
   );
 }
@@ -600,11 +600,11 @@ export default function OverlaySettingsDialog({
           className={`flex items-center gap-2 rounded border px-2 py-1 ${
             fillPickerOpen
               ? 'border-[#2962ff] bg-[#2962ff]/20'
-              : 'border-[#2a2e39] hover:bg-white/5'
+              : 'border-tv-border hover:bg-tv-elevated'
           }`}
         >
           <span
-            className="block h-5 w-5 rounded-[3px] border border-white/20"
+            className="block h-5 w-5 rounded-[3px] border border-tv-border"
             style={{ backgroundColor: draft.fillColor ?? draft.color }}
           />
           <span className="font-mono text-xs uppercase">
@@ -614,7 +614,7 @@ export default function OverlaySettingsDialog({
         {draft.fillColor !== null && (
           <button
             onClick={() => patch({ fillColor: null })}
-            className="rounded border border-[#2a2e39] px-2 py-0.5 text-xs hover:bg-white/5"
+            className="rounded border border-tv-border px-2 py-0.5 text-xs hover:bg-tv-elevated"
           >
             跟隨線條顏色
           </button>
@@ -630,7 +630,7 @@ export default function OverlaySettingsDialog({
         </div>
       )}
       {draft.fillColor === null && (
-        <p className="mt-1 text-xs leading-relaxed text-[#787b86]">
+        <p className="mt-1 text-xs leading-relaxed text-tv-muted">
           目前跟隨線條顏色。
         </p>
       )}
@@ -700,15 +700,15 @@ export default function OverlaySettingsDialog({
         aria-label={`${title}設定`}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={onKeyDown}
-        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-lg border border-[#2a2e39] bg-[#000000] text-sm text-[#d1d4dc] shadow-2xl max-md:max-w-none max-md:rounded-b-none max-md:rounded-t-2xl"
+        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-lg border border-tv-border bg-tv-app text-sm text-tv-text shadow-2xl max-md:max-w-none max-md:rounded-b-none max-md:rounded-t-2xl"
       >
         {/* Bottom-sheet drag handle (mobile only). */}
         <div
           aria-hidden="true"
           className="sticky top-2 z-10 mx-auto mt-2 hidden h-1 w-10 shrink-0 rounded-full bg-white/25 max-md:block"
         />
-        <div className="flex items-center justify-between border-b border-[#2a2e39] px-4 py-3">
-          <div className="flex items-center gap-2 text-base font-semibold text-white">
+        <div className="flex items-center justify-between border-b border-tv-border px-4 py-3">
+          <div className="flex items-center gap-2 text-base font-semibold text-tv-text-strong">
             {title}
             <svg
               width="16"
@@ -727,21 +727,21 @@ export default function OverlaySettingsDialog({
           <button
             onClick={onClose}
             aria-label="關閉"
-            className="rounded px-2 py-0.5 text-lg leading-none text-[#b2b5be] hover:bg-white/10 hover:text-white"
+            className="rounded px-2 py-0.5 text-lg leading-none text-tv-text-2 hover:bg-tv-elevated hover:text-tv-text-strong"
           >
             ✕
           </button>
         </div>
 
-        <div className="flex border-b border-[#2a2e39] px-2">
+        <div className="flex border-b border-tv-border px-2">
           {tabs.map((t) => (
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
               className={`px-3 py-2 text-sm ${
                 tab === t.id
-                  ? 'border-b-2 border-[#2962ff] font-semibold text-white'
-                  : 'text-[#b2b5be] hover:text-white'
+                  ? 'border-b-2 border-[#2962ff] font-semibold text-tv-text-strong'
+                  : 'text-tv-text-2 hover:text-tv-text-strong'
               }`}
             >
               {t.label}
@@ -752,7 +752,7 @@ export default function OverlaySettingsDialog({
         <div className="space-y-4 px-4 py-4">
           {tab === 'inputs' && isPosition && (
             <>
-              <p className="text-xs leading-relaxed text-[#787b86]">
+              <p className="text-xs leading-relaxed text-tv-muted">
                 倉位計算（TradingView 公式）：數量取風險數量與槓桿數量的較小值；確認後會成為下一個新倉位的預設值。帳戶資金為中性預設 10,000
                 USDT，請填入實際帳戶。
               </p>
@@ -847,7 +847,7 @@ export default function OverlaySettingsDialog({
                 />
                 <div>
                   <span className={FIELD_LABEL}>預估</span>
-                  <div className="rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-sm text-[#d1d4dc]">
+                  <div className="rounded border border-tv-border bg-tv-app px-2 py-1.5 text-sm text-tv-text">
                     {posPreview !== null
                       ? `數量 ${posPreview.qty.toFixed(draft.posQtyPrecision)} · TP ${fmtSignedMoney(posPreview.pnlTp)} · SL ${fmtSignedMoney(posPreview.pnlSl)} · R:R ${posPreview.rr.toFixed(2)}`
                       : '—'}
@@ -860,7 +860,7 @@ export default function OverlaySettingsDialog({
           {tab === 'style' && (
             <>
               {isTextTool ? (
-                <p className="text-xs leading-relaxed text-[#787b86]">
+                <p className="text-xs leading-relaxed text-tv-muted">
                   文字標註沒有線條樣式，文字的顏色、字號與對齊請到「文字」頁籤設定。
                 </p>
               ) : (
@@ -884,8 +884,8 @@ export default function OverlaySettingsDialog({
                       onClick={() => patch({ size: w })}
                       className={`flex h-7 flex-1 items-center justify-center rounded border ${
                         draft.size === w
-                          ? 'border-[#2962ff] bg-[#2962ff]/20 text-white'
-                          : 'border-[#2a2e39] hover:bg-white/5'
+                          ? 'border-[#2962ff] bg-[#2962ff]/20 text-tv-accent'
+                          : 'border-tv-border hover:bg-tv-elevated'
                       }`}
                     >
                       <span
@@ -905,14 +905,14 @@ export default function OverlaySettingsDialog({
                       onClick={() => patch({ style: opt.id })}
                       className={`flex flex-1 items-center justify-center gap-2 rounded border px-2 py-1.5 ${
                         draft.style === opt.id
-                          ? 'border-[#2962ff] bg-[#2962ff]/20 text-white'
-                          : 'border-[#2a2e39] hover:bg-white/5'
+                          ? 'border-[#2962ff] bg-[#2962ff]/20 text-tv-accent'
+                          : 'border-tv-border hover:bg-tv-elevated'
                       }`}
                     >
                       <span
                         className="block w-8 border-t-2"
                         style={{
-                          borderTopColor: '#d1d4dc',
+                          borderTopColor: 'var(--color-tv-text)',
                           borderTopStyle:
                             opt.id === 'solid'
                               ? 'solid'
@@ -945,7 +945,7 @@ export default function OverlaySettingsDialog({
                 </div>
               )}
               {isLineTool && (
-                <div className="space-y-2 rounded border border-[#2a2e39] p-2">
+                <div className="space-y-2 rounded border border-tv-border p-2">
                   <div>
                     <label className={FIELD_LABEL}>起點標記</label>
                     <select
@@ -1019,7 +1019,7 @@ export default function OverlaySettingsDialog({
                 </label>
               )}
               {isRect && (
-                <div className="space-y-2 rounded border border-[#2a2e39] p-2">
+                <div className="space-y-2 rounded border border-tv-border p-2">
                   <label className={CHECK_ROW}>
                     <input
                       type="checkbox"
@@ -1073,7 +1073,7 @@ export default function OverlaySettingsDialog({
                 </div>
               )}
               {isShape && (
-                <div className="space-y-2 rounded border border-[#2a2e39] p-2">
+                <div className="space-y-2 rounded border border-tv-border p-2">
                   <label className={CHECK_ROW}>
                     <input
                       type="checkbox"
@@ -1106,7 +1106,7 @@ export default function OverlaySettingsDialog({
               )}
               {isFib &&
                 (isRetracement || hasFibLevels || hasFibExtend) && (
-                <div className="space-y-3 rounded border border-[#2a2e39] p-2">
+                <div className="space-y-3 rounded border border-tv-border p-2">
                   {isRetracement && (
                     <label className={CHECK_ROW}>
                       <input
@@ -1136,7 +1136,7 @@ export default function OverlaySettingsDialog({
                           onBlur={commitLevels}
                           className={INPUT}
                         />
-                        <p className="mt-1 text-xs leading-relaxed text-[#787b86]">
+                        <p className="mt-1 text-xs leading-relaxed text-tv-muted">
                           修改後按其他處確認；空白或無效值會恢復原層級。
                         </p>
                       </div>
@@ -1170,7 +1170,7 @@ export default function OverlaySettingsDialog({
                                     }}
                                     className="accent-[#2962ff]"
                                   />
-                                  <span className="w-16 text-xs text-[#b2b5be]">
+                                  <span className="w-16 text-xs text-tv-text-2">
                                     {isTimeZones
                                       ? `×${level}`
                                       : `${(level * 100).toFixed(1)}%`}
@@ -1185,11 +1185,11 @@ export default function OverlaySettingsDialog({
                                     className={`flex items-center gap-2 rounded border px-2 py-1 ${
                                       colorOpen
                                         ? 'border-[#2962ff] bg-[#2962ff]/20'
-                                        : 'border-[#2a2e39] hover:bg-white/5'
+                                        : 'border-tv-border hover:bg-tv-elevated'
                                     }`}
                                   >
                                     <span
-                                      className="block h-5 w-5 rounded-[3px] border border-white/20"
+                                      className="block h-5 w-5 rounded-[3px] border border-tv-border"
                                       style={{
                                         backgroundColor: levelColor,
                                       }}
@@ -1218,7 +1218,7 @@ export default function OverlaySettingsDialog({
                             );
                           })}
                         </div>
-                        <p className="mt-1 text-xs leading-relaxed text-[#787b86]">
+                        <p className="mt-1 text-xs leading-relaxed text-tv-muted">
                           取消勾選只隱藏該層級的線，數值與顏色會保留。
                         </p>
                       </div>
@@ -1262,7 +1262,7 @@ export default function OverlaySettingsDialog({
                 </div>
               )}
               {isPitchfork && (
-                <div className="space-y-3 rounded border border-[#2a2e39] p-2">
+                <div className="space-y-3 rounded border border-tv-border p-2">
                   <div>
                     <label className={FIELD_LABEL}>線條延伸</label>
                     <select
@@ -1318,7 +1318,7 @@ export default function OverlaySettingsDialog({
                 </div>
               )}
               {isGann && (
-                <div className="space-y-3 rounded border border-[#2a2e39] p-2">
+                <div className="space-y-3 rounded border border-tv-border p-2">
                   {isGannFan && (
                     <>
                       <div>
@@ -1451,7 +1451,7 @@ export default function OverlaySettingsDialog({
                 </div>
               )}
               {isPattern && (
-                <div className="space-y-3 rounded border border-[#2a2e39] p-2">
+                <div className="space-y-3 rounded border border-tv-border p-2">
                   <label className={CHECK_ROW}>
                     <input
                       type="checkbox"
@@ -1508,7 +1508,7 @@ export default function OverlaySettingsDialog({
                 </div>
               )}
               {isPosition && (
-                <div className="space-y-3 rounded border border-[#2a2e39] p-2">
+                <div className="space-y-3 rounded border border-tv-border p-2">
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className={FIELD_LABEL}>目標顏色</label>
@@ -1524,11 +1524,11 @@ export default function OverlaySettingsDialog({
                         className={`flex items-center gap-2 rounded border px-2 py-1 ${
                           openPosColor === 'tp'
                             ? 'border-[#2962ff] bg-[#2962ff]/20'
-                            : 'border-[#2a2e39] hover:bg-white/5'
+                            : 'border-tv-border hover:bg-tv-elevated'
                         }`}
                       >
                         <span
-                          className="block h-5 w-5 rounded-[3px] border border-white/20"
+                          className="block h-5 w-5 rounded-[3px] border border-tv-border"
                           style={{
                             backgroundColor: draft.posProfitColor,
                           }}
@@ -1552,11 +1552,11 @@ export default function OverlaySettingsDialog({
                         className={`flex items-center gap-2 rounded border px-2 py-1 ${
                           openPosColor === 'sl'
                             ? 'border-[#2962ff] bg-[#2962ff]/20'
-                            : 'border-[#2a2e39] hover:bg-white/5'
+                            : 'border-tv-border hover:bg-tv-elevated'
                         }`}
                       >
                         <span
-                          className="block h-5 w-5 rounded-[3px] border border-white/20"
+                          className="block h-5 w-5 rounded-[3px] border border-tv-border"
                           style={{ backgroundColor: draft.posRiskColor }}
                         />
                         <span className="font-mono text-xs uppercase">
@@ -1622,7 +1622,7 @@ export default function OverlaySettingsDialog({
                     aria-label="Y 軸標籤文字"
                     className={INPUT}
                   />
-                  <p className="mt-1 text-xs leading-relaxed text-[#787b86]">
+                  <p className="mt-1 text-xs leading-relaxed text-tv-muted">
                     顯示在右側價格軸的標籤上；留空時顯示該價位。下方「顯示文字」是伴隨標註（畫在圖上的文字），與此標籤不同。
                   </p>
                 </div>
@@ -1655,11 +1655,11 @@ export default function OverlaySettingsDialog({
                       className={`flex items-center gap-2 rounded border px-2 py-1 disabled:opacity-30 ${
                         textPickerOpen
                           ? 'border-[#2962ff] bg-[#2962ff]/20'
-                          : 'border-[#2a2e39] hover:bg-white/5'
+                          : 'border-tv-border hover:bg-tv-elevated'
                       }`}
                     >
                       <span
-                        className="block h-5 w-5 rounded-[3px] border border-white/20"
+                        className="block h-5 w-5 rounded-[3px] border border-tv-border"
                         style={{
                           backgroundColor: draft.text?.color ?? '#d1d4dc',
                         }}
@@ -1695,8 +1695,8 @@ export default function OverlaySettingsDialog({
                     }
                     className={`flex h-8 w-8 items-center justify-center rounded border text-base font-bold ${
                       draft.text?.bold
-                        ? 'border-[#2962ff] bg-[#2962ff]/20 text-white'
-                        : 'border-[#2a2e39] hover:bg-white/5'
+                        ? 'border-[#2962ff] bg-[#2962ff]/20 text-tv-accent'
+                        : 'border-tv-border hover:bg-tv-elevated'
                     } disabled:opacity-30`}
                   >
                     B
@@ -1710,8 +1710,8 @@ export default function OverlaySettingsDialog({
                     }
                     className={`flex h-8 w-8 items-center justify-center rounded border text-base italic ${
                       draft.text?.italic
-                        ? 'border-[#2962ff] bg-[#2962ff]/20 text-white'
-                        : 'border-[#2a2e39] hover:bg-white/5'
+                        ? 'border-[#2962ff] bg-[#2962ff]/20 text-tv-accent'
+                        : 'border-tv-border hover:bg-tv-elevated'
                     } disabled:opacity-30`}
                   >
                     I
@@ -1796,7 +1796,7 @@ export default function OverlaySettingsDialog({
                 />
                 顯示層級文字（各層級的價格與百分比）
               </label>
-              <p className="text-xs leading-relaxed text-[#787b86]">
+              <p className="text-xs leading-relaxed text-tv-muted">
                 斐波那契的文字即各層級標籤；自由文字請用趨勢線等線型工具。
               </p>
             </>
@@ -1805,12 +1805,12 @@ export default function OverlaySettingsDialog({
           {tab === 'coords' && (
             <>
               {isMultiPoint ? (
-                <p className="text-xs leading-relaxed text-[#787b86]">
+                <p className="text-xs leading-relaxed text-tv-muted">
                   徒手畫線由多個點組成，不支援逐點編輯；拖曳整條線可移動它。
                 </p>
               ) : (
                 <>
-              <p className="text-xs leading-relaxed text-[#787b86]">
+              <p className="text-xs leading-relaxed text-tv-muted">
                 K 棒編號為已載入 K 線的順序（0＝最舊一根）；修改後端點會
                 移到該 K 棒的開盤時間與輸入的價格。
               </p>
@@ -1917,7 +1917,7 @@ export default function OverlaySettingsDialog({
 
           {tab === 'visibility' && (
             <>
-              <p className="text-xs leading-relaxed text-[#787b86]">
+              <p className="text-xs leading-relaxed text-tv-muted">
                 勾選此畫線要顯示的週期；未勾選的週期不會顯示（至少保留一個）。
               </p>
               <div className="grid grid-cols-4 gap-2">
@@ -1930,8 +1930,8 @@ export default function OverlaySettingsDialog({
                       key={iv}
                       className={`flex cursor-pointer items-center justify-center gap-1 rounded border px-2 py-2 ${
                         checked
-                          ? 'border-[#2962ff] bg-[#2962ff]/20 text-white'
-                          : 'border-[#2a2e39] hover:bg-white/5'
+                          ? 'border-[#2962ff] bg-[#2962ff]/20 text-tv-accent'
+                          : 'border-tv-border hover:bg-tv-elevated'
                       }`}
                     >
                       <input
@@ -1953,7 +1953,7 @@ export default function OverlaySettingsDialog({
             欄位，隨 確認 一起寫回（一個 history step）；複製／
             移到最前／移到最後／刪除是即時動作，執行後關閉對話框。
             （原浮動列的鎖定、隱藏、⋯ 選單已併入此處。） */}
-        <div className="space-y-2 border-t border-[#2a2e39] px-4 py-3">
+        <div className="space-y-2 border-t border-tv-border px-4 py-3">
           <span className={FIELD_LABEL}>更多操作</span>
           <label className={CHECK_ROW}>
             <input
@@ -1985,7 +1985,7 @@ export default function OverlaySettingsDialog({
                   type="button"
                   onClick={onCopy}
                   data-testid="dialog-copy"
-                  className="flex-1 rounded border border-[#2a2e39] px-2 py-2 text-sm hover:bg-white/5"
+                  className="flex-1 rounded border border-tv-border px-2 py-2 text-sm hover:bg-tv-elevated"
                 >
                   複製
                 </button>
@@ -1995,7 +1995,7 @@ export default function OverlaySettingsDialog({
                   type="button"
                   onClick={onBringToFront}
                   data-testid="dialog-front"
-                  className="flex-1 rounded border border-[#2a2e39] px-2 py-2 text-sm hover:bg-white/5"
+                  className="flex-1 rounded border border-tv-border px-2 py-2 text-sm hover:bg-tv-elevated"
                 >
                   移到最前
                 </button>
@@ -2005,7 +2005,7 @@ export default function OverlaySettingsDialog({
                   type="button"
                   onClick={onSendToBack}
                   data-testid="dialog-back"
-                  className="flex-1 rounded border border-[#2a2e39] px-2 py-2 text-sm hover:bg-white/5"
+                  className="flex-1 rounded border border-tv-border px-2 py-2 text-sm hover:bg-tv-elevated"
                 >
                   移到最後
                 </button>
@@ -2015,7 +2015,7 @@ export default function OverlaySettingsDialog({
                   type="button"
                   onClick={onDelete}
                   data-testid="dialog-delete"
-                  className="flex-1 rounded border border-[#2a2e39] px-2 py-2 text-sm text-[#ef5350] hover:bg-white/5"
+                  className="flex-1 rounded border border-tv-border px-2 py-2 text-sm text-[#ef5350] hover:bg-tv-elevated"
                 >
                   刪除
                 </button>
@@ -2027,7 +2027,7 @@ export default function OverlaySettingsDialog({
         {/* Footer sticks to the dialog's bottom edge while the
             content scrolls, so 確認 stays reachable without
             scrolling to the end (900px viewport). */}
-        <div className="sticky bottom-0 z-10 flex items-center justify-between border-t border-[#2a2e39] bg-[#000000] px-4 py-3">
+        <div className="sticky bottom-0 z-10 flex items-center justify-between border-t border-tv-border bg-tv-app px-4 py-3">
           <select
             title={
               onApplyTemplate === undefined ||
@@ -2044,7 +2044,7 @@ export default function OverlaySettingsDialog({
             onChange={(e) => {
               if (e.target.value !== '') onApplyTemplate?.(e.target.value);
             }}
-            className="w-32 cursor-pointer rounded border border-[#2a2e39] bg-[#000000] px-2 py-1.5 text-base text-[#d1d4dc] outline-none disabled:cursor-default disabled:opacity-40"
+            className="w-32 cursor-pointer rounded border border-tv-border bg-tv-app px-2 py-1.5 text-base text-tv-text outline-none disabled:cursor-default disabled:opacity-40"
           >
             <option value="" disabled>
               {(templates ?? []).length === 0
@@ -2060,7 +2060,7 @@ export default function OverlaySettingsDialog({
           <div className="flex gap-2">
             <button
               onClick={onClose}
-              className="rounded-md border border-[#2a2e39] px-4 py-1.5 text-sm hover:bg-white/5 max-md:py-2.5"
+              className="rounded-md border border-tv-border px-4 py-1.5 text-sm hover:bg-tv-elevated max-md:py-2.5"
             >
               取消
             </button>

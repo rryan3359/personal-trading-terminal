@@ -1257,21 +1257,21 @@ function FullToolsSheet({
         onClick={closeSheet}
         aria-hidden="true"
       />
-      <div className="absolute bottom-0 left-0 right-0 flex max-h-[85vh] flex-col rounded-t-2xl border-t border-[#2a2e39] bg-[#000000]/80 px-4 pb-6 pt-2 backdrop-blur-xl">
+      <div className="absolute bottom-0 left-0 right-0 flex max-h-[85vh] flex-col rounded-t-2xl border-t border-tv-border bg-tv-app/80 px-4 pb-6 pt-2 backdrop-blur-xl">
         <div className="relative flex shrink-0 items-center justify-center py-2">
-          <span className="text-[15px] font-semibold text-white">繪圖</span>
+          <span className="text-[15px] font-semibold text-tv-text-strong">繪圖</span>
           <button
             onClick={closeSheet}
             aria-label="關閉"
             data-testid="drawing-sheet-close"
-            className="absolute right-0 flex h-8 w-8 items-center justify-center rounded-full bg-[#2a2e39] text-[#b2b5be] hover:text-white"
+            className="absolute right-0 flex h-8 w-8 items-center justify-center rounded-full bg-tv-active text-tv-text-2 hover:text-tv-text-strong"
           >
             ✕
           </button>
         </div>
         <div className="relative mb-2 shrink-0">
           <span
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#787b86]"
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-tv-muted"
             aria-hidden="true"
           >
             <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
@@ -1286,7 +1286,7 @@ function FullToolsSheet({
             placeholder="搜尋"
             aria-label="搜尋繪圖工具"
             data-testid="drawing-sheet-search"
-            className="h-10 w-full rounded-full border border-[#2a2e39] bg-[#000000] pl-9 pr-3 text-[16px] text-white placeholder-[#787b86] outline-none focus:border-[#2962ff]"
+            className="h-10 w-full rounded-full border border-tv-border bg-tv-app pl-9 pr-3 text-[16px] text-tv-text-strong placeholder:text-tv-muted outline-none focus:border-[#2962ff]"
           />
         </div>
         <div
@@ -1309,8 +1309,8 @@ function FullToolsSheet({
                 }}
                 className={`shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-[13px] ${
                   active
-                    ? 'bg-[#2a2e39] font-medium text-white'
-                    : 'text-[#787b86] hover:text-[#d1d4dc]'
+                    ? 'bg-tv-active font-medium text-tv-text-strong'
+                    : 'text-tv-muted hover:text-tv-text'
                 }`}
               >
                 {tab.label}
@@ -1320,7 +1320,7 @@ function FullToolsSheet({
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {visibleIds.length === 0 ? (
-            <div className="py-8 text-center text-[13px] text-[#787b86]">
+            <div className="py-8 text-center text-[13px] text-tv-muted">
               {q !== ''
                 ? `找不到符合「${query.trim()}」的工具`
                 : tabId === 'favorites'
@@ -1342,8 +1342,8 @@ function FullToolsSheet({
                     key={id}
                     className={`relative rounded-lg border ${
                       active
-                        ? 'border-[#2962ff] bg-[#2a2e39]'
-                        : 'border-[#2a2e39] bg-[#000000]'
+                        ? 'border-[#2962ff] bg-tv-active'
+                        : 'border-tv-border bg-tv-app'
                     }`}
                   >
                     <button
@@ -1352,7 +1352,7 @@ function FullToolsSheet({
                       data-testid={`drawing-sheet-card-${id}`}
                       aria-label={tool.label}
                       title={`${tool.label}（雙擊或 Shift+點選：連續繪製${hotkeySuffix(id)}）`}
-                      className="flex w-full flex-col items-center gap-1.5 px-1 py-3 text-[#d1d4dc]"
+                      className="flex w-full flex-col items-center gap-1.5 px-1 py-3 text-tv-text"
                     >
                       <span className="flex h-6 w-6 items-center justify-center">
                         <ToolIcon tool={id} />
@@ -1379,10 +1379,10 @@ function FullToolsSheet({
                         e.stopPropagation();
                         onToggleFavorite(id);
                       }}
-                      className={`absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded hover:bg-[#2a2e39] ${
+                      className={`absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded hover:bg-tv-active ${
                         isFavorite
                           ? 'text-[#ff9800]'
-                          : 'text-[#787b86] hover:text-white'
+                          : 'text-tv-muted hover:text-tv-text-strong'
                       }`}
                     >
                       <StarIcon filled={isFavorite} size={13} />
@@ -1508,7 +1508,7 @@ function GroupFlyout({
           aria-label={tool.label}
           title={`${tool.label}（雙擊或 Shift+點選：連續繪製${hotkeySuffix(id)}）`}
           className={`flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated ${
-            active ? 'text-[#2962ff]' : 'text-[#d1d4dc]'
+            active ? 'text-[#2962ff]' : 'text-tv-text'
           }`}
         >
           <span className="flex h-5 w-5 shrink-0 items-center justify-center">
@@ -1588,7 +1588,7 @@ function GroupFlyout({
           {group.sections
             ? group.sections.map((section) => (
                 <div key={section.label}>
-                  <div className="px-3 pb-1 pt-2 text-[11px] font-medium text-[#787b86]">
+                  <div className="px-3 pb-1 pt-2 text-[11px] font-medium text-tv-muted">
                     {section.label}
                   </div>
                   {section.ids.map((id) => renderFlyoutRow(id))}
@@ -1622,14 +1622,14 @@ function StarIcon({ filled, size = 14 }: { filled: boolean; size?: number }) {
 
 /** Narrow (40px) variant for the mobile floating bar (TV f_001). */
 const FLOAT_BUTTON_BASE =
-  'relative flex h-8 w-8 shrink-0 items-center justify-center rounded text-[#b2b5be] hover:bg-[#2a2e39] hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#b2b5be]';
+  'relative flex h-8 w-8 shrink-0 items-center justify-center rounded text-tv-text-2 hover:bg-tv-active hover:text-tv-text-strong disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-tv-text-2';
 
 /** Desktop left rail variant (Ryan 2026-12-10: enlarge the rail):
  *  40px buttons with 24px icons, vs the 32px / 20px floating bars.
  *  Rail-only — the mobile bar, desktop favorites bar and flyout
  *  rows keep FLOAT_BUTTON_BASE / 20px icons. */
 const RAIL_BUTTON_BASE =
-  'relative flex h-10 w-10 shrink-0 items-center justify-center rounded text-[#b2b5be] hover:bg-[#2a2e39] hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#b2b5be]';
+  'relative flex h-10 w-10 shrink-0 items-center justify-center rounded text-tv-text-2 hover:bg-tv-active hover:text-tv-text-strong disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-tv-text-2';
 
 /** Left accent bar marking the active tool / cursor. Horizontal
  *  (desktop bar in horizontal mode): a top bar instead. */
@@ -2381,7 +2381,7 @@ export default function DrawingBar({
     <div
       data-drawing-bar
       data-testid="desktop-drawing-rail"
-      className="relative hidden w-12 shrink-0 flex-col border-r border-[#2a2e39] bg-[#000000] md:flex"
+      className="relative hidden w-12 shrink-0 flex-col border-r border-tv-border bg-tv-app md:flex"
     >
       {/* Pinned top: cursor button (+ flyout). */}
       <div className="flex shrink-0 flex-col items-center gap-0.5 py-1">
@@ -2432,7 +2432,7 @@ export default function DrawingBar({
                 }}
                 onDoubleClick={() => handleSelect(last, true)}
                 className={`${RAIL_BUTTON_BASE} ${
-                  groupActive ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+                  groupActive ? 'bg-tv-active text-[#2962ff]' : ''
                 }`}
               >
                 {groupActive && <ActiveBar />}
@@ -2453,7 +2453,7 @@ export default function DrawingBar({
                     top: Math.round(rect.top),
                   });
                 }}
-                className="absolute bottom-0 right-0 flex h-4 w-4 items-center justify-center text-[#787b86] hover:text-white"
+                className="absolute bottom-0 right-0 flex h-4 w-4 items-center justify-center text-tv-muted hover:text-tv-text-strong"
               >
                 <svg
                   width="8"
@@ -2472,7 +2472,7 @@ export default function DrawingBar({
       {/* Pinned bottom: magnet / Keep drawing / hide-all /
           lock-all / clear + the round undo button (TV
           f_001). Disabled until page.tsx wires onUndo + canUndo. */}
-      <div className="flex shrink-0 flex-col items-center gap-0.5 border-t border-[#2a2e39] py-1">
+      <div className="flex shrink-0 flex-col items-center gap-0.5 border-t border-tv-border py-1">
         <button
           onClick={cycleMagnet}
           title={`磁吸：${MAGNET_LABELS[magnet]}（點擊切換）`}
@@ -2480,7 +2480,7 @@ export default function DrawingBar({
           aria-pressed={magnet !== 'off'}
           data-testid="desktop-rail-magnet"
           className={`${RAIL_BUTTON_BASE} ${
-            magnet !== 'off' ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+            magnet !== 'off' ? 'bg-tv-active text-[#2962ff]' : ''
           }`}
         >
           <MagnetIcon size={24} />
@@ -2492,7 +2492,7 @@ export default function DrawingBar({
           aria-pressed={keepDrawing}
           data-testid="desktop-rail-keep-drawing"
           className={`${RAIL_BUTTON_BASE} ${
-            keepDrawing ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+            keepDrawing ? 'bg-tv-active text-[#2962ff]' : ''
           }`}
         >
           <KeepDrawingIcon size={24} />
@@ -2507,7 +2507,7 @@ export default function DrawingBar({
           aria-pressed={globalDrawing.lockAll}
           data-testid="desktop-rail-lock-all"
           className={`${RAIL_BUTTON_BASE} ${
-            globalDrawing.lockAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+            globalDrawing.lockAll ? 'bg-tv-active text-[#2962ff]' : ''
           }`}
         >
           <LockAllIcon size={24} />
@@ -2519,7 +2519,7 @@ export default function DrawingBar({
           aria-pressed={globalDrawing.hideAll}
           data-testid="desktop-rail-hide-all"
           className={`${RAIL_BUTTON_BASE} ${
-            globalDrawing.hideAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+            globalDrawing.hideAll ? 'bg-tv-active text-[#2962ff]' : ''
           }`}
         >
           <HideAllIcon size={24} />
@@ -2545,7 +2545,7 @@ export default function DrawingBar({
           title="復原"
           aria-label="復原"
           data-testid="desktop-rail-undo"
-          className="mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#000000]/75 text-[#b2b5be] shadow-2xl backdrop-blur-xl hover:text-white disabled:opacity-30 disabled:hover:text-[#b2b5be]"
+          className="mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-tv-border bg-tv-app/75 text-tv-text-2 shadow-2xl backdrop-blur-xl hover:text-tv-text-strong disabled:opacity-30 disabled:hover:text-tv-text-2"
         >
           <UndoIcon size={22} />
         </button>
@@ -2557,7 +2557,7 @@ export default function DrawingBar({
           aria-pressed={deskFavVisible}
           data-testid="desktop-rail-favorites-toggle"
           className={`${RAIL_BUTTON_BASE} ${
-            deskFavVisible ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+            deskFavVisible ? 'bg-tv-active text-[#2962ff]' : ''
           }`}
         >
           <StarIcon filled={deskFavVisible} size={20} />
@@ -2623,7 +2623,7 @@ export default function DrawingBar({
     >
       <div
         ref={deskFavBarRef}
-        className="flex h-10 flex-row items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#000000]/75 px-1 shadow-2xl backdrop-blur-xl"
+        className="flex h-10 flex-row items-center gap-0.5 rounded-xl border border-tv-border bg-tv-app/75 px-1 shadow-2xl backdrop-blur-xl"
         onPointerDown={onDeskFavPointerDown}
         onPointerMove={onDeskFavPointerMove}
         onPointerUp={(e) => { onDeskFavPointerUp(e); onFavReorderPointerUp(e); }}
@@ -2634,7 +2634,7 @@ export default function DrawingBar({
           role="button"
           aria-label="拖動收藏列"
           title="拖動收藏列"
-          className="flex h-full w-5 shrink-0 cursor-grab touch-none items-center justify-center text-[#787b86] active:cursor-grabbing"
+          className="flex h-full w-5 shrink-0 cursor-grab touch-none items-center justify-center text-tv-muted active:cursor-grabbing"
         >
           <GripIcon />
         </div>
@@ -2673,7 +2673,7 @@ export default function DrawingBar({
                   : undefined
               }
               className={`${FLOAT_BUTTON_BASE} ${
-                active ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+                active ? 'bg-tv-active text-[#2962ff]' : ''
               }`}
             >
               {active && <ActiveBar horizontal />}
@@ -2736,7 +2736,7 @@ export default function DrawingBar({
     >
       <div
         ref={floatBarRef}
-        className="flex w-10 flex-col items-center gap-0.5 rounded-xl border border-[#2a2e39] bg-[#000000]/75 py-1 shadow-2xl backdrop-blur-xl"
+        className="flex w-10 flex-col items-center gap-0.5 rounded-xl border border-tv-border bg-tv-app/75 py-1 shadow-2xl backdrop-blur-xl"
         onPointerDown={onFloatBarPointerDown}
         onPointerMove={onFloatBarPointerMove}
         onPointerUp={(e) => { onFloatBarPointerUp(e); onFavReorderPointerUp(e); }}
@@ -2747,7 +2747,7 @@ export default function DrawingBar({
           role="button"
           aria-label="拖動工具列"
           title="拖動工具列"
-          className="flex h-5 w-full cursor-grab touch-none items-center justify-center text-[#787b86] active:cursor-grabbing"
+          className="flex h-5 w-full cursor-grab touch-none items-center justify-center text-tv-muted active:cursor-grabbing"
         >
           <GripIcon />
         </div>
@@ -2764,7 +2764,7 @@ export default function DrawingBar({
           {activeTool === null && <ActiveBar />}
           <CursorModeIcon mode={cursorMode} />
         </button>
-        <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
+        <span className="my-0.5 h-px w-6 shrink-0 bg-tv-active" />
         {compactTools.map((id, i) => {
           const tool = TOOL_BY_ID.get(id);
           if (!tool) return null;
@@ -2800,7 +2800,7 @@ export default function DrawingBar({
                   : undefined
               }
               className={`${FLOAT_BUTTON_BASE} ${
-                active ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+                active ? 'bg-tv-active text-[#2962ff]' : ''
               }`}
             >
               {active && <ActiveBar />}
@@ -2825,7 +2825,7 @@ export default function DrawingBar({
             className="h-0.5 w-8 shrink-0 rounded bg-[#2962ff]"
           />
         )}
-        <span className="my-0.5 h-px w-6 shrink-0 bg-[#2a2e39]" />
+        <span className="my-0.5 h-px w-6 shrink-0 bg-tv-active" />
         {/* Magnet (mobile): same toggle as desktop (off → on,
             persisted `ptt:magnet`). Takes the pencil's
             former slot; the Keep drawing toggle lives on the
@@ -2837,7 +2837,7 @@ export default function DrawingBar({
           aria-pressed={magnet !== 'off'}
           data-testid="mobile-floating-magnet"
           className={`${FLOAT_BUTTON_BASE} ${
-            magnet !== 'off' ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+            magnet !== 'off' ? 'bg-tv-active text-[#2962ff]' : ''
           }`}
         >
           <MagnetIcon />
@@ -2851,7 +2851,7 @@ export default function DrawingBar({
           aria-pressed={globalDrawing.hideAll}
           data-testid="floating-hide-all"
           className={`${FLOAT_BUTTON_BASE} ${
-            globalDrawing.hideAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+            globalDrawing.hideAll ? 'bg-tv-active text-[#2962ff]' : ''
           }`}
         >
           <HideAllIcon />
@@ -2883,7 +2883,7 @@ export default function DrawingBar({
           aria-pressed={globalDrawing.lockAll}
           data-testid="floating-lock-all"
           className={`${FLOAT_BUTTON_BASE} ${
-            globalDrawing.lockAll ? 'bg-[#2a2e39] text-[#2962ff]' : ''
+            globalDrawing.lockAll ? 'bg-tv-active text-[#2962ff]' : ''
           }`}
         >
           <LockAllIcon />
@@ -2903,7 +2903,7 @@ export default function DrawingBar({
           title="全部畫線工具"
           aria-label="全部畫線工具"
           data-testid="floating-all-tools"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#2a2e39] bg-[#262b38] text-[#b2b5be] hover:text-white"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-tv-border bg-tv-elevated text-tv-text-2 hover:text-tv-text-strong"
         >
           <DotsIcon />
         </button>

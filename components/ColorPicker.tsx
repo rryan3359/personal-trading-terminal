@@ -82,8 +82,8 @@ export default function ColorPicker({
 
   return (
     <div
-      className={`w-[228px] rounded-md border border-[#2a2e39] p-2 text-xs text-[#d1d4dc] shadow-xl ${
-        frosted ? 'bg-[#000000]/80 backdrop-blur-xl' : 'bg-[#000000]'
+      className={`w-[228px] rounded-md border border-tv-border p-2 text-xs text-tv-text shadow-xl ${
+        frosted ? 'bg-tv-app/80 backdrop-blur-xl' : 'bg-tv-app'
       }`}
     >
       <div className="grid grid-cols-10 gap-1">
@@ -93,8 +93,8 @@ export default function ColorPicker({
             title={c}
             aria-label={`顏色 ${c}`}
             onClick={() => onColorChange(c)}
-            className={`h-[18px] w-[18px] rounded-[3px] border border-white/10 ${
-              c.toLowerCase() === lower ? 'ring-2 ring-white' : ''
+            className={`h-[18px] w-[18px] rounded-[3px] border border-tv-border ${
+              c.toLowerCase() === lower ? 'ring-2 ring-tv-text-strong' : ''
             }`}
             style={{ backgroundColor: c }}
           />
@@ -104,10 +104,10 @@ export default function ColorPicker({
         <span
           title="目前顏色"
           aria-label="目前顏色"
-          className="h-6 w-8 shrink-0 rounded-[3px] border border-white/10"
+          className="h-6 w-8 shrink-0 rounded-[3px] border border-tv-border"
           style={{ backgroundColor: lower.startsWith('#') ? lower : '#2962ff' }}
         />
-        <span className="text-[#b2b5be]">自訂色</span>
+        <span className="text-tv-text-2">自訂色</span>
         <input
           type="text"
           value={hexDraft}
@@ -122,12 +122,12 @@ export default function ColorPicker({
           spellCheck={false}
           autoComplete="off"
           placeholder="#RRGGBB"
-          className="ml-auto w-[86px] rounded border border-[#2a2e39] bg-[#000000] px-1 py-0.5 font-mono uppercase text-[#d1d4dc] outline-none focus:border-[#2962ff]"
+          className="ml-auto w-[86px] rounded border border-tv-border bg-tv-app px-1 py-0.5 font-mono uppercase text-tv-text outline-none focus:border-[#2962ff]"
         />
       </div>
       {showOpacity && (
       <div className="mt-2 flex items-center gap-2">
-        <span className="shrink-0 text-[#b2b5be]">不透明度</span>
+        <span className="shrink-0 text-tv-text-2">不透明度</span>
         <input
           type="range"
           min={0}
@@ -156,9 +156,9 @@ export default function ColorPicker({
             if (Number.isNaN(v)) return;
             onOpacityChange?.(Math.max(0, Math.min(100, v)) / 100);
           }}
-          className="w-14 rounded border border-[#2a2e39] bg-[#000000] px-1 py-0.5 text-right text-base text-[#d1d4dc]"
+          className="w-14 rounded border border-tv-border bg-tv-app px-1 py-0.5 text-right text-base text-tv-text"
         />
-        <span className="text-[#b2b5be]">%</span>
+        <span className="text-tv-text-2">%</span>
       </div>
       )}
     </div>

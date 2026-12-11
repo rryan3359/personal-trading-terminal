@@ -92,7 +92,7 @@ export default function ClearFlyout({
         data-testid={`${idPrefix}-clear-flyout`}
         role="menu"
         aria-label="清除畫線"
-        className="absolute left-full top-0 z-50 ml-2 w-56 rounded-md border border-[#2a2e39] bg-[#000000]/95 p-1 shadow-2xl backdrop-blur-xl"
+        className="absolute left-full top-0 z-50 ml-2 w-56 rounded-md border border-tv-border bg-tv-app/95 p-1 shadow-2xl backdrop-blur-xl"
       >
         {confirmScope === null ? (
           <>
@@ -101,7 +101,7 @@ export default function ClearFlyout({
               data-testid={`${idPrefix}-clear-all`}
               onClick={() => setConfirmScope('all')}
               disabled={counts.all === 0}
-              className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm text-[#d1d4dc] hover:bg-tv-elevated disabled:opacity-40"
+              className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm text-tv-text hover:bg-tv-elevated disabled:opacity-40"
             >
               <ClearScopeIcon />
               <span className="flex-1">移除目前商品的所有畫線</span>
@@ -112,7 +112,7 @@ export default function ClearFlyout({
               data-testid={`${idPrefix}-clear-interval`}
               onClick={() => setConfirmScope('interval')}
               disabled={counts.interval === 0}
-              className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm text-[#d1d4dc] hover:bg-tv-elevated disabled:opacity-40"
+              className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm text-tv-text hover:bg-tv-elevated disabled:opacity-40"
             >
               <ClearScopeIcon />
               <span className="flex-1">僅移除目前週期的畫線</span>
@@ -123,7 +123,7 @@ export default function ClearFlyout({
           </>
         ) : (
           <>
-            <div className="px-2 pb-1 pt-2 text-sm text-[#d1d4dc]">
+            <div className="px-2 pb-1 pt-2 text-sm text-tv-text">
               確定要移除{' '}
               {confirmScope === 'all' ? '目前商品的全部' : '目前週期的'}{' '}
               {confirmCount} 個畫線？
@@ -142,7 +142,7 @@ export default function ClearFlyout({
               <button
                 data-testid={`${idPrefix}-clear-cancel`}
                 onClick={() => setConfirmScope(null)}
-                className="flex-1 rounded-sm px-2 py-2 text-sm text-[#d1d4dc] hover:bg-tv-elevated"
+                className="flex-1 rounded-sm px-2 py-2 text-sm text-tv-text hover:bg-tv-elevated"
               >
                 取消
               </button>

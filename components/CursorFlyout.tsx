@@ -110,7 +110,7 @@ export default function CursorFlyout({
         data-testid={`${idPrefix}-cursor-flyout`}
         role="menu"
         aria-label="游標"
-        className="absolute left-full top-0 z-50 ml-2 w-44 rounded-md border border-[#2a2e39] bg-[#000000]/95 p-1 shadow-2xl backdrop-blur-xl"
+        className="absolute left-full top-0 z-50 ml-2 w-44 rounded-md border border-tv-border bg-tv-app/95 p-1 shadow-2xl backdrop-blur-xl"
       >
         {CURSOR_MODES.map((m) => (
           <button
@@ -120,7 +120,7 @@ export default function CursorFlyout({
             data-testid={`${idPrefix}-cursor-mode-${m.id}`}
             onClick={() => onSelect(m.id)}
             className={`flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-tv-elevated ${
-              current === m.id ? 'text-[#2962ff]' : 'text-[#d1d4dc]'
+              current === m.id ? 'text-[#2962ff]' : 'text-tv-text'
             }`}
           >
             <CursorModeIcon mode={m.id} />

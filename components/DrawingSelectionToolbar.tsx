@@ -770,7 +770,7 @@ const DrawingSelectionToolbar = forwardRef<
           e.preventDefault();
         }
       }}
-      className="absolute z-20 flex max-w-full flex-nowrap items-center gap-1 rounded-md border border-tv-border bg-[#000000]/75 px-2 py-1.5 text-xs text-[#d1d4dc] shadow-lg backdrop-blur-xl max-md:flex-wrap"
+      className="absolute z-20 flex max-w-full flex-nowrap items-center gap-1 rounded-md border border-tv-border bg-tv-app/75 px-2 py-1.5 text-xs text-tv-text shadow-lg backdrop-blur-xl max-md:flex-wrap"
       // Stage B: draggable (grip) — left is the bar centre-x, top
       // is the bar top, both px relative to the chart wrapper.
       // Before the mount-sync effect runs, fall back to the old
@@ -792,7 +792,7 @@ const DrawingSelectionToolbar = forwardRef<
         onPointerMove={onGripPointerMove}
         onPointerUp={onGripPointerUp}
         onPointerCancel={onGripPointerUp}
-        className="flex h-9 w-5 shrink-0 cursor-grab touch-none items-center justify-center text-[#787b86] active:cursor-grabbing"
+        className="flex h-9 w-5 shrink-0 cursor-grab touch-none items-center justify-center text-tv-muted active:cursor-grabbing"
       >
         <BarGripIcon />
       </div>
@@ -800,7 +800,7 @@ const DrawingSelectionToolbar = forwardRef<
       {isMulti && multiInfo != null && (
         <span
           data-testid="floating-bar-multi-count"
-          className="shrink-0 whitespace-nowrap px-1 font-semibold text-[#d1d4dc]"
+          className="shrink-0 whitespace-nowrap px-1 font-semibold text-tv-text"
         >
           已選 {multiInfo.count} 個
         </span>
@@ -1059,7 +1059,7 @@ const DrawingSelectionToolbar = forwardRef<
       )}
       {openPanel === 'lineStyle' && (
         <div
-          className={`${panelClass} w-44 rounded-md border border-tv-border bg-[#000000]/80 p-1 shadow-xl backdrop-blur-xl`}
+          className={`${panelClass} w-44 rounded-md border border-tv-border bg-tv-app/80 p-1 shadow-xl backdrop-blur-xl`}
         >
           {LINE_STYLE_OPTIONS.map((opt) => (
             <button
@@ -1073,7 +1073,7 @@ const DrawingSelectionToolbar = forwardRef<
               <span
                 className="block w-8 border-t-2"
                 style={{
-                  borderTopColor: '#d1d4dc',
+                  borderTopColor: 'var(--color-tv-text)',
                   borderTopStyle:
                     opt.id === 'solid'
                       ? 'solid'
@@ -1126,7 +1126,7 @@ const DrawingSelectionToolbar = forwardRef<
       )}
       {openPanel === 'align' && (
         <div
-          className={`${panelClass} w-44 rounded-md border border-tv-border bg-[#000000]/80 p-1 shadow-xl backdrop-blur-xl`}
+          className={`${panelClass} w-44 rounded-md border border-tv-border bg-tv-app/80 p-1 shadow-xl backdrop-blur-xl`}
         >
           {(
             [
@@ -1176,7 +1176,7 @@ const DrawingSelectionToolbar = forwardRef<
       )}
       {openPanel === 'template' && (
         <div
-          className={`${panelClass} w-60 rounded-md border border-tv-border bg-[#000000]/80 p-1 shadow-xl backdrop-blur-xl`}
+          className={`${panelClass} w-60 rounded-md border border-tv-border bg-tv-app/80 p-1 shadow-xl backdrop-blur-xl`}
         >
           {/* TV-style menu: save-as + apply default first. */}
           <button
@@ -1213,7 +1213,7 @@ const DrawingSelectionToolbar = forwardRef<
                 placeholder="範本名稱"
                 aria-label="範本名稱"
                 autoFocus
-                className="min-w-0 flex-1 rounded-sm border border-white/20 bg-transparent px-2 py-1.5 text-base text-[#d1d4dc] placeholder:text-tv-muted focus:border-[#2962ff] focus:outline-none"
+                className="min-w-0 flex-1 rounded-sm border border-tv-border bg-transparent px-2 py-1.5 text-base text-tv-text placeholder:text-tv-muted focus:border-[#2962ff] focus:outline-none"
               />
               <button
                 onClick={saveTemplate}
@@ -1300,7 +1300,7 @@ const DrawingSelectionToolbar = forwardRef<
         <div
           className={`${panelClass} ${
             fillPickerOpen ? 'w-64' : 'w-56'
-          } rounded-md border border-tv-border bg-[#000000]/80 p-2 shadow-xl backdrop-blur-xl`}
+          } rounded-md border border-tv-border bg-tv-app/80 p-2 shadow-xl backdrop-blur-xl`}
         >
           <label className="flex cursor-pointer items-center gap-2 rounded-sm px-1 py-1.5 text-sm hover:bg-tv-elevated">
             <input
@@ -1349,11 +1349,11 @@ const DrawingSelectionToolbar = forwardRef<
                   className={`flex items-center gap-2 rounded border px-2 py-1 ${
                     fillPickerOpen
                       ? 'border-[#2962ff] bg-[#2962ff]/20'
-                      : 'border-[#2a2e39] hover:bg-white/5'
+                      : 'border-tv-border hover:bg-tv-elevated'
                   }`}
                 >
                   <span
-                    className="block h-5 w-5 rounded-[3px] border border-white/20"
+                    className="block h-5 w-5 rounded-[3px] border border-tv-border"
                     style={{
                       backgroundColor: selected.fillColor ?? selected.color,
                     }}

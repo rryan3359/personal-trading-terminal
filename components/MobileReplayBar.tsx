@@ -61,7 +61,7 @@ export interface MobileReplayBarProps {
 }
 
 const controlBtn =
-  'flex h-11 flex-1 items-center justify-center rounded-lg border border-[#2a2e39] text-sm text-white disabled:opacity-40';
+  'flex h-11 flex-1 items-center justify-center rounded-lg border border-tv-border text-sm text-tv-text-strong disabled:opacity-40';
 
 /** Blue primary ▶ button (image style): the start/resume action. */
 const playBtn =
@@ -70,14 +70,14 @@ const playBtn =
 /** Neutral ⏸ button (image style): same frame as controlBtn,
  *  icon-sized text so the glyph reads like the ▶ button. */
 const pauseBtn =
-  'flex h-11 flex-1 items-center justify-center rounded-lg border border-[#2a2e39] text-base text-white disabled:opacity-40';
+  'flex h-11 flex-1 items-center justify-center rounded-lg border border-tv-border text-base text-tv-text-strong disabled:opacity-40';
 
 export default function MobileReplayBar(p: MobileReplayBarProps) {
   const { replay, picking } = p;
   return (
     <div
       data-testid="mobile-replay-bar"
-      className="flex shrink-0 flex-col gap-1.5 border-t border-[#2a2e39] bg-[#000000] px-3 pt-2 md:hidden"
+      className="flex shrink-0 flex-col gap-1.5 border-t border-tv-border bg-tv-app px-3 pt-2 md:hidden"
       style={{
         paddingBottom:
           'max(1.5rem, calc(env(safe-area-inset-bottom) + 1.25rem))',
@@ -87,7 +87,7 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
         <div className="flex items-center justify-between gap-2">
           <span
             data-testid="mobile-replay-pick-hint"
-            className="min-w-0 flex-1 truncate text-xs font-medium text-[#7cb3ff]"
+            className="min-w-0 flex-1 truncate text-xs font-medium text-tv-accent"
           >
             拖曳藍線或點一下圖表選起點
           </span>
@@ -106,7 +106,7 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
             <button
               data-testid="mobile-replay-cancel-pick"
               onClick={p.onCancelPick}
-              className="flex h-11 flex-1 items-center justify-center rounded-lg border border-[#2a2e39] text-sm text-white"
+              className="flex h-11 flex-1 items-center justify-center rounded-lg border border-tv-border text-sm text-tv-text-strong"
             >
               取消
             </button>
@@ -156,7 +156,7 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
             <select
               data-testid="mobile-replay-speed"
               aria-label="重播速度"
-              className="flex h-11 flex-1 items-center justify-center rounded-lg border border-[#2a2e39] bg-[#000000] px-2 text-base text-white outline-none"
+              className="flex h-11 flex-1 items-center justify-center rounded-lg border border-tv-border bg-tv-app px-2 text-base text-tv-text-strong outline-none"
               value={replay.speedMs}
               onChange={(e) => p.onSpeed(Number(e.target.value))}
             >
@@ -171,7 +171,7 @@ export default function MobileReplayBar(p: MobileReplayBarProps) {
               onClick={p.onExit}
               title="退出重播"
               aria-label="退出重播"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[#2a2e39] text-base text-white"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-tv-border text-base text-tv-text-strong"
             >
               ✕
             </button>
