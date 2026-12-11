@@ -86,11 +86,11 @@ export interface MobileWatchlistPageProps {
    *  alone. NOT persisted — resets to 加密貨幣 on load. */
   category: GroupId;
   onCategoryChange: (group: GroupId) => void;
-  /** Slide transition (2026-12-11, TV-style push): the page's
-   *  enter/exit animation class while a tab slide is in flight
-   *  (slide-in / slide-out, applied by page.tsx); empty at rest.
-   *  Replaces the old tab-in / tab-out mount animation. */
-  slideClass?: string;
+  /** Collapse transition (2026-12-05): true while the page is
+   *  animating out before an expand back to the chart — the root
+   *  plays tab-out and stops taking taps. Otherwise the root plays
+   *  the tab-in mount animation. */
+  leaving?: boolean;
 }
 
 type SheetKind = 'menu' | 'lists' | null;
@@ -127,7 +127,7 @@ export default function MobileWatchlistPage({
   onReorder,
   category,
   onCategoryChange,
-  slideClass = '',
+  leaving = false,
 }: MobileWatchlistPageProps) {
   const split = useMemo(
     () => splitEntries(activeList.entries),
@@ -380,7 +380,11 @@ export default function MobileWatchlistPage({
   return (
     <div
       data-testid="mobile-watchlist-page"
-      className={`flex h-full min-h-0 min-w-0 flex-1 flex-col bg-tv-app text-tv-text md:hidden${slideClass}`}
+      className={`flex h-full min-h-0 min-w-0 flex-1 flex-col bg-tv-app text-tv-text md:hidden ${
+        leaving
+          ? 'pointer-events-none animate-[tab-out_200ms_ease-in_forwards]'
+          : 'animate-[tab-in_200ms_ease-out]'
+      }`}
     >
       {/* Top bar: ⋯ menu (circular, TV) + search (circular, opens the
           add dialog). No centre chip — the pill row below carries the

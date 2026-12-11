@@ -126,10 +126,16 @@ import type { BinanceSocketStatus } from '@/lib/ws/binance';
 const DEFAULT_SYMBOL = 'BTCUSDT';
 const DEFAULT_INTERVAL: Interval = '15m';
 
-/** Mobile tab slide duration (2026-12-11, TV-style push): the
- *  incoming and outgoing pages slide simultaneously for 300 ms
- *  (ease-out) and the tab commits when the slide finishes. */
-const TAB_SLIDE_MS = 300;
+/** Mobile tab collapse-animation durations (2026-12-05, TV-style):
+ *  minimise-out 300 ms, expand-out 200 ms, chart-in 300 ms
+ *  (the enter-clear timer adds a 20 ms margin). */
+const TAB_MINIMIZE_OUT_MS = 300;
+const TAB_EXPAND_OUT_MS = 200;
+const TAB_CHART_ENTER_MS = 300;
+/** watchlist <-> menu out-phase (2026-12-05): matches `tab-out`
+ *  200 ms — the outgoing page fades/slides out, then the tab
+ *  commits and the incoming page mounts with `tab-in`. */
+const TAB_SWITCH_OUT_MS = 200;
 
 export default function Home() {
   const [symbol, setSymbol] = useState(DEFAULT_SYMBOL);
@@ -318,23 +324,18 @@ export default function Home() {
   const [mobileReplay, setMobileReplay] =
     useState<ReplayState>(IDLE_REPLAY);
   const [mobileReplayPicking, setMobileReplayPicking] = useState(false);
-  /** Mobile tab slide transition (2026-12-11, Ryan: TV-style
-   *  push). `slide` is the in-flight transition; `mobileTab`
-   *  only commits when it finishes, so BOTH pages stay mounted
-   *  through the slide — the outgoing one sliding out, the
-   *  incoming one sliding in — and the push is simultaneous like
-   *  TV. Direction follows tab order watchlist < chart < menu:
-   *  forward = incoming from the right, back = from the left.
-   *  The chart stays mounted (and keeps its state) through the
-   *  whole slide, same as the old staged transition did. All
-   *  three fields are mobile-only: the switch animates only
-   *  below 768px and never under prefers-reduced-motion. */
-  const [slide, setSlide] = useState<null | {
-    from: MobileTab;
-    to: MobileTab;
-    dir: 'forward' | 'back';
-  }>(null);
-  const slideTimerRef = useRef<number | null>(null);
+  /** Mobile chart minimise/expand transition (2026-12-05, Ryan:
+   *  TV-style collapse animation). `tabAnim` is the in-flight
+   *  out-phase; `mobileTab` only commits when it finishes, so the
+   *  chart stays mounted (and keeps its state) through the whole
+   *  minimise. `chartEnter` plays the chart-in animation after an
+   *  expand commit. All three are mobile-only: the switch animates
+   *  only below 768px and never under prefers-reduced-motion. */
+  const [tabAnim, setTabAnim] = useState<
+    null | 'minimizing' | 'expanding' | 'switching'
+  >(null);
+  const [chartEnter, setChartEnter] = useState(false);
+  const tabAnimTimerRef = useRef<number | null>(null);
   /** Desktop watchlist panel collapsed to a narrow rail (md+) —
    *  persisted in localStorage (`ptt:watchlist-collapsed`).
    *  Mobile is unaffected: the drawer always opens expanded. */
@@ -872,41 +873,30 @@ export default function Home() {
    *  the top-right chevron minimises the chart into it instead).
    *  The bottom toolbar stays always visible on chart.
    *
-   *  Slide transition (2026-12-11, Ryan: TV-style push): both
-   *  pages render during the slide — the outgoing one sliding
-   *  out, the incoming one sliding in — for TAB_SLIDE_MS, then
-   *  the tab commits. Direction follows tab order watchlist <
-   *  chart < menu (forward = incoming from the right, back =
-   *  from the left), so tapping a watchlist row pushes the chart
-   *  in from the right exactly like the TV app. The bottom chrome
-   *  (capsule row on the chart tab, mini bar + bottom nav
-   *  elsewhere) does not slide — it stays fixed and swaps at the
-   *  commit. A new tap mid-slide finishes the in-flight slide
-   *  first (its destination becomes the new `from`), so no page
-   *  is ever left half-slid and the new direction is computed
-   *  from the page the user actually sees. */
+   *  Collapse animation (2026-12-05): chart <-> watchlist/menu
+   *  switches are staged — the out-animation plays first (chart
+   *  shrinks/fades on minimise, page + mini bar fade on expand),
+   *  then the tab commits and the in-animation plays (page mount
+   *  tab-in + mini bar pop-in on minimise, chart-expand on expand).
+   *  watchlist <-> menu is staged the same way (2026-12-05, Ryan:
+   *  the menu animates too): the outgoing page plays tab-out for
+   *  200 ms, then the tab commits and the incoming page mounts
+   *  with tab-in. A new tap cancels the in-flight transition
+   *  cleanly (timer cleared, state reset). */
   const switchMobileTab = useCallback(
     (tab: MobileTab) => {
-      if (slideTimerRef.current !== null) {
-        window.clearTimeout(slideTimerRef.current);
-        slideTimerRef.current = null;
+      if (tabAnimTimerRef.current !== null) {
+        window.clearTimeout(tabAnimTimerRef.current);
+        tabAnimTimerRef.current = null;
       }
+      setChartEnter(false);
       const closeOverlays = () => {
         setMobileSheet(null);
         setDrawingSheetOpen(false);
         setMobileWatchlistOpen(false);
       };
-      // Mid-slide tap: the in-flight destination is the page on
-      // screen, so it is the new `from` (it is committed below
-      // only if the new tap targets it; otherwise the new slide
-      // renders it as the outgoing page and the commit at the
-      // end of the new slide lands on the new tab directly).
-      const from: MobileTab = slide ? slide.to : mobileTab;
-      if (tab === from) {
-        if (slide) {
-          setMobileTab(slide.to);
-          setSlide(null);
-        }
+      if (tab === mobileTab) {
+        setTabAnim(null);
         closeOverlays();
         return;
       }
@@ -915,31 +905,61 @@ export default function Home() {
         window.innerWidth < 768 &&
         !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       if (!animate) {
-        setSlide(null);
+        setTabAnim(null);
         setMobileTab(tab);
         closeOverlays();
         return;
       }
-      const order: MobileTab[] = ['watchlist', 'chart', 'menu'];
-      const dir =
-        order.indexOf(tab) > order.indexOf(from) ? 'forward' : 'back';
-      setSlide({ from, to: tab, dir });
-      closeOverlays();
-      slideTimerRef.current = window.setTimeout(() => {
-        slideTimerRef.current = null;
-        setMobileTab(tab);
-        setSlide(null);
-      }, TAB_SLIDE_MS);
+      if (mobileTab === 'chart') {
+        // Minimise: chart shrinks/fades out first (300 ms); the
+        // watchlist/menu mounts with tab-in and the mini bar pops
+        // in once the tab commits.
+        setTabAnim('minimizing');
+        closeOverlays();
+        tabAnimTimerRef.current = window.setTimeout(() => {
+          tabAnimTimerRef.current = null;
+          setMobileTab(tab);
+          setTabAnim(null);
+        }, TAB_MINIMIZE_OUT_MS);
+      } else if (tab === 'chart') {
+        // Expand: page + mini bar fade out first (200 ms); the
+        // chart mounts and plays chart-expand in (300 ms).
+        setTabAnim('expanding');
+        closeOverlays();
+        tabAnimTimerRef.current = window.setTimeout(() => {
+          tabAnimTimerRef.current = null;
+          setMobileTab('chart');
+          setTabAnim(null);
+          setChartEnter(true);
+          tabAnimTimerRef.current = window.setTimeout(() => {
+            tabAnimTimerRef.current = null;
+            setChartEnter(false);
+          }, TAB_CHART_ENTER_MS + 20);
+        }, TAB_EXPAND_OUT_MS);
+      } else {
+        // watchlist <-> menu: staged — the outgoing page fades /
+        // slides out (tab-out, 200 ms), then the tab commits and
+        // the incoming page mounts with tab-in. The mini bar +
+        // nav stay mounted across this switch (both tabs are
+        // non-chart), so they need no animation here.
+        setTabAnim('switching');
+        closeOverlays();
+        tabAnimTimerRef.current = window.setTimeout(() => {
+          tabAnimTimerRef.current = null;
+          setMobileTab(tab);
+          setTabAnim(null);
+        }, TAB_SWITCH_OUT_MS);
+      }
     },
-    [mobileTab, slide],
+    [mobileTab],
   );
 
   // A pending tab-transition timer must not fire after unmount.
   useEffect(() => {
     return () => {
-      if (slideTimerRef.current !== null) {
-        window.clearTimeout(slideTimerRef.current);
-        slideTimerRef.current = null;
+      if (tabAnimTimerRef.current !== null) {
+        window.clearTimeout(tabAnimTimerRef.current);
+        tabAnimTimerRef.current = null;
       }
     };
   }, []);
@@ -1185,36 +1205,16 @@ export default function Home() {
     setCanRedo(r);
   }, []);
 
-  /** Slide classes for the three tab pages (2026-12-11, TV-style
-   *  push). During a slide the two involved pages are taken out
-   *  of flow (`absolute inset-0` inside the content viewport)
-   *  and translated; at rest every page is a plain flex child
-   *  with no animation class. `max-md:`-scoped so desktop CSS
-   *  is untouched; transform only, so the klinecharts canvas is
-   *  never resized mid-slide. Both pages ignore taps while
-   *  sliding (the bottom nav stays live, so a rapid re-tap still
-   *  switches). The outgoing page keeps `forwards` so it stays
-   *  out of view until it unmounts at the commit. */
-  const slideClassFor = (tab: MobileTab): string => {
-    if (!slide) return '';
-    if (slide.to === tab) {
-      return slide.dir === 'forward'
-        ? ' max-md:absolute max-md:inset-0 max-md:animate-[slide-in-right_300ms_ease-out] max-md:[will-change:transform] max-md:pointer-events-none'
-        : ' max-md:absolute max-md:inset-0 max-md:animate-[slide-in-left_300ms_ease-out] max-md:[will-change:transform] max-md:pointer-events-none';
-    }
-    if (slide.from === tab) {
-      return slide.dir === 'forward'
-        ? ' max-md:absolute max-md:inset-0 max-md:animate-[slide-out-left_300ms_ease-out_forwards] max-md:[will-change:transform] max-md:pointer-events-none'
-        : ' max-md:absolute max-md:inset-0 max-md:animate-[slide-out-right_300ms_ease-out_forwards] max-md:[will-change:transform] max-md:pointer-events-none';
-    }
-    return '';
-  };
-  /** The chart row is visible on mobile while on the chart tab
-   *  or while it is either side of an in-flight slide; otherwise
-   *  it stays `max-md:hidden` (mounted, so symbol / interval /
-   *  drawings survive the round trip). */
-  const chartVisibleOnMobile =
-    mobileTab === 'chart' || slide?.from === 'chart' || slide?.to === 'chart';
+  /** Collapse-transition classes for the chart row + bottom-bar
+   *  wrappers (2026-12-05): the chart shrinks/fades toward the mini
+   *  bar on minimise and grows back on expand. `max-md:`-scoped so
+   *  desktop CSS is untouched; transform/opacity only. */
+  const chartAnimClass =
+    tabAnim === 'minimizing'
+      ? ' max-md:animate-[chart-minimize_300ms_ease-in_forwards] max-md:[will-change:transform,opacity] max-md:pointer-events-none'
+      : chartEnter
+        ? ' max-md:animate-[chart-expand_300ms_ease-out] max-md:[will-change:transform,opacity]'
+        : '';
 
   return (
     <div className="flex h-dvh flex-col bg-tv-app text-tv-text">
@@ -1264,18 +1264,8 @@ export default function Home() {
         chartActionsSlotRef={chartActionsSlotRef}
       />
       </div>
-      {/* Mobile tab slide viewport (2026-12-11): the three tab
-          pages share this flex-1 column. At rest it is a plain
-          flex container — desktop geometry is unchanged (the chart
-          row is still the only flex-1 child) — and during a slide
-          it becomes the relative overflow-hidden viewport the two
-          pages slide inside. The bottom chrome (capsule row /
-          mini bar + nav) lives below it and never slides. */}
       <div
-        className={`flex min-h-0 flex-1 flex-col ${slide ? 'max-md:relative max-md:overflow-hidden' : ''}`}
-      >
-      <div
-        className={`flex min-h-0 flex-1 ${chartVisibleOnMobile ? '' : 'max-md:hidden'}${slideClassFor('chart')}`}
+        className={`flex min-h-0 flex-1 ${mobileTab !== 'chart' ? 'max-md:hidden' : ''}${chartAnimClass}`}
       >
         <DrawingBar
           activeTool={activeTool}
@@ -1354,12 +1344,12 @@ export default function Home() {
             />
             {/* Mobile (<md): TV-style top bar over the chart —
                 left [icon symbol | green dot interval badge],
-                right circular chevron slides back to the
-                watchlist (2026-12-04, Ryan; slide transition
-                since 2026-12-11). The bottom toolbar (capsule)
-                is always visible on the chart — it lives in
-                MobileBottomBar below the chart row and no longer
-                overlays it. */}
+                right circular chevron MINIMISES the chart
+                (2026-12-04, Ryan: it shrinks into the mini quote
+                bar and the background returns to the watchlist).
+                The bottom toolbar (capsule) is always visible on
+                the chart — it lives in MobileBottomBar below the
+                chart row and no longer overlays it. */}
             <MobileTopBar
               symbol={symbol}
               interval={interval}
@@ -1457,12 +1447,8 @@ export default function Home() {
       {/* Mobile (<md) watchlist tab: the full-page watchlist. The
           chart row above stays mounted (hidden with max-md:hidden),
           so symbol / interval / drawings survive the round trip.
-          Desktop never renders this (the page root is md:hidden).
-          During a slide the outgoing page stays mounted too, so
-          both sides of the push render at once. */}
-      {(mobileTab === 'watchlist' ||
-        slide?.from === 'watchlist' ||
-        slide?.to === 'watchlist') && (
+          Desktop never renders this (the page root is md:hidden). */}
+      {mobileTab === 'watchlist' && (
         <MobileWatchlistPage
           prices={prices}
           stockQuotes={stockQuotes}
@@ -1493,21 +1479,18 @@ export default function Home() {
           onReorder={reorderList}
           category={watchlistCategory}
           onCategoryChange={setWatchlistCategory}
-          slideClass={slideClassFor('watchlist')}
+          leaving={tabAnim === 'expanding' || tabAnim === 'switching'}
         />
       )}
       {/* Mobile (<md) menu tab: settings / logout / about.
           Same mount pattern as the watchlist tab above. */}
-      {(mobileTab === 'menu' ||
-        slide?.from === 'menu' ||
-        slide?.to === 'menu') && (
+      {mobileTab === 'menu' && (
         <MobileMenuPage
           onOpenAppearanceSettings={() => setAppearanceDialogOpen(true)}
           onLogout={handleLogout}
-          slideClass={slideClassFor('menu')}
+          leaving={tabAnim === 'expanding' || tabAnim === 'switching'}
         />
       )}
-      </div>
       {/* Mobile (<md): bottom bar below the chart row — swipeable
           symbol/interval capsule (left, flexible) + actions capsule
           (right, compact). A real flex row, not an overlay, so the
@@ -1518,7 +1501,7 @@ export default function Home() {
           stay). The mini bar is the thing the top-right chevron
           toggles now, not this bar. */}
       <div
-        className={`shrink-0 ${mobileTab !== 'chart' ? 'max-md:hidden' : ''}`}
+        className={`shrink-0 ${mobileTab !== 'chart' ? 'max-md:hidden' : ''}${chartAnimClass}`}
       >
       {/* Mobile K-line replay (2026-12-05, Ryan: TV desktop parity):
           while replay is picking or active, the replay bar REPLACES
@@ -1598,7 +1581,13 @@ export default function Home() {
           pauses there and restarts on mount). Hidden on desktop
           (md:hidden on the container + the components' roots). */}
       {mobileTab !== 'chart' && (
-        <div className="relative shrink-0 md:hidden">
+        <div
+          className={`relative shrink-0 md:hidden ${
+            tabAnim === 'expanding'
+              ? 'animate-[mini-bar-out_200ms_ease-in_forwards]'
+              : ''
+          }`}
+        >
           <div className="pointer-events-none absolute inset-x-0 bottom-full px-3 pb-2">
             <MobileMiniQuoteBar
               symbol={symbol}

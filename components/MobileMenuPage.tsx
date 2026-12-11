@@ -23,15 +23,15 @@ import { fetchUserProfile, type UserProfile } from '@/lib/profile';
 export default function MobileMenuPage({
   onOpenAppearanceSettings,
   onLogout,
-  slideClass = '',
+  leaving = false,
 }: {
   onOpenAppearanceSettings: () => void;
   onLogout: () => void;
-  /** Slide transition (2026-12-11, TV-style push): the page's
-   *  enter/exit animation class while a tab slide is in flight
-   *  (slide-in / slide-out, applied by page.tsx); empty at rest.
-   *  Replaces the old tab-in / tab-out mount animation. */
-  slideClass?: string;
+  /** Collapse transition (2026-12-05): true while the page is
+   *  animating out before an expand back to the chart — the root
+   *  plays tab-out and stops taking taps. Otherwise the root plays
+   *  the tab-in mount animation. */
+  leaving?: boolean;
 }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
@@ -51,7 +51,11 @@ export default function MobileMenuPage({
   return (
     <div
       data-testid="mobile-menu-page"
-      className={`flex h-full min-h-0 min-w-0 flex-1 flex-col bg-tv-app text-tv-text md:hidden${slideClass}`}
+      className={`flex h-full min-h-0 min-w-0 flex-1 flex-col bg-tv-app text-tv-text md:hidden ${
+        leaving
+          ? 'pointer-events-none animate-[tab-out_200ms_ease-in_forwards]'
+          : 'animate-[tab-in_200ms_ease-out]'
+      }`}
     >
       {/* Top bar: centred title only (no bell / message / gear —
           TV's are notification / social / account affordances). */}
