@@ -42,10 +42,12 @@ import type { NextRequest } from 'next/server';
 
 export const config = {
   // Every page and every /api/* route; only the static-asset paths Ryan
-  // listed are excluded. /login, /api/auth (+ /api/auth/google and its
-  // callback), /api/logout and /robots.txt are let through in the
-  // function body instead, so they stay covered by X-Robots-Tag.
-  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+  // listed are excluded (plus the two PEAK app-icon paths, approved
+  // 2026-12-11 so iOS can fetch the home-screen icon without a session).
+  // /login, /api/auth (+ /api/auth/google and its callback), /api/logout
+  // and /robots.txt are let through in the function body instead, so
+  // they stay covered by X-Robots-Tag.
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|apple-icon.png|icon.png).*)'],
 };
 
 const COOKIE_NAME = 'ptt_session';
