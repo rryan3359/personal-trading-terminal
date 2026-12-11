@@ -75,7 +75,10 @@ import {
   reorderWithinGroup,
   saveWatchlists,
   splitEntries,
+  DEFAULT_LIST_ID,
   DEFAULT_LIST_NAME,
+  DEFAULT_WATCHLIST,
+  LEGACY_DEFAULT_WATCHLIST,
   type WatchlistSource,
   type WatchlistsStore,
 } from '@/lib/watchlists';
@@ -120,7 +123,6 @@ import type { DataSourceId, Interval } from '@/lib/types';
 import { INTERVALS, isInterval } from '@/lib/types';
 import type { BinanceSocketStatus } from '@/lib/ws/binance';
 
-const DEFAULT_WATCHLIST = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'];
 const DEFAULT_SYMBOL = 'BTCUSDT';
 const DEFAULT_INTERVAL: Interval = '15m';
 
@@ -151,15 +153,15 @@ export default function Home() {
     version: 1,
     lists: [
       {
-        id: 'default',
+        id: DEFAULT_LIST_ID,
         name: DEFAULT_LIST_NAME,
-        entries: DEFAULT_WATCHLIST.map((symbol) => ({
-          source: 'binance' as const,
-          symbol,
+        entries: DEFAULT_WATCHLIST.map((e) => ({
+          source: e.source,
+          symbol: e.symbol,
         })),
       },
     ],
-    activeId: 'default',
+    activeId: DEFAULT_LIST_ID,
   }));
   /** Mirror of `watchlists` for handlers that read the current store
    *  outside a setState updater (same pattern as sourceRef). */
@@ -388,7 +390,64 @@ export default function Home() {
         : 'binance';
     setSourceSync(restoredSource);
     const savedWatchlistStore = loadWatchlists();
-    setWatchlists(savedWatchlistStore);
+    // One-time migration (Ryan 2026-12-11): the old default was 4
+    // Binance pairs (BTC/ETH/SOL/BNB) auto-written on first visit,
+    // so a stored default list exactly equal to it (same sources,
+    // same symbols, same order) is the old default, not a user
+    // choice — upgrade it to the new 64-symbol default and adopt
+    // the server list id, so a future sync re-enable merges by id
+    // instead of duplicating the list. The
+    // 'ptt:watchlists-migrated-v1' flag makes this run at most once
+    // per device: it is set on the first load that considers the
+    // migration, whether or not it triggers, so a 4-symbol list the
+    // user builds by choice afterwards is left alone. Any other
+    // saved list is never touched. The migrated store is written
+    // back synchronously here (same StrictMode atomicity reason as
+    // the indicators migration below).
+    const watchlistsMigrated =
+      loadString(STORAGE_KEYS.watchlistsMigrated, '') === '1';
+    let nextWatchlistStore = savedWatchlistStore;
+    if (!watchlistsMigrated) {
+      saveString(STORAGE_KEYS.watchlistsMigrated, '1');
+      const oldList = savedWatchlistStore.lists[0];
+      const isOldDefault =
+        oldList.entries.length === LEGACY_DEFAULT_WATCHLIST.length &&
+        oldList.entries.every(
+          (e, i) =>
+            e.source === LEGACY_DEFAULT_WATCHLIST[i].source &&
+            e.symbol === LEGACY_DEFAULT_WATCHLIST[i].symbol,
+        );
+      if (isOldDefault) {
+        const oldId = oldList.id;
+        // Adopt the server list id unless another list already
+        // holds it (never duplicate ids inside one store).
+        const idTaken = savedWatchlistStore.lists.some(
+          (l) => l.id !== oldId && l.id === DEFAULT_LIST_ID,
+        );
+        const nextId = idTaken ? oldId : DEFAULT_LIST_ID;
+        nextWatchlistStore = {
+          ...savedWatchlistStore,
+          lists: savedWatchlistStore.lists.map((l, i) =>
+            i === 0
+              ? {
+                  ...l,
+                  id: nextId,
+                  entries: DEFAULT_WATCHLIST.map((e) => ({
+                    source: e.source,
+                    symbol: e.symbol,
+                  })),
+                }
+              : l,
+          ),
+          activeId:
+            savedWatchlistStore.activeId === oldId
+              ? nextId
+              : savedWatchlistStore.activeId,
+        };
+        saveWatchlists(nextWatchlistStore);
+      }
+    }
+    setWatchlists(nextWatchlistStore);
     setWatchlistCollapsed(
       loadString(STORAGE_KEYS.watchlistCollapsed, '0') === '1',
     );
@@ -487,9 +546,9 @@ export default function Home() {
         const nextEntries =
           kept.length > 0
             ? kept
-            : DEFAULT_WATCHLIST.map((symbol) => ({
-                source: 'binance' as const,
-                symbol,
+            : DEFAULT_WATCHLIST.map((e) => ({
+                source: e.source,
+                symbol: e.symbol,
               }));
         if (
           nextEntries.length === dl.entries.length &&

@@ -47,8 +47,92 @@ export const LEGACY_WATCHLIST_KEY = 'ptt:watchlist';
 export const LEGACY_STOCK_WATCHLIST_KEY = 'ptt:stock-watchlist';
 /** Name of the default list (never deletable, always lists[0]). */
 export const DEFAULT_LIST_NAME = '預設';
-/** Built-in fallback when both legacy keys are empty/corrupt. */
-export const DEFAULT_WATCHLIST = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'];
+/** Id of the default list. This is the server-side list B id
+ *  (2026-12-11): using the same id for the code default means a
+ *  future sync re-enable merges by id instead of minting a
+ *  duplicate list holding the same 64 symbols. */
+export const DEFAULT_LIST_ID = '967206c7-8f28-4129-b3ac-5a23ca0d0c8b';
+/** The old tiny default (2026-12-11 and earlier): 4 Binance pairs.
+ *  Kept so the one-time migration in app/page.tsx can recognise a
+ *  stored list that is exactly the old default (not a user choice)
+ *  and upgrade it to DEFAULT_WATCHLIST. */
+export const LEGACY_DEFAULT_WATCHLIST: WatchlistEntry[] = [
+  { source: 'binance', symbol: 'BTCUSDT' },
+  { source: 'binance', symbol: 'ETHUSDT' },
+  { source: 'binance', symbol: 'SOLUSDT' },
+  { source: 'binance', symbol: 'BNBUSDT' },
+];
+/** Built-in default watchlist (Ryan 2026-12-11: the 64-symbol list B
+ *  is the default for everyone who opens the site). Entries are in
+ *  server order; sources are binance for USDT pairs, yahoo for
+ *  Taiwan / US stocks and indices. Fallback when both legacy keys
+ *  are empty/corrupt, and the one-time migration target. */
+export const DEFAULT_WATCHLIST: WatchlistEntry[] = [
+  { source: 'binance', symbol: 'BTCUSDT' },
+  { source: 'binance', symbol: 'ETHUSDT' },
+  { source: 'binance', symbol: 'BNBUSDT' },
+  { source: 'binance', symbol: 'XRPUSDT' },
+  { source: 'binance', symbol: 'SOLUSDT' },
+  { source: 'binance', symbol: 'HYPEUSDT' },
+  { source: 'binance', symbol: 'ZECUSDT' },
+  { source: 'yahoo', symbol: '2330' },
+  { source: 'yahoo', symbol: 'AAPL' },
+  { source: 'yahoo', symbol: 'NVDA' },
+  { source: 'yahoo', symbol: 'GOOGL' },
+  { source: 'yahoo', symbol: 'AMD' },
+  { source: 'binance', symbol: 'DOGEUSDT' },
+  { source: 'binance', symbol: 'LINKUSDT' },
+  { source: 'binance', symbol: 'ADAUSDT' },
+  { source: 'binance', symbol: 'XLMUSDT' },
+  { source: 'binance', symbol: 'NEARUSDT' },
+  { source: 'binance', symbol: 'BCHUSDT' },
+  { source: 'binance', symbol: 'LTCUSDT' },
+  { source: 'binance', symbol: 'AVAXUSDT' },
+  { source: 'binance', symbol: 'UNIUSDT' },
+  { source: 'binance', symbol: 'SUIUSDT' },
+  { source: 'binance', symbol: 'TAOUSDT' },
+  { source: 'binance', symbol: 'ENAUSDT' },
+  { source: 'binance', symbol: 'AAVEUSDT' },
+  { source: 'binance', symbol: 'PEPEUSDT' },
+  { source: 'binance', symbol: 'ONDOUSDT' },
+  { source: 'binance', symbol: 'PUMPUSDT' },
+  { source: 'binance', symbol: 'ASTERUSDT' },
+  { source: 'yahoo', symbol: '2454' },
+  { source: 'yahoo', symbol: '2317' },
+  { source: 'yahoo', symbol: '2308' },
+  { source: 'yahoo', symbol: '3711' },
+  { source: 'yahoo', symbol: '1303' },
+  { source: 'yahoo', symbol: '2881' },
+  { source: 'yahoo', symbol: '2891' },
+  { source: 'yahoo', symbol: '2383' },
+  { source: 'yahoo', symbol: '2412' },
+  { source: 'yahoo', symbol: '23032' },
+  { source: 'yahoo', symbol: '2408' },
+  { source: 'yahoo', symbol: '3037' },
+  { source: 'yahoo', symbol: '2382' },
+  { source: 'yahoo', symbol: '8027' },
+  { source: 'yahoo', symbol: 'MSFT' },
+  { source: 'yahoo', symbol: 'AMZN' },
+  { source: 'yahoo', symbol: 'SPCX' },
+  { source: 'yahoo', symbol: 'TSLA' },
+  { source: 'yahoo', symbol: 'ANT' },
+  { source: 'yahoo', symbol: 'AVGO' },
+  { source: 'yahoo', symbol: 'META' },
+  { source: 'yahoo', symbol: 'LLY' },
+  { source: 'yahoo', symbol: 'WMT' },
+  { source: 'yahoo', symbol: 'SKHY' },
+  { source: 'yahoo', symbol: 'JPM' },
+  { source: 'yahoo', symbol: '^TWII' },
+  { source: 'yahoo', symbol: '^SPX' },
+  { source: 'yahoo', symbol: '^NDX' },
+  { source: 'yahoo', symbol: '^IXIC' },
+  { source: 'yahoo', symbol: '^VXD' },
+  { source: 'yahoo', symbol: '^RUT' },
+  { source: 'yahoo', symbol: '^NYA' },
+  { source: 'yahoo', symbol: '^SOX' },
+  { source: 'yahoo', symbol: '^VIX' },
+  { source: 'yahoo', symbol: '^DJT' },
+];
 
 /** Minimal storage surface (window.localStorage in the browser). */
 export interface StorageLike {
@@ -153,20 +237,16 @@ export function migrateWatchlists(
   storage: StorageLike | null = defaultStorage(),
 ): WatchlistsStore {
   if (storage === null) {
-    const id = newListId();
     return {
       version: 1,
       lists: [
         {
-          id,
+          id: DEFAULT_LIST_ID,
           name: DEFAULT_LIST_NAME,
-          entries: DEFAULT_WATCHLIST.map((symbol) => ({
-            source: 'binance' as const,
-            symbol,
-          })),
+          entries: DEFAULT_WATCHLIST.map((e) => ({ ...e })),
         },
       ],
-      activeId: id,
+      activeId: DEFAULT_LIST_ID,
     };
   }
   const crypto = readLegacyList(storage, LEGACY_WATCHLIST_KEY);
@@ -175,14 +255,14 @@ export function migrateWatchlists(
     ...crypto.map((symbol) => ({ source: 'binance' as const, symbol })),
     ...stocks.map((symbol) => ({ source: 'yahoo' as const, symbol })),
   ];
+  // Only a list whose content IS the new default carries the server
+  // list id; a legacy migration keeps a fresh id so a future sync
+  // re-enable never merges unrelated symbols into list B.
+  const id = entries.length > 0 ? newListId() : DEFAULT_LIST_ID;
   const finalEntries =
     entries.length > 0
       ? entries
-      : DEFAULT_WATCHLIST.map((symbol) => ({
-          source: 'binance' as const,
-          symbol,
-        }));
-  const id = newListId();
+      : DEFAULT_WATCHLIST.map((e) => ({ ...e }));
   const store: WatchlistsStore = {
     version: 1,
     lists: [{ id, name: DEFAULT_LIST_NAME, entries: finalEntries }],

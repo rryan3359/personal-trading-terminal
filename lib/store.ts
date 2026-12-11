@@ -67,6 +67,13 @@ export const STORAGE_KEYS = {
    *  after the migration would look identical to the old default
    *  and be wiped on the next reload. See app/page.tsx load. */
   indicatorsMigrated: 'ptt:indicators-migrated-v1',
+  /** One-time migration flag (Ryan 2026-12-11): '1' once the old
+   *  4-symbol default watchlist migration has been considered on
+   *  this device. Without it, a 4-symbol list the user builds by
+   *  choice after the migration would look identical to the old
+   *  default and be upgraded to the 64-symbol default on the next
+   *  reload. See app/page.tsx load. */
+  watchlistsMigrated: 'ptt:watchlists-migrated-v1',
   lastSymbol: 'ptt:last-symbol',
   lastInterval: 'ptt:last-interval',
   /** Last-selected data source ('binance' | 'yahoo'), restored on load. */
