@@ -1466,6 +1466,25 @@ export function createChartEngine(
   };
   const onAxisPointerDown = (e: MouseEvent | TouchEvent) => {
     if (disposed || !chart) return;
+    // A tool is armed / a drag / menu / dialog owns the gesture: the
+    // press belongs to that flow, not to an axis zoom. Without this
+    // guard the handler claims (stopPropagation + preventDefault) a
+    // touchstart on the price axis while drawing, so the library never
+    // sees the tap that should place/complete the draw point — the
+    // preview point is set but the draw stays "waiting for point 2",
+    // and the next tap moves the point (the rectangle "bounces" away
+    // from the edge). Same guard list as the main-pane pan's move
+    // phase; the axis zoom itself never engaged while armed anyway
+    // (the drawing flow's move handler starves its move listener).
+    const mode0 = opts.getInteractionMode();
+    if (
+      mode0 === 'Drawing' ||
+      mode0 === 'Moving' ||
+      mode0 === 'Resizing' ||
+      mode0 === 'ContextMenu' ||
+      mode0 === 'Editing'
+    )
+      return;
     const p = pointerClient(e);
     if (!p || !isAxisEventTarget(e) || p.x < axisStartX()) return;
     // Axis region: take over from klinecharts before its container

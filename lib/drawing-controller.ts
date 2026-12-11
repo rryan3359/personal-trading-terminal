@@ -2498,6 +2498,74 @@ export function createDrawingController(
         // user-set midpoints, so re-deriving them loses nothing.
         if (e.overlay.name === 'rectangle') {
           const pts = e.overlay.points;
+          // Axis-tap completion repair: a click on the price-axis
+          // widget creates a corner with a value but no timestamp
+          // (the axis has no time coordinate), so the stored corner
+          // is malformed and the normaliser below — which requires
+          // both timestamps — is skipped. Repair the missing
+          // timestamp(s) from the library-derived midpoints, which
+          // do carry them: the two edge-midpoints hold the left and
+          // right edge timestamps (min/max of pts[3]/pts[5]). A
+          // missing corner takes the edge timestamp that is NOT the
+          // other corner's, so the box is unchanged; the normaliser
+          // is order-independent, so the both-missing fallback
+          // (p0 right, p1 left) is safe too.
+          if (pts.length >= 6) {
+            const midA = pts[3]?.timestamp;
+            const midB = pts[5]?.timestamp;
+            if (midA !== undefined && midB !== undefined) {
+              const leftTs = Math.min(midA, midB);
+              const rightTs = Math.max(midA, midB);
+              if (
+                pts[0]?.timestamp === undefined &&
+                pts[0]?.value !== undefined
+              ) {
+                pts[0].timestamp =
+                  pts[1]?.timestamp === rightTs ? leftTs : rightTs;
+              }
+              if (
+                pts[1]?.timestamp === undefined &&
+                pts[1]?.value !== undefined
+              ) {
+                pts[1].timestamp =
+                  pts[0]?.timestamp === rightTs ? leftTs : rightTs;
+              }
+            }
+          }
+          // 2-point fallback: no mousemove ran during the draw (a
+          // direct click with no hover behind it), so the midpoints
+          // were never created and a corner placed on the axis has
+          // a value but no timestamp. Give it the next bar's
+          // timestamp (one interval past the last bar) so the corner
+          // is valid and the normaliser below can run; the common
+          // case (pointer moved, 6 points) uses the exact
+          // midpoint-derived timestamp above. The two corners get
+          // distinct timestamps so the box keeps a non-zero width.
+          if (pts.length === 2) {
+            const list = e.chart.getDataList?.() ?? [];
+            const last = list.length ? list[list.length - 1] : null;
+            const barMs = INTERVAL_MS[deps.getInterval()] ?? 0;
+            if (
+              last &&
+              typeof last.timestamp === 'number' &&
+              barMs > 0
+            ) {
+              const nextTs = last.timestamp + barMs;
+              if (
+                pts[0]?.timestamp === undefined &&
+                pts[0]?.value !== undefined
+              ) {
+                pts[0].timestamp = nextTs;
+              }
+              if (
+                pts[1]?.timestamp === undefined &&
+                pts[1]?.value !== undefined
+              ) {
+                pts[1].timestamp =
+                  pts[0]?.timestamp === nextTs ? nextTs + barMs : nextTs;
+              }
+            }
+          }
           if (
             pts.length >= 2 &&
             pts[0].value !== undefined &&
