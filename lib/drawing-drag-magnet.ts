@@ -83,6 +83,25 @@
  * gate, so a level cannot vanish mid-drag; the margin keeps
  * just-off-screen levels reachable.
  *
+ * Smooth glide (2026-12-13, Ryan picked "glide smoothly toward
+ * the snap point" over a smaller gate / snap-on-release): the
+ * sticky dwell itself read as lag — the object hard-locked to
+ * one level, then jumped ~24px to the next when the cursor left
+ * the gate (stay-jump-stay-jump at any FPS). The exact snap
+ * target selection above is unchanged, but the RENDERED value
+ * now chases the exact target with pixel-space exponential
+ * easing (glideMagnetValue: time constant MAGNET_GLIDE_TAU_MS,
+ * per-frame travel capped at MAGNET_GLIDE_MAX_STEP_PX during a
+ * slow drag). Move handlers only record the target; the
+ * controller's rAF tick steps the glide once per rendered
+ * frame, so the object settles onto the level in ~100ms and
+ * then dwells exactly as before. Release
+ * never uses the gliding value: every path commits the exact
+ * target (release snap / compensation / exact position draft),
+ * so persisted points land on the OHLC exactly as before.
+ * Magnet off never enters this code (raw follow, unchanged);
+ * drawing snap is unchanged.
+ *
  * Draws use the library's own strong snap (overlay mode
  * 'strong_magnet' while the magnet is on): a point being placed
  * wants a hard snap to the cursor candle's OHLC. The draw path
@@ -99,6 +118,23 @@ import type { Chart, KLineData, OverlayMode } from 'klinecharts';
  * with the weak/strong split (2026-12-10).
  */
 export const MAGNET_SNAP_PX = 24;
+
+/**
+ * Smooth-glide tuning (2026-12-13, Ryan feel feedback adjusts
+ * these): the rendered drag value chases the exact snap target
+ * with exponential easing. TAU is the time constant in ms —
+ * smaller settles faster / feels harder, larger floats more.
+ * MAX_STEP_PX caps rendered travel per 16.7ms frame during a
+ * slow drag, so a sticky target switch glides over ~5 frames
+ * instead of jumping in one; a gap beyond two gate widths
+ * (fast cursor) raises the cap so the object never trails
+ * the cursor by more than about two gate widths. SETTLE_PX is
+ * the distance at which the rendered value snaps exactly onto
+ * the target and the glide stops.
+ */
+export const MAGNET_GLIDE_TAU_MS = 30;
+export const MAGNET_GLIDE_MAX_STEP_PX = 6;
+export const MAGNET_GLIDE_SETTLE_PX = 0.5;
 
 export interface DragMagnetTarget {
   /** Nearest OHLC value of the cursor's candle. */
@@ -304,23 +340,226 @@ export function dragMagnetEngaged(
  * the current drag is stuck to, or null when not engaged. One
  * instance per drag (control gate / body-drag record / position
  * session); discarded at move end.
+ *
+ * Glide fields (2026-12-13): `display` is the rendered value,
+ * chasing the exact `target` (snap OHLC inside the gate, raw
+ * cursor value outside it) with the easing in glideMagnetValue;
+ * both null until the first live step of the drag. `pxPerUnit`
+ * is the y-axis scale near the cursor (for the px-space step
+ * cap), refreshed whenever the exact target differs from the
+ * raw cursor value; `lastStepAt` is the performance.now() of
+ * the last glide step, so move events and rAF ticks share one
+ * clock and neither double-steps.
  */
 export interface StickyMagnet {
   ohlc: number | null;
+  display: number | null;
+  target: number | null;
+  pxPerUnit: number | null;
+  lastStepAt: number;
 }
 
 export function createStickyMagnet(): StickyMagnet {
-  return { ohlc: null };
+  return {
+    ohlc: null,
+    display: null,
+    target: null,
+    pxPerUnit: null,
+    lastStepAt: 0,
+  };
 }
 
 /**
- * Sticky snap value for a raw cursor (pane coords): if the drag
- * is already stuck to an OHLC and the cursor is still within
- * MAGNET_SNAP_PX of it, keep returning that OHLC (the dwell);
- * otherwise pick the nearest OHLC across the visible pool
- * under the same 24px gate and stick to it. Outside the gate
- * the raw value is returned and the stick is cleared. Null
- * when the cursor does not convert to a value/timestamp.
+ * Y-axis scale (px per price unit) near a value, from one
+ * batched conversion. The probe span is ~1% of the price, NOT
+ * the exact-vs-raw difference: convertToPixel rounds to whole
+ * pixels, so a scale measured over the few units between the
+ * snap target and the cursor is rounding noise (observed
+ * 0.5 vs the true 0.82 px/unit, which doubled the glide step
+ * cap in rendered px). Null when conversion fails — the
+ * caller keeps the state's previous scale.
+ */
+function pxPerUnitBetween(
+  chart: Chart,
+  timestamp: number,
+  valueA: number,
+  valueB: number,
+): number | null {
+  const span = Math.max(
+    Math.abs(valueA) * 0.01,
+    Math.abs(valueA - valueB),
+    1e-9,
+  );
+  const px = chart.convertToPixel([
+    { timestamp, value: valueA },
+    { timestamp, value: valueA + span },
+  ]);
+  const pixels = Array.isArray(px) ? px : [px];
+  const ya = pixels[0]?.y;
+  const yb = pixels[1]?.y;
+  if (typeof ya !== 'number' || typeof yb !== 'number') return null;
+  const scale = Math.abs(ya - yb) / span;
+  return Number.isFinite(scale) && scale > 0 ? scale : null;
+}
+
+/**
+ * Record the exact target for the glide and return the
+ * current rendered value WITHOUT stepping. Live move handlers
+ * call this; only the controller's rAF tick steps
+ * (stepMagnetGlide), once per rendered frame. Stepping in
+ * both places let a move step and a tick step land in the
+ * same painted frame, each claiming a full frame of travel
+ * (observed 12px frame steps = 2x the cap). The rendered
+ * value a move writes is at most one frame stale, which the
+ * tick then advances before the next paint. An unseeded
+ * display starts exact (nothing to glide from).
+ */
+export function recordMagnetGlideTarget(
+  state: StickyMagnet,
+  exact: number,
+  pxPerUnit: number | null,
+  now: number = performance.now(),
+): number {
+  state.target = exact;
+  if (pxPerUnit !== null) state.pxPerUnit = pxPerUnit;
+  if (state.display === null || !Number.isFinite(state.display)) {
+    state.display = exact;
+    state.lastStepAt = now;
+  }
+  return state.display;
+}
+
+/**
+ * One glide step: move the rendered value toward the exact
+ * target and return it. Exponential easing with time constant
+ * MAGNET_GLIDE_TAU_MS, per-frame travel capped in px space
+ * (MAGNET_GLIDE_MAX_STEP_PX per 16.7ms, raised when the gap
+ * exceeds two gate widths so a fast cursor is followed
+ * promptly instead of trailed). Within
+ * MAGNET_GLIDE_SETTLE_PX the rendered value lands exactly on
+ * the target. dt is capped at one 60Hz frame: after a settled
+ * dwell the rAF loop is stopped, so the first tick after a
+ * target switch would otherwise step with the whole dwell
+ * duration and jump; capped, it steps one frame and the
+ * following ticks finish the settle. (On a 30Hz display the
+ * settle takes ~2x wall time — still smooth, slightly
+ * floatier.)
+ */
+function glideMagnetValue(
+  state: StickyMagnet,
+  exact: number,
+  pxPerUnit: number | null,
+  now: number = performance.now(),
+): number {
+  state.target = exact;
+  if (pxPerUnit !== null) state.pxPerUnit = pxPerUnit;
+  if (state.display === null || !Number.isFinite(state.display)) {
+    state.display = exact;
+    state.lastStepAt = now;
+    return exact;
+  }
+  const dt = Math.min(1000 / 60, Math.max(0, now - state.lastStepAt));
+  state.lastStepAt = now;
+  const gap = exact - state.display;
+  if (gap === 0 || dt === 0) return state.display;
+  const scale = state.pxPerUnit;
+  const gapPx = scale !== null ? Math.abs(gap) * scale : null;
+  if (gapPx !== null && gapPx <= MAGNET_GLIDE_SETTLE_PX) {
+    state.display = exact;
+    return exact;
+  }
+  let step = gap * (1 - Math.exp(-dt / MAGNET_GLIDE_TAU_MS));
+  if (scale !== null && gapPx !== null) {
+    const frames = dt / (1000 / 60);
+    // The raised cap only kicks in beyond two gate widths: a
+    // sticky target switch during a slow drag can put the new
+    // exact up to ~48px from the settled display (old level
+    // 24px behind the cursor, new level 24px ahead), and that
+    // glide must stay at the slow-drag step cap; a faster
+    // cursor opens a wider gap and gets followed promptly.
+    const capPx =
+      (MAGNET_GLIDE_MAX_STEP_PX +
+        Math.max(0, gapPx - 2 * MAGNET_SNAP_PX) * 0.5) *
+      frames;
+    const cap = capPx / scale;
+    if (Math.abs(step) > cap) step = Math.sign(step) * cap;
+  }
+  state.display += step;
+  return state.display;
+}
+
+/**
+ * Step the glide toward the state's current exact target (the
+ * controller's rAF tick between move events). Returns the
+ * rendered value, or null when there is nothing to render
+ * (no live step yet this drag).
+ */
+export function stepMagnetGlide(
+  state: StickyMagnet,
+  now: number = performance.now(),
+): number | null {
+  if (state.target === null || state.display === null) return null;
+  return glideMagnetValue(state, state.target, null, now);
+}
+
+/** True when the rendered value has settled exactly on target. */
+export function magnetGlideSettled(state: StickyMagnet): boolean {
+  return state.display !== null && state.display === state.target;
+}
+
+/**
+ * Exact sticky snap value for a raw cursor (pane coords): if
+ * the drag is already stuck to an OHLC and the cursor is still
+ * within MAGNET_SNAP_PX of it, keep returning that OHLC (the
+ * dwell); otherwise pick the nearest OHLC across the visible
+ * pool under the same 24px gate and stick to it. Outside the
+ * gate the raw value is returned and the stick is cleared.
+ * Null when the cursor does not convert to a value/timestamp.
+ * This is the value release commits; live rendering glides
+ * toward it (stickyMagnetValue).
+ */
+function stickyMagnetExactValue(
+  chart: Chart,
+  x: number,
+  y: number,
+  state: StickyMagnet,
+  rawPoint?: { timestamp?: number; value?: number } | null,
+): { exact: number; rawValue: number; timestamp: number } | null {
+  const raw = rawPoint ?? chart.convertFromPixel([{ x, y }]);
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (
+    typeof first?.value !== 'number' ||
+    typeof first?.timestamp !== 'number'
+  ) {
+    return null;
+  }
+  const rawValue = first.value;
+  const timestamp = first.timestamp;
+  if (state.ohlc !== null) {
+    const px = chart.convertToPixel([{ timestamp, value: state.ohlc }]);
+    const p = Array.isArray(px) ? px[0] : px;
+    if (typeof p?.y === 'number' && Math.abs(p.y - y) <= MAGNET_SNAP_PX) {
+      return { exact: state.ohlc, rawValue, timestamp };
+    }
+    state.ohlc = null;
+  }
+  const target = nearestOhlcToValue(chart, rawValue, y, timestamp);
+  if (target !== null && dragMagnetEngaged(target)) {
+    state.ohlc = target.ohlc;
+    return { exact: target.ohlc, rawValue, timestamp };
+  }
+  return { exact: rawValue, rawValue, timestamp };
+}
+
+/**
+ * Live sticky snap value for a raw cursor (pane coords): the
+ * exact target from stickyMagnetExactValue, rendered through
+ * the smooth glide (2026-12-13) — the returned value chases
+ * the exact OHLC/raw value instead of hard-locking then
+ * jumping when the sticky target switches. The controller
+ * keeps stepping the glide on rAF ticks (stepMagnetGlide)
+ * between moves; release commits the exact target, never this
+ * rendered value. Null when the cursor does not convert.
  */
 export function stickyMagnetValue(
   chart: Chart,
@@ -332,30 +571,18 @@ export function stickyMagnetValue(
   // per move (2026-12-12 drag-lag profile).
   rawPoint?: { timestamp?: number; value?: number } | null,
 ): number | null {
-  const raw = rawPoint ?? chart.convertFromPixel([{ x, y }]);
-  const first = Array.isArray(raw) ? raw[0] : raw;
-  if (
-    typeof first?.value !== 'number' ||
-    typeof first?.timestamp !== 'number'
-  ) {
-    return null;
-  }
-  if (state.ohlc !== null) {
-    const px = chart.convertToPixel([
-      { timestamp: first.timestamp, value: state.ohlc },
-    ]);
-    const p = Array.isArray(px) ? px[0] : px;
-    if (typeof p?.y === 'number' && Math.abs(p.y - y) <= MAGNET_SNAP_PX) {
-      return state.ohlc;
-    }
-    state.ohlc = null;
-  }
-  const target = nearestOhlcToValue(chart, first.value, y, first.timestamp);
-  if (target !== null && dragMagnetEngaged(target)) {
-    state.ohlc = target.ohlc;
-    return target.ohlc;
-  }
-  return first.value;
+  const resolved = stickyMagnetExactValue(chart, x, y, state, rawPoint);
+  if (resolved === null) return null;
+  return recordMagnetGlideTarget(
+    state,
+    resolved.exact,
+    pxPerUnitBetween(
+      chart,
+      resolved.timestamp,
+      resolved.exact,
+      resolved.rawValue,
+    ),
+  );
 }
 
 export interface DragMagnetGate {
@@ -515,8 +742,10 @@ export function dragMagnetRawPressPoint(
 /**
  * Position drags: snap a raw cursor value to the nearest OHLC
  * price across the visible pool under the single 24px gate.
- * Returns the value to feed computePoints (the OHLC when
- * engaged, else the raw value). Callers pass the
+ * Returns the rendered value to feed computePoints live (the
+ * smooth glide chasing the OHLC when engaged, else chasing
+ * the raw value — 2026-12-13) plus the exact value the
+ * release draft must commit. Callers pass the
  * already-converted cursor and its pane Y.
  *
  * The cursor's candle alone is the wrong scope (2026-12-09,
@@ -537,7 +766,8 @@ export function snapDragMagnetCursor(
   cursor: { timestamp: number; value: number },
   cursorYPx: number,
   state?: StickyMagnet,
-): number {
+): { value: number; exactValue: number } {
+  let exact: number | null = null;
   if (state !== undefined && state.ohlc !== null) {
     const px = chart.convertToPixel([
       { timestamp: cursor.timestamp, value: state.ohlc },
@@ -547,22 +777,38 @@ export function snapDragMagnetCursor(
       typeof p?.y === 'number' &&
       Math.abs(p.y - cursorYPx) <= MAGNET_SNAP_PX
     ) {
-      return state.ohlc;
+      exact = state.ohlc;
+    } else {
+      state.ohlc = null;
     }
-    state.ohlc = null;
   }
-  const target = nearestOhlcToValue(
-    chart,
-    cursor.value,
-    cursorYPx,
-    cursor.timestamp,
-  );
-  const engaged = dragMagnetEngaged(target);
-  if (engaged && target !== null) {
-    if (state !== undefined) state.ohlc = target.ohlc;
-    return target.ohlc;
+  if (exact === null) {
+    const target = nearestOhlcToValue(
+      chart,
+      cursor.value,
+      cursorYPx,
+      cursor.timestamp,
+    );
+    const engaged = dragMagnetEngaged(target);
+    if (engaged && target !== null) {
+      if (state !== undefined) state.ohlc = target.ohlc;
+      exact = target.ohlc;
+    } else {
+      exact = cursor.value;
+    }
   }
-  return cursor.value;
+  // Smooth glide (2026-12-13): live rendering chases the exact
+  // value; the caller keeps the exact draft for release. No
+  // state (no per-drag record) renders exact, as before.
+  const value =
+    state !== undefined
+      ? recordMagnetGlideTarget(
+          state,
+          exact,
+          pxPerUnitBetween(chart, cursor.timestamp, exact, cursor.value),
+        )
+      : exact;
+  return { value, exactValue: exact };
 }
 
 /**
@@ -578,7 +824,14 @@ export function snapDragMagnetCursor(
  * caller adds the shift to every translated point value, live
  * per frame and once more at release (the release compensation
  * rebuilds from the raw press -> release delta, so without the
- * shift there the snap would be undone on mouseup).
+ * shift there the snap would be undone on mouseup). Smooth
+ * glide (2026-12-13): `shift` is the rendered shift (grabbed
+ * point gliding toward the exact target), `exactShift` the
+ * exact one release / the position draft commit. Without a
+ * per-drag state there is no glide and both are exact; the
+ * release call passes the drag's state but must read only
+ * exactShift (the glide step it performs is discarded with
+ * the state).
  */
 export function bodyDragSnapShift(
   chart: Chart,
@@ -589,20 +842,37 @@ export function bodyDragSnapShift(
   // the body-drag paths convert the cursor for their own math
   // and must not convert the same pixel again here).
   rawPoint?: { timestamp?: number; value?: number } | null,
-): number {
+): { shift: number; exactShift: number } {
   const raw = rawPoint ?? chart.convertFromPixel([{ x, y }]);
   const first = Array.isArray(raw) ? raw[0] : raw;
   if (
     typeof first?.value !== 'number' ||
     typeof first?.timestamp !== 'number'
   ) {
-    return 0;
+    return { shift: 0, exactShift: 0 };
   }
   if (state !== undefined) {
-    const value = stickyMagnetValue(chart, x, y, state, first);
-    return value === null ? 0 : value - first.value;
+    const resolved = stickyMagnetExactValue(chart, x, y, state, first);
+    if (resolved === null) return { shift: 0, exactShift: 0 };
+    const display = recordMagnetGlideTarget(
+      state,
+      resolved.exact,
+      pxPerUnitBetween(
+        chart,
+        resolved.timestamp,
+        resolved.exact,
+        resolved.rawValue,
+      ),
+    );
+    return {
+      shift: display - first.value,
+      exactShift: resolved.exact - first.value,
+    };
   }
   const target = nearestOhlcToValue(chart, first.value, y, first.timestamp);
-  if (target === null || !dragMagnetEngaged(target)) return 0;
-  return target.ohlc - first.value;
+  if (target === null || !dragMagnetEngaged(target)) {
+    return { shift: 0, exactShift: 0 };
+  }
+  const exactShift = target.ohlc - first.value;
+  return { shift: exactShift, exactShift };
 }

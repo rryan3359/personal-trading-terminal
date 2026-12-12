@@ -112,8 +112,10 @@ import {
   dragMagnetRawPressPoint,
   dragMagnetReleaseTarget,
   dragMagnetTarget,
+  magnetGlideSettled,
   snapDragMagnetCursor,
   stepDragMagnet,
+  stepMagnetGlide,
   stickyMagnetValue,
   type DragMagnetGate,
   type StickyMagnet,
@@ -899,6 +901,7 @@ export function createDrawingController(
    * a drag was cancelled.
    */
   const cancelPositionDrag = (): boolean => {
+    stopMagnetGlide();
     const session = positionDragRef.current;
     if (!session) return false;
     const chart = deps.getChart();
@@ -1100,6 +1103,115 @@ export function createDrawingController(
         performPoint: lastPoint,
       });
     }
+  };
+
+  /**
+   * Smooth-glide magnet (2026-12-13, Ryan picked gliding toward
+   * the snap point over a smaller gate / snap-on-release): the
+   * rendered drag value chases the exact sticky target with
+   * easing (lib/drawing-drag-magnet glideMagnetValue) instead
+   * of hard-locking then jumping ~24px when the target
+   * switches. Move events step the glide themselves; this rAF
+   * loop keeps stepping between moves (cursor held still after
+   * a target switch still settles onto the level in ~100ms).
+   * Each live drag path registers an `apply` closure that
+   * re-writes its points from the stepped display value and
+   * returns whether the glide is still unsettled; the loop
+   * repaints the overlay layer after each apply (a direct
+   * points write outside a pressed-move schedules no redraw)
+   * and stops when settled. Stopped unconditionally at move
+   * end, at the next press start, and on Esc/blur cancel, so
+   * it can never write points after the drag commits/restores.
+   * Only one drag runs at a time, so one loop is enough; a new
+   * registration replaces the closure of the running loop.
+   */
+  const magnetGlideRef: {
+    current: { raf: number; apply: () => boolean } | null;
+  } = { current: null };
+  const stopMagnetGlide = (): void => {
+    if (magnetGlideRef.current !== null) {
+      cancelAnimationFrame(magnetGlideRef.current.raf);
+      magnetGlideRef.current = null;
+    }
+  };
+  const startMagnetGlide = (apply: () => boolean): void => {
+    if (magnetGlideRef.current !== null) {
+      magnetGlideRef.current.apply = apply;
+      return;
+    }
+    const tick = (): void => {
+      const running = magnetGlideRef.current;
+      if (running === null) return;
+      let unsettled = false;
+      try {
+        unsettled = running.apply();
+      } catch {
+        unsettled = false;
+      }
+      redrawOverlayPane();
+      if (unsettled && magnetGlideRef.current === running) {
+        running.raf = requestAnimationFrame(tick);
+      } else if (magnetGlideRef.current === running) {
+        magnetGlideRef.current = null;
+      }
+    };
+    magnetGlideRef.current = {
+      raf: requestAnimationFrame(tick),
+      apply,
+    };
+  };
+
+  /**
+   * Item 7 followers: move every other selected, unlocked
+   * overlay by the same delta as the pressed overlay (from its
+   * pre-drag snapshot points to the given live points). Shared
+   * by onPressedMoving and the magnet-glide rAF tick, so
+   * followers glide with the pressed overlay between moves
+   * instead of jumping at the next move / release re-apply.
+   */
+  const applyDragFollowers = (
+    chart: Chart,
+    pressedId: string,
+    snapshot: SavedOverlay[],
+    beforePoints: SavedOverlay['points'],
+    afterLive: Array<{ timestamp?: number; value?: number }>,
+  ): void => {
+    const selectedIds = new Set<string>();
+    if (selectedRef.current) selectedIds.add(selectedRef.current.id);
+    for (const id of deps.multiSelect?.getIds() ?? []) {
+      selectedIds.add(id);
+    }
+    selectedIds.delete(pressedId);
+    if (selectedIds.size === 0) {
+      syncTextAnnotation(pressedId);
+      return;
+    }
+    const delta = computeDragDelta(beforePoints, afterLive);
+    if (!delta) {
+      syncTextAnnotation(pressedId);
+      return;
+    }
+    for (const id of selectedIds) {
+      const followerBefore = snapshot.find((o) => o.id === id);
+      if (!followerBefore) continue;
+      if (followerBefore.lock === true) continue;
+      if (followerBefore.name === MEASURE_NAME) continue;
+      if (id.endsWith(':text')) continue;
+      const followerLive = chart.getOverlays({ id })[0];
+      if (!followerLive) continue;
+      if (followerLive.lock === true) continue;
+      const points = shiftPoints(
+        followerBefore.points,
+        delta.dtMs,
+        delta.dv,
+      );
+      // Position followers need no special case any more: the
+      // box's left edge is p0, so shifting the points shifts
+      // the whole box (vertical follow preserved).
+      setLiveOverlayPoints(followerLive, points);
+      syncTextAnnotation(id);
+    }
+    syncTextAnnotation(pressedId);
   };
 
   /**
@@ -1307,6 +1419,25 @@ export function createDrawingController(
     const raw = chart.convertFromPixel([{ x: pt.x, y: pt.y }]);
     const first = Array.isArray(raw) ? raw[0] : raw;
     return typeof first?.value === 'number' ? first.value : null;
+  };
+
+  /**
+   * Smooth glide (2026-12-13): seed a drag's rendered value at
+   * the press cursor value, so the first engage glides in from
+   * the grabbed point instead of jumping by the snap shift on
+   * the first move. No-op when the press does not convert (the
+   * first live step then renders exact, as before).
+   */
+  const seedMagnetGlide = (
+    state: StickyMagnet,
+    chart: Chart,
+    x: number,
+    y: number,
+  ): void => {
+    const value = pixelToValue(chart, { x, y });
+    if (value === null) return;
+    state.display = value;
+    state.lastStepAt = performance.now();
   };
 
   /** Raw (bar-snapped) timestamp at a pane point, the time-side
@@ -3059,6 +3190,11 @@ export function createDrawingController(
           isControlPoint ? 'press:resize-start' : 'press:move-start',
         );
         if (!modeOk) return;
+        // Smooth glide (2026-12-13): a new drag supersedes any
+        // glide loop a previous drag left running (it is also
+        // stopped at move end / cancel; this is the belt to
+        // those braces).
+        stopMagnetGlide();
         // Drag priority (2026-12-02), stage 1: a press-drag on an
         // overlay that is NOT in the current selection must not
         // drag the previously selected overlays along with it. The
@@ -3169,6 +3305,12 @@ export function createDrawingController(
               e.x,
               e.y,
             );
+            seedMagnetGlide(
+              dragMagnetGateRef.current.sticky,
+              e.chart,
+              e.x,
+              e.y,
+            );
           }
         }
         // Item 4: record the raw press point for a whole-overlay
@@ -3211,9 +3353,13 @@ export function createDrawingController(
           !isPositionTool(saved.name) &&
           saved.name !== MEASURE_NAME
         ) {
+          const bodySticky = createStickyMagnet();
+          if (typeof e.x === 'number' && typeof e.y === 'number') {
+            seedMagnetGlide(bodySticky, e.chart, e.x, e.y);
+          }
           dragBodyMagnetRef.current.set(e.overlay.id, {
             on: magnetOn,
-            sticky: createStickyMagnet(),
+            sticky: bodySticky,
           });
         }
         // Position v2: begin the drag session (rules 1-2) — snapshot
@@ -3267,6 +3413,11 @@ export function createDrawingController(
             ) &&
             pressCursor
           ) {
+            const positionSticky = createStickyMagnet();
+            // Smooth glide seed (2026-12-13): rendered value
+            // starts at the press cursor, glides into the snap.
+            positionSticky.display = pressCursor.value;
+            positionSticky.lastStepAt = performance.now();
             positionDragRef.current = {
               id: e.overlay.id,
               controlId,
@@ -3276,7 +3427,7 @@ export function createDrawingController(
               draftPoints: null,
               cancelled: false,
               magnetOn: deps.getMagnetMode() === 'on',
-              sticky: createStickyMagnet(),
+              sticky: positionSticky,
             };
             markPositionDragStart(e.overlay.id, controlId);
           }
@@ -3494,56 +3645,165 @@ export function createDrawingController(
             }
             const cursor = pixelToPositionCursor(e.chart, e.x, e.y);
             if (!cursor) return;
-            // Single magnet (2026-12-10): drag-time snap for
-            // position control-point drags (entry / target / stop
-            // lines). The library's move is discarded and
-            // computePoints rebuilds from this cursor, so snap the
-            // cursor value to the nearest OHLC across the visible
-            // pool within 24px. Magnet off: raw cursor.
+            // Smooth glide (2026-12-13): the session draft is
+            // the EXACT geometry mouseup commits; the rendered
+            // points glide toward it. Control drags glide the
+            // cursor value through computePoints; body drags
+            // glide the snap shift. Magnet off: rendered ==
+            // exact == raw, unchanged.
+            let exactDraft: PositionPoint[];
+            let renderedDraft: PositionPoint[];
             if (session.controlId !== 'body' && session.magnetOn) {
-              cursor.value = snapDragMagnetCursor(
+              // Single magnet (2026-12-10): drag-time snap for
+              // position control-point drags (entry / target /
+              // stop lines). The library's move is discarded and
+              // computePoints rebuilds from this cursor, so snap
+              // the cursor value to the nearest OHLC across the
+              // visible pool within 24px.
+              const snapped = snapDragMagnetCursor(
                 e.chart,
                 cursor,
                 e.y,
                 session.sticky,
               );
-            }
-            let draft = computePoints(
-              session.startPoints,
-              session.controlId,
-              cursor,
-              session.snap,
-              session.pressCursor,
-            );
-            // Body-drag magnet (2026-12-12): a whole-box drag
-            // shifts rigidly by the body snap shift, so the
-            // grabbed point sticks to its nearest OHLC within
-            // 24px like every other drag. The draft is what
-            // mouseup commits, so the live shift is the final
-            // geometry too (same one-frame property as control
-            // drags). Magnet off: raw draft.
-            if (session.controlId === 'body' && session.magnetOn) {
-              const shift = bodyDragSnapShift(
-                e.chart,
-                e.x,
-                e.y,
-                session.sticky,
-                cursor,
+              exactDraft = computePoints(
+                session.startPoints,
+                session.controlId,
+                { ...cursor, value: snapped.exactValue },
+                session.snap,
+                session.pressCursor,
               );
-              if (shift !== 0) {
-                draft = draft.map((p) => ({
-                  ...p,
-                  value: p.value + shift,
-                }));
+              renderedDraft =
+                snapped.value === snapped.exactValue
+                  ? exactDraft
+                  : computePoints(
+                      session.startPoints,
+                      session.controlId,
+                      { ...cursor, value: snapped.value },
+                      session.snap,
+                      session.pressCursor,
+                    );
+              if (magnetGlideSettled(session.sticky)) {
+                stopMagnetGlide();
+              } else {
+                const chart = e.chart;
+                const overlayId = e.overlay.id;
+                const tickCursor = { ...cursor };
+                startMagnetGlide(() => {
+                  if (
+                    positionDragRef.current !== session ||
+                    session.cancelled
+                  ) {
+                    return false;
+                  }
+                  const display = stepMagnetGlide(session.sticky);
+                  const liveOverlay = chart.getOverlays({
+                    id: overlayId,
+                  })[0];
+                  if (display === null || !liveOverlay) return false;
+                  setLiveOverlayPoints(
+                    liveOverlay,
+                    computePoints(
+                      session.startPoints,
+                      session.controlId,
+                      { ...tickCursor, value: display },
+                      session.snap,
+                      session.pressCursor,
+                    ),
+                  );
+                  syncTextAnnotation(overlayId);
+                  return !magnetGlideSettled(session.sticky);
+                });
+              }
+            } else {
+              const baseDraft = computePoints(
+                session.startPoints,
+                session.controlId,
+                cursor,
+                session.snap,
+                session.pressCursor,
+              );
+              exactDraft = baseDraft;
+              renderedDraft = baseDraft;
+              // Body-drag magnet (2026-12-12): a whole-box drag
+              // shifts rigidly by the body snap shift, so the
+              // grabbed point sticks to its nearest OHLC within
+              // 24px like every other drag. The exact shift goes
+              // into the committed draft; the rendered shift
+              // glides toward it (2026-12-13).
+              if (session.controlId === 'body' && session.magnetOn) {
+                const { shift, exactShift } = bodyDragSnapShift(
+                  e.chart,
+                  e.x,
+                  e.y,
+                  session.sticky,
+                  cursor,
+                );
+                if (exactShift !== 0) {
+                  exactDraft = baseDraft.map((p) => ({
+                    ...p,
+                    value: p.value + exactShift,
+                  }));
+                }
+                renderedDraft =
+                  shift === exactShift
+                    ? exactDraft
+                    : baseDraft.map((p) => ({
+                        ...p,
+                        value: p.value + shift,
+                      }));
+                if (magnetGlideSettled(session.sticky)) {
+                  stopMagnetGlide();
+                } else {
+                  const chart = e.chart;
+                  const overlayId = e.overlay.id;
+                  const rawCursorValue = cursor.value;
+                  startMagnetGlide(() => {
+                    if (
+                      positionDragRef.current !== session ||
+                      session.cancelled
+                    ) {
+                      return false;
+                    }
+                    const display = stepMagnetGlide(session.sticky);
+                    const liveOverlay = chart.getOverlays({
+                      id: overlayId,
+                    })[0];
+                    if (display === null || !liveOverlay) return false;
+                    const tickShift = display - rawCursorValue;
+                    const tickPoints = baseDraft.map((p) => ({
+                      ...p,
+                      value: p.value + tickShift,
+                    }));
+                    setLiveOverlayPoints(liveOverlay, tickPoints);
+                    const tickSnapshot =
+                      deps.history.peekMoveStartSnapshot();
+                    const tickBefore = tickSnapshot?.find(
+                      (o) => o.id === overlayId,
+                    );
+                    if (tickSnapshot && tickBefore) {
+                      applyDragFollowers(
+                        chart,
+                        overlayId,
+                        tickSnapshot,
+                        tickBefore.points,
+                        tickPoints,
+                      );
+                    } else {
+                      syncTextAnnotation(overlayId);
+                    }
+                    return !magnetGlideSettled(session.sticky);
+                  });
+                }
               }
             }
-            session.draftPoints = draft;
-            setLiveOverlayPoints(e.overlay, draft);
+            session.draftPoints = exactDraft;
+            setLiveOverlayPoints(e.overlay, renderedDraft);
             if (session.controlId !== 'body') {
               syncTextAnnotation(e.overlay.id);
               return;
             }
-            positionBodyDraft = draft;
+            positionBodyDraft = renderedDraft;
           }
         }
         // Ray anchor drags (mode Resizing) run the magnet snap
@@ -3628,12 +3888,39 @@ export function createDrawingController(
                 typeof first?.value === 'number' &&
                 typeof first?.timestamp === 'number'
               ) {
+                // Smooth glide (2026-12-13): stickyMagnetValue
+                // returns the rendered value chasing the exact
+                // OHLC; the rAF tick finishes the settle between
+                // moves, and move end writes the exact value
+                // (the release snap this path used to skip
+                // because the live value was already exact).
                 const value =
                   stickyMagnetValue(e.chart, e.x, e.y, gate.sticky, first) ??
                   first.value;
                 const snapped = live.map((p) => ({ ...p, value }));
                 setLiveOverlayPoints(e.overlay, snapped);
                 live = snapped;
+                if (magnetGlideSettled(gate.sticky)) {
+                  stopMagnetGlide();
+                } else {
+                  const chart = e.chart;
+                  const overlayId = e.overlay.id;
+                  const basePoints = snapped;
+                  startMagnetGlide(() => {
+                    if (isRayDragCancelled(overlayId)) return false;
+                    const display = stepMagnetGlide(gate.sticky);
+                    const liveOverlay = chart.getOverlays({
+                      id: overlayId,
+                    })[0];
+                    if (display === null || !liveOverlay) return false;
+                    setLiveOverlayPoints(
+                      liveOverlay,
+                      basePoints.map((p) => ({ ...p, value: display })),
+                    );
+                    syncTextAnnotation(overlayId);
+                    return !magnetGlideSettled(gate.sticky);
+                  });
+                }
               }
             }
           }
@@ -3709,6 +3996,9 @@ export function createDrawingController(
                 typeof first?.value === 'number' &&
                 typeof first?.timestamp === 'number'
               ) {
+                // Smooth glide (2026-12-13): rendered value
+                // chases the exact OHLC; rAF tick settles
+                // between moves; release commits exact.
                 const value =
                   stickyMagnetValue(e.chart, e.x, e.y, gate.sticky, first) ??
                   first.value;
@@ -3717,6 +4007,29 @@ export function createDrawingController(
                 );
                 setLiveOverlayPoints(e.overlay, snapped);
                 live = snapped;
+                if (magnetGlideSettled(gate.sticky)) {
+                  stopMagnetGlide();
+                } else {
+                  const chart = e.chart;
+                  const overlayId = e.overlay.id;
+                  const basePoints = snapped;
+                  const tickIndex = targetIndex;
+                  startMagnetGlide(() => {
+                    const display = stepMagnetGlide(gate.sticky);
+                    const liveOverlay = chart.getOverlays({
+                      id: overlayId,
+                    })[0];
+                    if (display === null || !liveOverlay) return false;
+                    setLiveOverlayPoints(
+                      liveOverlay,
+                      basePoints.map((p, i) =>
+                        i === tickIndex ? { ...p, value: display } : { ...p },
+                      ),
+                    );
+                    syncTextAnnotation(overlayId);
+                    return !magnetGlideSettled(gate.sticky);
+                  });
+                }
               }
             }
           }
@@ -3772,6 +4085,10 @@ export function createDrawingController(
               const bodyMagnet = dragBodyMagnetRef.current.get(
                 e.overlay.id,
               );
+              // Smooth glide (2026-12-13): the rendered shift
+              // glides toward the exact snap shift; release
+              // compensation recomputes the exact shift, so the
+              // committed translate is unchanged.
               const snapShift =
                 bodyMagnet?.on === true
                   ? bodyDragSnapShift(
@@ -3780,7 +4097,7 @@ export function createDrawingController(
                       e.y,
                       bodyMagnet.sticky,
                       curPoint,
-                    )
+                    ).shift
                   : 0;
               const dValue = curVal - pressVal + snapShift;
               const corrected = live.map((p, i) => {
@@ -3792,6 +4109,54 @@ export function createDrawingController(
               });
               setLiveOverlayPoints(e.overlay, corrected);
               live = corrected;
+              if (bodyMagnet?.on === true) {
+                if (magnetGlideSettled(bodyMagnet.sticky)) {
+                  stopMagnetGlide();
+                } else if (
+                  !(
+                    deps.isShiftHeld?.() === true &&
+                    axisLockRef.current?.id === e.overlay.id
+                  )
+                ) {
+                  // No glide tick under a Shift axis lock: the
+                  // lock below re-pins the points after this
+                  // overwrite on every move, and a tick writing
+                  // unlocked points between moves would fight
+                  // it. Per-move glide steps still apply.
+                  const chart = e.chart;
+                  const overlayId = e.overlay.id;
+                  const basePoints = corrected;
+                  const baseDValue = dValue;
+                  const sticky = bodyMagnet.sticky;
+                  startMagnetGlide(() => {
+                    const display = stepMagnetGlide(sticky);
+                    const liveOverlay = chart.getOverlays({
+                      id: overlayId,
+                    })[0];
+                    if (display === null || !liveOverlay) return false;
+                    const tickDValue =
+                      baseDValue + (display - curVal - snapShift);
+                    const tickPoints = basePoints.map((p, i) => {
+                      const base = before.points[i];
+                      const baseValue =
+                        typeof base?.value === 'number'
+                          ? base.value
+                          : undefined;
+                      if (baseValue === undefined) return p;
+                      return { ...p, value: baseValue + tickDValue };
+                    });
+                    setLiveOverlayPoints(liveOverlay, tickPoints);
+                    applyDragFollowers(
+                      chart,
+                      overlayId,
+                      snapshot,
+                      before.points,
+                      tickPoints,
+                    );
+                    return !magnetGlideSettled(sticky);
+                  });
+                }
+              }
             }
           }
         }
@@ -3847,44 +4212,20 @@ export function createDrawingController(
         // same delta as the pressed overlay (after the axis lock
         // above, so a locked drag moves its followers locked too).
         // One history snapshot at move end covers the whole gesture.
-        const selectedIds = new Set<string>();
-        if (selectedRef.current) selectedIds.add(selectedRef.current.id);
-        for (const id of deps.multiSelect?.getIds() ?? []) {
-          selectedIds.add(id);
-        }
-        selectedIds.delete(e.overlay.id);
-        if (selectedIds.size === 0) {
-          syncTextAnnotation(e.overlay.id);
-          return;
-        }
-        const delta = computeDragDelta(before.points, afterLive);
-        if (!delta) {
-          syncTextAnnotation(e.overlay.id);
-          return;
-        }
-        for (const id of selectedIds) {
-          const followerBefore = snapshot.find((o) => o.id === id);
-          if (!followerBefore) continue;
-          if (followerBefore.lock === true) continue;
-          if (followerBefore.name === MEASURE_NAME) continue;
-          if (id.endsWith(':text')) continue;
-          const followerLive = e.chart.getOverlays({ id })[0];
-          if (!followerLive) continue;
-          if (followerLive.lock === true) continue;
-          const points = shiftPoints(
-            followerBefore.points,
-            delta.dtMs,
-            delta.dv,
-          );
-          // Position followers need no special case any more: the
-          // box's left edge is p0, so shifting the points shifts
-          // the whole box (vertical follow preserved).
-          setLiveOverlayPoints(followerLive, points);
-          syncTextAnnotation(id);
-        }
-        syncTextAnnotation(e.overlay.id);
+        applyDragFollowers(
+          e.chart,
+          e.overlay.id,
+          snapshot,
+          before.points,
+          afterLive,
+        );
       },
       onPressedMoveEnd: (e) => {
+        // Smooth glide (2026-12-13): stop the rAF loop before
+        // any release logic — from here the exact geometry is
+        // committed, and a late tick must not rewrite points
+        // with a gliding value.
+        stopMagnetGlide();
         // Drag priority (2026-12-02): drop the stage-2 press
         // record — a click never reaches the move threshold, so
         // without this the record would linger until the next
@@ -4060,19 +4401,25 @@ export function createDrawingController(
               Math.abs(e.y - dragGateAtRelease.pressY)
             : 0;
         let releaseSnapped = false;
-        // Horizontal ray anchor drags skip the release snap: the
-        // live pin above already snaps the value to the OHLC
-        // nearest the raw cursor value every frame, so the final
-        // value is correct; the generic release target (release
-        // cursor's candle) would overwrite it with a distant
-        // candle's OHLC and can move the value the wrong way.
+        // Smooth glide (2026-12-13): live points now render a
+        // value gliding toward the exact target, so release
+        // must write the exact value on every control path —
+        // including the horizontal ray anchor, which used to
+        // skip the release snap because its live value was
+        // already exact (and the generic release target then
+        // was the release cursor's candle, which could move
+        // the value the wrong way; dragMagnetReleaseTarget now
+        // resolves the same sticky visible-pool target the
+        // live drag used). Outside the gate the exact value is
+        // the raw release value: rectangle / rayLine rebuild it
+        // via the compensation below, other tools get it
+        // written directly here.
         if (
           rectCancelledSnapshot === null &&
           rayCancelledSnapshot === null &&
           dragGateAtRelease !== null &&
           dragGateAtRelease.id === e.overlay.id &&
           !isPositionTool(saved.name) &&
-          saved.name !== 'horizontalRayLine' &&
           typeof e.x === 'number' &&
           typeof e.y === 'number' &&
           !axisXLocked &&
@@ -4084,7 +4431,19 @@ export function createDrawingController(
             e.y,
             dragGateAtRelease.sticky,
           );
-          if (target !== null) {
+          if (saved.name === 'horizontalRayLine') {
+            const exact =
+              target?.ohlc ?? pixelToValue(e.chart, { x: e.x, y: e.y });
+            if (exact !== null) {
+              releaseSnapped = applyPointDragSnap(
+                e.chart,
+                e.overlay,
+                0,
+                exact,
+                true,
+              );
+            }
+          } else if (target !== null) {
             if (
               saved.name === 'rectangle' &&
               rectDragPointIndex !== null &&
@@ -4112,9 +4471,36 @@ export function createDrawingController(
                     e.overlay,
                     n,
                     target.ohlc,
-                    saved.name === 'horizontalRayLine' && n === 0,
+                    false,
                   );
                 }
+              }
+            }
+          } else if (
+            saved.name !== 'rectangle' &&
+            saved.name !== 'rayLine'
+          ) {
+            // Outside the gate: exact is the raw release value.
+            // No compensation covers these tools' control drags
+            // (pressRaw is not recorded for them), so write it
+            // directly — otherwise the gliding residual would
+            // persist.
+            const exact = pixelToValue(e.chart, { x: e.x, y: e.y });
+            const key = e.figure?.key;
+            if (
+              exact !== null &&
+              typeof key === 'string' &&
+              key.startsWith('overlay_figure_point_')
+            ) {
+              const n = Number(key.slice('overlay_figure_point_'.length));
+              if (Number.isInteger(n)) {
+                releaseSnapped = applyPointDragSnap(
+                  e.chart,
+                  e.overlay,
+                  n,
+                  exact,
+                  false,
+                );
               }
             }
           }
@@ -4187,7 +4573,7 @@ export function createDrawingController(
                     e.x,
                     e.y,
                     bodyMagnetRecord?.sticky,
-                  )
+                  ).exactShift
                 : 0;
             applyDragReleaseCompensation(
               e.chart,
@@ -6350,6 +6736,7 @@ export function createDrawingController(
    * drag was cancelled.
    */
   const cancelRectangleDrag = (): boolean => {
+    stopMagnetGlide();
     const chart = deps.getChart();
     if (!chart) return false;
     return cancelRectangleDragInTheme(chart);
@@ -6361,6 +6748,7 @@ export function createDrawingController(
    * consumes it. Returns whether a drag was cancelled.
    */
   const cancelRayDrag = (): boolean => {
+    stopMagnetGlide();
     const chart = deps.getChart();
     if (!chart) return false;
     return cancelRayDragInTheme(chart);
