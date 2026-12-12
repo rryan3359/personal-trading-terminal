@@ -416,6 +416,16 @@ const TOUCH_TAP_MAX_MOVE_PX = 20;
  * tap-to-place is untouched (crosshair shows immediately on arm).
  */
 const TOUCH_CROSSHAIR_LONG_PRESS_MS = 1500;
+/**
+ * Long-press crosshair switch. Disabled 2026-12-13 (Ryan:
+ * "我想先把按兩秒跳出十字線先關掉我覺得他也導致繪圖用起來
+ * 怪怪的"): with no tool armed, holding a finger still never
+ * shows the crosshair; pan/scroll is unaffected. Tool-armed /
+ * drawing crosshair (tap-to-place aiming) and the desktop
+ * crosshair are untouched. Flip to true to restore the 1.5s
+ * long-press behaviour above.
+ */
+const TOUCH_CROSSHAIR_LONG_PRESS_ENABLED = false;
 /** Max finger drift (px) from the press point while waiting for
  *  the long-press; past this the press is a pan, not a hold. */
 const TOUCH_LONG_PRESS_MAX_MOVE_PX = 10;
@@ -3249,11 +3259,13 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       // in progress (TV tap-to-place) it shows at the press point
       // immediately — the finger is already aiming, and the
       // crosshair is what makes a tap-tap second point aimable
-      // instead of blind. With no tool, it is a long-press
-      // (2026-12-10): the crosshair only appears after holding
-      // still for 1.5s — a tap or a pan never shows it (Ryan:
-      // it popping up on every touch is annoying). A second
-      // finger (pinch) hides it and cancels the wait.
+      // instead of blind. With no tool, it was a long-press
+      // (2026-12-10): the crosshair only appeared after holding
+      // still for 1.5s — a tap or a pan never showed it (Ryan:
+      // it popping up on every touch is annoying). Disabled
+      // 2026-12-13 (TOUCH_CROSSHAIR_LONG_PRESS_ENABLED): a
+      // no-tool hold now never shows it. A second finger (pinch)
+      // hides it and cancels the wait.
       touchPointerIdsRef.current.add(e.pointerId);
       if (touchPointerIdsRef.current.size === 1) {
         lastTouchClientRef.current = { x: e.clientX, y: e.clientY };
@@ -3261,7 +3273,7 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
           publishTouchHover(
             touchCrosshairRef.current?.move(e.clientX, e.clientY) ?? null,
           );
-        } else {
+        } else if (TOUCH_CROSSHAIR_LONG_PRESS_ENABLED) {
           cancelTouchLongPress();
           const px = e.clientX;
           const py = e.clientY;
