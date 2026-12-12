@@ -40,8 +40,17 @@
  * - Position control-point drags (entry / target / stop lines):
  *   the library's move is discarded and computePoints rebuilds
  *   from the cursor every frame, so the cursor value itself is
- *   snapped (snapDragMagnetCursor) before computePoints. Body
- *   drags keep the raw cursor — no snap, per spec.
+ *   snapped (snapDragMagnetCursor) before computePoints.
+ * - Body drags (whole-overlay translate, position included):
+ *   the object translates rigidly by the raw press -> cursor
+ *   delta plus a snap shift (bodyDragSnapShift): when the raw
+ *   cursor value is within 24px of its nearest OHLC (all loaded
+ *   candles, same target as every other drag snap), the whole
+ *   object shifts by (OHLC - raw cursor value), so the grabbed
+ *   point lands on the OHLC exactly as a drawn / control point
+ *   would. Added 2026-12-12 (Ryan: objects only interacted with
+ *   the magnet when first drawn; dragging them afterward had no
+ *   magnet effect — body drags were magnet-free by the old spec).
  *
  * Draws use the library's own strong snap (overlay mode
  * 'strong_magnet' while the magnet is on): a point being placed
@@ -374,4 +383,37 @@ export function snapDragMagnetCursor(
   );
   const engaged = dragMagnetEngaged(target);
   return engaged && target !== null ? target.ohlc : cursor.value;
+}
+
+/**
+ * Body-drag snap shift (2026-12-12): the value shift to add to a
+ * whole-overlay rigid translate so the grabbed point lands on an
+ * OHLC. The reference is the raw cursor value (pane coords x/y):
+ * when its nearest OHLC across all loaded candles is within the
+ * single 24px gate, the shift is (OHLC - raw cursor value) —
+ * the same target and gate as the control-point / position /
+ * release snaps, so a body drag sticks at exactly the levels a
+ * drawn point would. Outside the zone (or when the cursor does
+ * not convert) the shift is 0 and the translate is raw. The
+ * caller adds the shift to every translated point value, live
+ * per frame and once more at release (the release compensation
+ * rebuilds from the raw press -> release delta, so without the
+ * shift there the snap would be undone on mouseup).
+ */
+export function bodyDragSnapShift(
+  chart: Chart,
+  x: number,
+  y: number,
+): number {
+  const raw = chart.convertFromPixel([{ x, y }]);
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (
+    typeof first?.value !== 'number' ||
+    typeof first?.timestamp !== 'number'
+  ) {
+    return 0;
+  }
+  const target = nearestOhlcToValue(chart, first.value, y, first.timestamp);
+  if (target === null || !dragMagnetEngaged(target)) return 0;
+  return target.ohlc - first.value;
 }

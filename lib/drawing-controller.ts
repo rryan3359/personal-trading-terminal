@@ -104,6 +104,7 @@ import {
   type PositionSettings,
 } from '@/lib/position-calc';
 import {
+  bodyDragSnapShift,
   createDragMagnetGate,
   dragMagnetEngaged,
   dragMagnetRawPressPoint,
@@ -736,12 +737,29 @@ export function createDrawingController(
    * (gate.snappedLive decides whether the Item 4 compensation
    * must be skipped — it would rebuild from the raw press ->
    * release delta and undo the snap). Only one drag runs at a
-   * time, so a single gate is enough. Body drags never set it
-   * (magnet stays off for them, P4 as before); position tools
-   * carry their own gate flags in the drag session instead.
+   * time, so a single gate is enough. Body drags never set it —
+   * they carry their own press-time magnet flag in
+   * dragBodyMagnetRef below; position tools carry theirs in the
+   * drag session instead.
    */
   const dragMagnetGateRef: { current: DragMagnetGate | null } = {
     current: null,
+  };
+  /**
+   * Body-drag magnet (2026-12-12, Ryan: objects only interacted
+   * with the magnet when first drawn — dragging them afterward
+   * had no magnet effect, because body drags were magnet-free by
+   * the old spec). Press-time magnet on/off for a whole-overlay
+   * (body) drag of a non-position tool, keyed by overlay id like
+   * dragPressRawRef. When on, the rigid translate (live P0
+   * overwrite and the release compensation) adds
+   * bodyDragSnapShift: the grabbed point sticks to its nearest
+   * OHLC within 24px, same target/gate as every other drag snap.
+   * Position body drags read the session's magnetOn instead.
+   * Deleted at move end and on removal.
+   */
+  const dragBodyMagnetRef: { current: Map<string, boolean> } = {
+    current: new Map(),
   };
   /**
    * Item 4 (leftovers): raw press point (pane coordinates) of a
@@ -799,8 +817,9 @@ export function createDrawingController(
     /**
      * Single magnet (2026-12-10): whether the magnet was on at
      * press time (press-time capture — a mid-drag setting switch
-     * does not affect the drag in progress). Only control-point
-     * drags snap; body drags keep the raw cursor.
+     * does not affect the drag in progress). Control-point drags
+     * snap the cursor value; body drags add the body snap shift
+     * (2026-12-12).
      */
     magnetOn: boolean;
   }
@@ -1251,9 +1270,15 @@ export function createDrawingController(
    * knowledge of the snap rule needed, and a no-op when nothing
    * snapped. Value only: timestamps are never snapped, so the x
    * translation is already exact and is left alone (recomputing it
-   * from pixels could only add rounding noise). Returns true when
-   * a correction was applied. Silently returns false (today's
-   * behaviour) whenever any input is missing or non-numeric.
+   * from pixels could only add rounding noise). `snapShift`
+   * (body-drag magnet, 2026-12-12) is the bodyDragSnapShift at
+   * the release cursor, added to the delta so the committed
+   * translate keeps the grabbed point on its OHLC instead of
+   * the compensation undoing the live snap; 0 whenever the
+   * magnet is off / outside the zone / a click. Returns true
+   * when a correction was applied. Silently returns false
+   * (today's behaviour) whenever any input is missing or
+   * non-numeric.
    */
   const applyDragReleaseCompensation = (
     chart: Chart,
@@ -1261,6 +1286,7 @@ export function createDrawingController(
     snapshot: SavedOverlay[] | null,
     pressRaw: { x: number; y: number },
     releaseRaw: { x: number; y: number },
+    snapShift = 0,
   ): boolean => {
     if (snapshot === null) return false;
     const before = snapshot.find((o) => o.id === overlay.id);
@@ -1273,7 +1299,7 @@ export function createDrawingController(
     const pressVal = pixelToValue(chart, pressRaw);
     const releaseVal = pixelToValue(chart, releaseRaw);
     if (pressVal === null || releaseVal === null) return false;
-    const dValue = releaseVal - pressVal;
+    const dValue = releaseVal - pressVal + snapShift;
     let changed = false;
     const corrected = livePts.map((p, i) => {
       const b = beforePts[i];
@@ -2703,6 +2729,8 @@ export function createDrawingController(
         dragMagnetSavedRef.current.delete(e.overlay.id);
         // Item 4: same for the raw press point of an interrupted drag.
         dragPressRawRef.current.delete(e.overlay.id);
+        // Body-drag magnet: same for the press-time flag.
+        dragBodyMagnetRef.current.delete(e.overlay.id);
         // Position v2: same for the drag session of an interrupted drag.
         if (positionDragRef.current?.id === e.overlay.id) {
           positionDragRef.current = null;
@@ -3027,9 +3055,9 @@ export function createDrawingController(
         // forceComplete access in this file) so the anchor is
         // exact, and start the drag gate — the mode is flipped per
         // move in onPressedMoving (single 24px gate, no hysteresis).
-        // Body drags keep today's exact path (P4 +
-        // compensation, magnet off); position tools own their snap
-        // via the drag session below.
+        // Body drags record their press-time magnet flag below
+        // (dragBodyMagnetRef, 2026-12-12); position tools own
+        // their snap via the drag session below.
         if (
           isControlPoint &&
           !isPositionTool(saved.name) &&
@@ -3083,6 +3111,18 @@ export function createDrawingController(
           typeof e.y === 'number'
         ) {
           dragPressRawRef.current.set(e.overlay.id, { x: e.x, y: e.y });
+        }
+        // Body-drag magnet (2026-12-12): record the press-time
+        // magnet flag for a whole-overlay drag of a non-position
+        // tool (position reads its session flag; measure never
+        // enters Moving). The live P0 overwrite and the release
+        // compensation add bodyDragSnapShift when this is on.
+        if (
+          !isControlPoint &&
+          !isPositionTool(saved.name) &&
+          saved.name !== MEASURE_NAME
+        ) {
+          dragBodyMagnetRef.current.set(e.overlay.id, magnetOn);
         }
         // Position v2: begin the drag session (rules 1-2) — snapshot
         // the points, resolve the control point from the pressed
@@ -3314,9 +3354,10 @@ export function createDrawingController(
         // points were snapped, then evaluates the gate from the
         // current raw cursor and returns the mode for the NEXT
         // move (one frame of lag, same as the P2 draw gate).
-        // Body drags (Moving) never enter here — P4 keeps them
-        // magnet-free per spec. Position tools are gated
-        // separately below, via the drag session.
+        // Body drags (Moving) never enter here — they snap via
+        // the body snap shift in the P0 overwrite below
+        // (2026-12-12). Position tools are gated separately
+        // below, via the drag session.
         const dragGate = dragMagnetGateRef.current;
         if (
           dragGate !== null &&
@@ -3366,18 +3407,33 @@ export function createDrawingController(
             // lines). The library's move is discarded and
             // computePoints rebuilds from this cursor, so snap the
             // cursor value to the nearest OHLC across all loaded
-            // candles within 24px. Body drags keep the raw cursor
-            // — no snap, per spec. Magnet off: raw cursor.
+            // candles within 24px. Magnet off: raw cursor.
             if (session.controlId !== 'body' && session.magnetOn) {
               cursor.value = snapDragMagnetCursor(e.chart, cursor, e.y);
             }
-            const draft = computePoints(
+            let draft = computePoints(
               session.startPoints,
               session.controlId,
               cursor,
               session.snap,
               session.pressCursor,
             );
+            // Body-drag magnet (2026-12-12): a whole-box drag
+            // shifts rigidly by the body snap shift, so the
+            // grabbed point sticks to its nearest OHLC within
+            // 24px like every other drag. The draft is what
+            // mouseup commits, so the live shift is the final
+            // geometry too (same one-frame property as control
+            // drags). Magnet off: raw draft.
+            if (session.controlId === 'body' && session.magnetOn) {
+              const shift = bodyDragSnapShift(e.chart, e.x, e.y);
+              if (shift !== 0) {
+                draft = draft.map((p) => ({
+                  ...p,
+                  value: p.value + shift,
+                }));
+              }
+            }
             session.draftPoints = draft;
             e.chart.overrideOverlay({
               id: e.overlay.id,
@@ -3418,7 +3474,8 @@ export function createDrawingController(
         // hook never runs for a drag. No timestamp pin any
         // more (removed 2026-12-09 per Ryan: the ray must move
         // left/right). The anchor drag's value is magnet-snapped
-        // below; body drags are magnet-free. Runs before the
+        // below; body drags snap via the P0 body shift further
+        // down (2026-12-12). Runs before the
         // Shift axis lock below, so a horizontal Shift lock
         // (value pinned) moves the ray horizontally only and a
         // vertical one moves it vertically only; followers below
@@ -3454,8 +3511,9 @@ export function createDrawingController(
           // way (drag up, value down). The nearest OHLC in price
           // is direction-correct by construction and always a
           // real OHLC. When the gate is not engaged, use the raw
-          // cursor value. Body drags have no gate (magnet-free),
-          // so this only runs for anchor drags. Both points share
+          // cursor value. Body drags have no gate — they snap
+          // via the P0 body shift below — so this only runs for
+          // anchor drags. Both points share
           // the ray's single price.
           if (
             deps.mode.modeRef.current === 'Resizing' &&
@@ -3507,7 +3565,8 @@ export function createDrawingController(
         // not stored points: resolve to the stored corner that
         // defines that edge (top = the higher of p0/p1, bottom =
         // the lower), so the override lands on a stored point.
-        // Body drags (Moving) never enter here — magnet-free.
+        // Body drags (Moving) never enter here — they snap via
+        // the P0 body shift below (2026-12-12).
         if (
           deps.mode.modeRef.current === 'Resizing' &&
           !isPositionTool(saved.name) &&
@@ -3597,7 +3656,15 @@ export function createDrawingController(
         // converted now), so an axis shift cannot enter it. Values
         // come from the press snapshot + dValue; timestamps stay
         // the library's (time cannot scroll during a consumed
-        // drag). Body drags are magnet-free per spec, so no snap.
+        // drag). Body-drag magnet (2026-12-12): when the magnet
+        // was on at press time, dValue also carries the body
+        // snap shift, so the grabbed point sticks to its nearest
+        // OHLC within 24px — the same target/gate as drawing and
+        // control-point drags (body drags were magnet-free by
+        // the old spec, which is why a drawn object lost its
+        // magnet as soon as Ryan dragged it). The Shift axis
+        // lock below still wins for a horizontal lock (it pins
+        // the value back to the snapshot after this overwrite).
         // Position tools are excluded — they rebuild from their
         // own session (computePoints) and fall through with a
         // draft. Silent no-op when the press pixel was not
@@ -3614,7 +3681,11 @@ export function createDrawingController(
             const pressVal = pixelToValue(e.chart, pressRaw);
             const curVal = pixelToValue(e.chart, { x: e.x, y: e.y });
             if (pressVal !== null && curVal !== null) {
-              const dValue = curVal - pressVal;
+              const snapShift =
+                dragBodyMagnetRef.current.get(e.overlay.id) === true
+                  ? bodyDragSnapShift(e.chart, e.x, e.y)
+                  : 0;
+              const dValue = curVal - pressVal + snapShift;
               const corrected = live.map((p, i) => {
                 const base = before.points[i];
                 const baseValue =
@@ -3733,6 +3804,12 @@ export function createDrawingController(
         // taken out just below.
         const dragGateAtRelease = dragMagnetGateRef.current;
         dragMagnetGateRef.current = null;
+        // Body-drag magnet (2026-12-12): take the press-time flag
+        // out first, same reason — the release compensation below
+        // reads it, and it must not linger into the next drag.
+        const bodyMagnetAtRelease =
+          dragBodyMagnetRef.current.get(e.overlay.id) === true;
+        dragBodyMagnetRef.current.delete(e.overlay.id);
         // Position v2: take the drag session out first (the early
         // returns below must not leave it behind). A cancelled
         // session (Esc/blur) restores the snapshot and skips the
@@ -3948,15 +4025,21 @@ export function createDrawingController(
           typeof e.x === 'number' &&
           typeof e.y === 'number' &&
           !releaseSnapped &&
-          !axisXLocked
+          !axisXLocked &&
+          // Position drags with a session commit their draft
+          // directly above (body snap shift included, 2026-12-12);
+          // the compensation rebuilds from the raw delta and
+          // would undo the snap — and for a cancelled session it
+          // would translate the restored snapshot. Only a
+          // malformed position (no session, library move stands)
+          // still gets the compensation.
+          (!isPositionTool(saved.name) || positionSession === null)
         ) {
           // A rectangle control-point drag is not a rigid translate:
           // the point compensation rebuilds it from the snapshot +
           // the raw delta (one corner moves, or one edge moves). A
           // body drag (no point index) IS a rigid translate, so it
-          // keeps the whole-points compensation. Position drags
-          // never reach here: they use their own session
-          // (positionDragRef) and record no press point.
+          // keeps the whole-points compensation.
           if (saved.name === 'rectangle' && rectDragPointIndex !== null) {
             applyRectanglePointDragCompensation(
               e.chart,
@@ -3979,12 +4062,34 @@ export function createDrawingController(
               rayDragPointIndex,
             );
           } else {
+            // Body-drag magnet (2026-12-12): the compensation
+            // rebuilds the final translate from the raw press ->
+            // release delta, which would undo the live body snap
+            // — add the release-cursor snap shift so the grabbed
+            // point stays on its OHLC. Click guard (same 5px
+            // Manhattan threshold as the control release snap):
+            // a plain click on the body must never move the
+            // object, and its live points are raw anyway. The
+            // cancelled / axis-lock cases never reach here (the
+            // outer condition), so a cancelled drag restores the
+            // snapshot and a horizontal lock keeps its pinned
+            // value. Rectangle / rayLine BODY drags land in this
+            // branch too (no point index); their control drags
+            // take the point-compensation branches above and
+            // never see the shift (no body flag was recorded).
+            const bodyMovedPx =
+              Math.abs(e.x - pressRaw.x) + Math.abs(e.y - pressRaw.y);
+            const bodySnapShift =
+              bodyMagnetAtRelease && bodyMovedPx >= 5
+                ? bodyDragSnapShift(e.chart, e.x, e.y)
+                : 0;
             applyDragReleaseCompensation(
               e.chart,
               e.overlay,
               snapshot,
               pressRaw,
               { x: e.x, y: e.y },
+              bodySnapShift,
             );
           }
         }
