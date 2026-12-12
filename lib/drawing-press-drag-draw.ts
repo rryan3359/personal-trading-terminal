@@ -148,13 +148,41 @@ type ChartStoreImp = {
   getProgressOverlayInfo?: () => unknown;
 };
 
+// Canvas origin cache (2026-12-12 drag-lag profile): drivePreviewTo
+// runs per pointermove, and querySelector + getBoundingClientRect
+// there forced layout after the touch crosshair's style writes on
+// every move (the aim path's top cost under 6x CPU throttling).
+// The canvas does not move during a gesture; a short TTL bounds
+// staleness if layout shifts between gestures (tab animation,
+// rotation) without a resize/scroll invalidation hook.
+let canvasRectCache: {
+  el: Element;
+  left: number;
+  top: number;
+  at: number;
+} | null = null;
+const CANVAS_RECT_TTL_MS = 250;
+
 const canvasRect = (): { left: number; top: number } | null => {
+  const now = performance.now();
+  const cached = canvasRectCache;
+  if (
+    cached !== null &&
+    cached.el.isConnected &&
+    now - cached.at < CANVAS_RECT_TTL_MS
+  ) {
+    return cached;
+  }
   const cv = document.querySelector(
     '[data-testid="chart-container"] canvas',
   );
-  if (!cv) return null;
+  if (!cv) {
+    canvasRectCache = null;
+    return null;
+  }
   const r = cv.getBoundingClientRect();
-  return { left: r.left, top: r.top };
+  canvasRectCache = { el: cv, left: r.left, top: r.top, at: now };
+  return canvasRectCache;
 };
 
 export type DrawPreviewDeps = {
@@ -479,6 +507,18 @@ export function attachPressDragDraw(deps: {
       advanced = true;
       startBlockingMoves();
     }
+    // Touch aim-only: do NOT drive the preview here. The chart
+    // container's React pointermove handler already drives it
+    // once per move (driveDrawPreviewTo, from the first pixel
+    // past the tap threshold — a >6px hypot drag is always past
+    // that 5px Manhattan gate). Driving it here too ran the
+    // whole preview pipeline (snap + magnet gate + onDrawing)
+    // twice per touchmove (2026-12-12 drag-lag profile: aim
+    // handler median 5.5ms at 6x CPU throttling, the heaviest
+    // move path). This gesture's touch job is only to block the
+    // library pan once engaged. Mouse has no container-handler
+    // drive, so it keeps driving here.
+    if (touchAimOnly) return;
     drivePreviewTo(deps, overlay, chart, e.clientX, e.clientY);
   };
 

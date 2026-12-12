@@ -173,9 +173,30 @@ export function createTouchCrosshair(
   // tap. Updated on every successful move; never cleared on hide.
   let lastClient: { x: number; y: number } | null = null;
   let lastAim: TouchAimPoint | null = null;
+  // Geometry cache (2026-12-12 drag-lag profile): move() runs per
+  // touchmove; reading two getBoundingClientRect()s after the
+  // previous move's style writes forced a synchronous layout on
+  // every move — the aim path's top cost under phone-like CPU
+  // throttling. The container/wrapper/pane geometry does not
+  // change during a gesture; a short TTL bounds staleness if
+  // layout shifts between gestures (tab animation, rotation,
+  // axis-label width change).
+  let geomCache: {
+    container: HTMLElement;
+    wrapEl: HTMLElement;
+    rect: { left: number; top: number; width: number; height: number };
+    wrapRect: { left: number; top: number };
+    main: { left: number; top: number; width: number; height: number };
+    at: number;
+  } | null = null;
+  const GEOM_TTL_MS = 250;
+  let lastLineColor: string | null = null;
+  let lastStaticGeomKey: string | null = null;
 
   const applyLineColor = (): void => {
     const c = deps.lineColor();
+    if (c === lastLineColor) return;
+    lastLineColor = c;
     vline.style.backgroundColor = c;
     hline.style.backgroundColor = c;
     priceLabel.style.backgroundColor = c;
@@ -214,20 +235,39 @@ export function createTouchCrosshair(
     const container = deps.getContainer();
     const wrapEl = deps.getWrapper();
     if (!chart || !container || !wrapEl) return null;
-    const rect = container.getBoundingClientRect();
-    const wrapRect = wrapEl.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
+    const now = performance.now();
+    let geom = geomCache;
+    if (
+      geom === null ||
+      geom.container !== container ||
+      geom.wrapEl !== wrapEl ||
+      now - geom.at >= GEOM_TTL_MS
+    ) {
+      const r = container.getBoundingClientRect();
+      const wr = wrapEl.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return null;
+      // Main pane (excludes the y-axis strip on the right and the
+      // x-axis strip at the bottom); fall back to the full
+      // container when the chart is not ready.
+      const main = chart.getSize('candle_pane', 'main') ?? {
+        left: 0,
+        top: 0,
+        width: r.width,
+        height: r.height,
+      };
+      geom = {
+        container,
+        wrapEl,
+        rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+        wrapRect: { left: wr.left, top: wr.top },
+        main,
+        at: now,
+      };
+      geomCache = geom;
+    }
+    const { rect, wrapRect, main } = geom;
     const ox = rect.left - wrapRect.left;
     const oy = rect.top - wrapRect.top;
-    // Main pane (excludes the y-axis strip on the right and the
-    // x-axis strip at the bottom); fall back to the full container
-    // when the chart is not ready.
-    const main = chart.getSize('candle_pane', 'main') ?? {
-      left: 0,
-      top: 0,
-      width: rect.width,
-      height: rect.height,
-    };
     const px = clamp(
       clientX - rect.left,
       main.left,
@@ -267,27 +307,42 @@ export function createTouchCrosshair(
     const wasVisible = visible;
     visible = true;
     applyLineColor();
-    root.style.display = 'block';
     if (!wasVisible) {
+      root.style.display = 'block';
       hideBuiltin();
     }
 
     // Lines span the pane only (like the built-in crosshair).
-    vline.style.left = `${ox + px}px`;
-    vline.style.top = `${oy + main.top}px`;
-    vline.style.height = `${main.height}px`;
-    hline.style.top = `${oy + py}px`;
-    hline.style.left = `${ox + main.left}px`;
-    hline.style.width = `${main.width}px`;
-    // Price tag in the y-axis strip, time tag in the x-axis strip.
+    // Static geometry (pane span, label widths/tops) is written
+    // only when it changes; per move only the finger-following
+    // positions and label texts update.
     const axisX = ox + main.left + main.width;
-    priceLabel.style.left = `${axisX}px`;
+    const staticKey = [
+      ox,
+      oy,
+      main.left,
+      main.top,
+      main.width,
+      main.height,
+      rect.width,
+    ].join(',');
+    if (staticKey !== lastStaticGeomKey) {
+      lastStaticGeomKey = staticKey;
+      vline.style.top = `${oy + main.top}px`;
+      vline.style.height = `${main.height}px`;
+      hline.style.left = `${ox + main.left}px`;
+      hline.style.width = `${main.width}px`;
+      priceLabel.style.left = `${axisX}px`;
+      priceLabel.style.width = `${Math.max(0, rect.width - (main.left + main.width))}px`;
+      timeLabel.style.top = `${oy + main.top + main.height}px`;
+    }
+    vline.style.left = `${ox + px}px`;
+    hline.style.top = `${oy + py}px`;
+    // Price tag in the y-axis strip, time tag in the x-axis strip.
     priceLabel.style.top = `${oy + py - LABEL_H / 2}px`;
-    priceLabel.style.width = `${Math.max(0, rect.width - (main.left + main.width))}px`;
     priceLabel.textContent = formatPrice(first.value);
     const timeX = clamp(px, 40, rect.width - 40);
     timeLabel.style.left = `${ox + timeX}px`;
-    timeLabel.style.top = `${oy + main.top + main.height}px`;
     timeLabel.textContent = deps.formatTime(timestamp);
 
     return aim;

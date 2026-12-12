@@ -155,9 +155,16 @@ export function magnetOhlcGeometry(
   let distPx = Infinity;
   let highPx: number | undefined;
   let lowPx: number | undefined;
-  for (const v of ohlc) {
-    const px = chart.convertToPixel([{ timestamp, value: v }]);
-    const p = Array.isArray(px) ? px[0] : px;
+  // One batched conversion for all four OHLC values (2026-12-12
+  // drag-lag profile: this runs on every control-point / draw
+  // move; four separate convertToPixel calls were pure overhead).
+  const px = chart.convertToPixel(
+    ohlc.map((value) => ({ timestamp, value })),
+  );
+  const pixels = Array.isArray(px) ? px : [px];
+  for (let i = 0; i < ohlc.length; i++) {
+    const v = ohlc[i] as number;
+    const p = pixels[i];
     if (typeof p?.y !== 'number') continue;
     const d = Math.abs(p.y - cursorY);
     if (d < distPx) {
@@ -320,8 +327,12 @@ export function stickyMagnetValue(
   x: number,
   y: number,
   state: StickyMagnet,
+  // Callers that already converted the cursor (body / control
+  // drags) pass it in so the same pixel is not converted twice
+  // per move (2026-12-12 drag-lag profile).
+  rawPoint?: { timestamp?: number; value?: number } | null,
 ): number | null {
-  const raw = chart.convertFromPixel([{ x, y }]);
+  const raw = rawPoint ?? chart.convertFromPixel([{ x, y }]);
   const first = Array.isArray(raw) ? raw[0] : raw;
   if (
     typeof first?.value !== 'number' ||
@@ -574,8 +585,12 @@ export function bodyDragSnapShift(
   x: number,
   y: number,
   state?: StickyMagnet,
+  // Already-converted cursor, when the caller has it (drag-lag:
+  // the body-drag paths convert the cursor for their own math
+  // and must not convert the same pixel again here).
+  rawPoint?: { timestamp?: number; value?: number } | null,
 ): number {
-  const raw = chart.convertFromPixel([{ x, y }]);
+  const raw = rawPoint ?? chart.convertFromPixel([{ x, y }]);
   const first = Array.isArray(raw) ? raw[0] : raw;
   if (
     typeof first?.value !== 'number' ||
@@ -584,7 +599,7 @@ export function bodyDragSnapShift(
     return 0;
   }
   if (state !== undefined) {
-    const value = stickyMagnetValue(chart, x, y, state);
+    const value = stickyMagnetValue(chart, x, y, state, first);
     return value === null ? 0 : value - first.value;
   }
   const target = nearestOhlcToValue(chart, first.value, y, first.timestamp);

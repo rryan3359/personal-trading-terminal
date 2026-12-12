@@ -107,6 +107,7 @@ import {
   bodyDragSnapShift,
   createDragMagnetGate,
   createStickyMagnet,
+  dragMagnetCandle,
   dragMagnetEngaged,
   dragMagnetRawPressPoint,
   dragMagnetReleaseTarget,
@@ -1064,6 +1065,44 @@ export function createDrawingController(
   };
 
   /**
+   * Write live drag points directly on the overlay object
+   * (2026-12-12 drag-lag profile). chart.overrideOverlay() per
+   * move deep-clones the whole overlay (styles, extendData,
+   * callbacks), JSON-stringifies old/new points to decide
+   * shouldUpdate, then updatePane()s two panes synchronously
+   * (widget style write + clientWidth/Height layout reads) —
+   * measured ~0.8-1.3ms per call at 6x CPU throttling, on
+   * every body/control/position move. The library already
+   * schedules the overlay redraw for a consumed pressed-move
+   * (Event.pressedMouseMoveEvent -> updatePane(Overlay)), and
+   * figure callbacks read overlay.points at draw time, so a
+   * direct write renders identically this frame. The template
+   * performEventPressedMove hook is invoked exactly as
+   * OverlayImp.override() invokes it for a points write (last
+   * point as performPoint), so derived-point rules (horizontal
+   * ray value sync, built-in tools) behave the same. Only for
+   * per-move live writes inside onPressedMoving; commits,
+   * restores and dialog edits keep overrideOverlay.
+   */
+  const setLiveOverlayPoints = (
+    overlay: Overlay,
+    points: Overlay['points'],
+  ): void => {
+    overlay.points = points;
+    const lastIndex = points.length - 1;
+    const lastPoint = points[lastIndex];
+    if (lastIndex > 0 && lastPoint !== undefined) {
+      overlay.performEventPressedMove?.({
+        currentStep: overlay.currentStep,
+        mode: overlay.mode,
+        points: overlay.points,
+        performPointIndex: lastIndex,
+        performPoint: lastPoint,
+      });
+    }
+  };
+
+  /**
    * Draw-time magnet gate (rect-magnet-fix, 2026-12-10): the
    * library's strong_magnet snaps a placed point to the cursor
    * candle's OHLC at ANY distance — aiming mid-gap between OHLCs
@@ -1091,6 +1130,20 @@ export function createDrawingController(
     return dragMagnetEngaged(target) ? 'strong_magnet' : 'normal';
   };
 
+  // One-entry gate memo (2026-12-12 drag-lag profile): a driven
+  // preview move evaluates the draw gate in snapDrawPoint, then
+  // onDrawing -> applyDrawMagnetMode evaluated the identical
+  // gate again for the same pixel. snapDrawPoint records its
+  // result here; applyDrawMagnetMode reuses it for the same
+  // overlay + pixel within the same move.
+  let pendingDrawMagnetGate: {
+    id: string;
+    x: number;
+    y: number;
+    mode: OverlayMode;
+    at: number;
+  } | null = null;
+
   /**
    * Apply the gated draw mode to one in-progress overlay (shared
    * by onDrawing and the pointerdown pre-click gate). A no-op
@@ -1101,17 +1154,30 @@ export function createDrawingController(
     overlayId: string,
     x: number | undefined,
     y: number | undefined,
+    liveOverlay?: Overlay,
   ): void => {
-    const live = chart.getOverlays({ id: overlayId })[0];
+    const live = liveOverlay ?? chart.getOverlays({ id: overlayId })[0];
     if (!live) return;
     const baseMode = currentOverlayMode();
     let effectiveMode = baseMode;
     if (baseMode === 'strong_magnet') {
-      const gated = drawMagnetMode(chart, x, y);
+      const pending = pendingDrawMagnetGate;
+      const gated =
+        pending !== null &&
+        pending.id === overlayId &&
+        pending.x === x &&
+        pending.y === y &&
+        performance.now() - pending.at < 100
+          ? pending.mode
+          : drawMagnetMode(chart, x, y);
       if (gated !== null) effectiveMode = gated;
     }
     if (live.mode !== effectiveMode) {
-      chart.overrideOverlay({ id: overlayId, mode: effectiveMode });
+      // Direct write (2026-12-12 drag-lag): the library reads
+      // o.mode per coordinate conversion; overrideOverlay here
+      // deep-cloned the overlay and updatePane()d synchronously
+      // on every mode flip during aiming.
+      live.mode = effectiveMode;
     }
   };
 
@@ -1179,19 +1245,33 @@ export function createDrawingController(
       dataIndex: first.dataIndex,
       value: first.value,
     };
-    const live = chart.getOverlays({ id: overlay.id })[0];
-    const mode = live?.mode ?? overlay.mode;
+    // The overlay argument is the live object (drivePreviewTo
+    // fetched it via getOverlays), so its mode IS the live mode;
+    // no second getOverlays scan per move (2026-12-12 drag-lag).
+    const mode = overlay.mode;
     if (mode === 'normal' || !mode) return point;
     // Rect-magnet draw gate: same 24px rule as the mode flip.
     // Without this, a press-drag / touch preview derived here
     // snaps mid-gap even when the live mode predates the
-    // pointerdown gate (see the docstring above).
-    if (drawMagnetMode(chart, cursorX, cursorY) !== 'strong_magnet') {
+    // pointerdown gate (see the docstring above). Record the
+    // result so onDrawing's applyDrawMagnetMode reuses it for
+    // this same pixel instead of re-evaluating the gate.
+    const gatedMode = drawMagnetMode(chart, cursorX, cursorY);
+    if (gatedMode !== null) {
+      pendingDrawMagnetGate = {
+        id: overlay.id,
+        x: cursorX,
+        y: cursorY,
+        mode: gatedMode,
+        at: performance.now(),
+      };
+    }
+    if (gatedMode !== 'strong_magnet') {
       return point;
     }
-    const d = chart
-      .getDataList()
-      ?.find((k) => k.timestamp === first.timestamp);
+    // Binary search, not a linear find over ~500 candles per
+    // move (2026-12-12 drag-lag profile).
+    const d = dragMagnetCandle(chart, first.timestamp);
     if (!d) return point;
     const candle = { open: d.open, high: d.high, low: d.low, close: d.close };
     const value = first.value;
@@ -2443,7 +2523,7 @@ export function createDrawingController(
         // hovers there before clicking). The FIRST click with no
         // hover behind it is covered by the pointerdown gate
         // (setDrawMagnetModeAt), which runs before the click.
-        applyDrawMagnetMode(e.chart, e.overlay.id, e.x, e.y);
+        applyDrawMagnetMode(e.chart, e.overlay.id, e.x, e.y, e.overlay);
         // Stage A: live-draw preview hook (Shift constrain). Mutates
         // preview points in place; never overrideOverlays.
         deps.onDrawingPreview?.(e.chart, e.overlay);
@@ -3379,7 +3459,9 @@ export function createDrawingController(
         ) {
           const nextMode = stepDragMagnet(dragGate, e.chart, e.x, e.y);
           if (nextMode !== null) {
-            e.chart.overrideOverlay({ id: e.overlay.id, mode: nextMode });
+            // Direct write: library reads o.mode per move;
+            // overrideOverlay deep-clones per flip (drag-lag).
+            e.overlay.mode = nextMode;
           }
         }
         // Position v2: control-point drags (mode Resizing) and body
@@ -3404,10 +3486,7 @@ export function createDrawingController(
             typeof e.y === 'number'
           ) {
             if (session.cancelled) {
-              e.chart.overrideOverlay({
-                id: e.overlay.id,
-                points: session.startPoints,
-              });
+              setLiveOverlayPoints(e.overlay, session.startPoints);
               return;
             }
             const cursor = pixelToPositionCursor(e.chart, e.x, e.y);
@@ -3446,6 +3525,7 @@ export function createDrawingController(
                 e.x,
                 e.y,
                 session.sticky,
+                cursor,
               );
               if (shift !== 0) {
                 draft = draft.map((p) => ({
@@ -3455,10 +3535,7 @@ export function createDrawingController(
               }
             }
             session.draftPoints = draft;
-            e.chart.overrideOverlay({
-              id: e.overlay.id,
-              points: draft,
-            });
+            setLiveOverlayPoints(e.overlay, draft);
             if (session.controlId !== 'body') {
               syncTextAnnotation(e.overlay.id);
               return;
@@ -3508,10 +3585,10 @@ export function createDrawingController(
           // here each frame; the mouseup restores it explicitly
           // and skips the snap / compensation below.
           if (isRayDragCancelled(e.overlay.id)) {
-            e.chart.overrideOverlay({
-              id: e.overlay.id,
-              points: before.points.map((p) => ({ ...p })),
-            });
+            setLiveOverlayPoints(
+              e.overlay,
+              before.points.map((p) => ({ ...p })),
+            );
             return;
           }
           // (No live timestamp pin any more — removed 2026-12-09
@@ -3549,13 +3626,10 @@ export function createDrawingController(
                 typeof first?.timestamp === 'number'
               ) {
                 const value =
-                  stickyMagnetValue(e.chart, e.x, e.y, gate.sticky) ??
+                  stickyMagnetValue(e.chart, e.x, e.y, gate.sticky, first) ??
                   first.value;
                 const snapped = live.map((p) => ({ ...p, value }));
-                e.chart.overrideOverlay({
-                  id: e.overlay.id,
-                  points: snapped,
-                });
+                setLiveOverlayPoints(e.overlay, snapped);
                 live = snapped;
               }
             }
@@ -3633,15 +3707,12 @@ export function createDrawingController(
                 typeof first?.timestamp === 'number'
               ) {
                 const value =
-                  stickyMagnetValue(e.chart, e.x, e.y, gate.sticky) ??
+                  stickyMagnetValue(e.chart, e.x, e.y, gate.sticky, first) ??
                   first.value;
                 const snapped = live.map((p, i) =>
                   i === targetIndex ? { ...p, value } : { ...p },
                 );
-                e.chart.overrideOverlay({
-                  id: e.overlay.id,
-                  points: snapped,
-                });
+                setLiveOverlayPoints(e.overlay, snapped);
                 live = snapped;
               }
             }
@@ -3687,14 +3758,26 @@ export function createDrawingController(
           const pressRaw = dragPressRawRef.current.get(e.overlay.id);
           if (pressRaw !== undefined) {
             const pressVal = pixelToValue(e.chart, pressRaw);
-            const curVal = pixelToValue(e.chart, { x: e.x, y: e.y });
+            // Convert the cursor once and hand it to the snap
+            // shift (drag-lag: it used to convert the same pixel
+            // again inside bodyDragSnapShift/stickyMagnetValue).
+            const curRaw = e.chart.convertFromPixel([{ x: e.x, y: e.y }]);
+            const curPoint = Array.isArray(curRaw) ? curRaw[0] : curRaw;
+            const curVal =
+              typeof curPoint?.value === 'number' ? curPoint.value : null;
             if (pressVal !== null && curVal !== null) {
               const bodyMagnet = dragBodyMagnetRef.current.get(
                 e.overlay.id,
               );
               const snapShift =
                 bodyMagnet?.on === true
-                  ? bodyDragSnapShift(e.chart, e.x, e.y, bodyMagnet.sticky)
+                  ? bodyDragSnapShift(
+                      e.chart,
+                      e.x,
+                      e.y,
+                      bodyMagnet.sticky,
+                      curPoint,
+                    )
                   : 0;
               const dValue = curVal - pressVal + snapShift;
               const corrected = live.map((p, i) => {
@@ -3704,10 +3787,7 @@ export function createDrawingController(
                 if (baseValue === undefined) return p;
                 return { ...p, value: baseValue + dValue };
               });
-              e.chart.overrideOverlay({
-                id: e.overlay.id,
-                points: corrected,
-              });
+              setLiveOverlayPoints(e.overlay, corrected);
               live = corrected;
             }
           }
@@ -3736,20 +3816,20 @@ export function createDrawingController(
             const dyPx = e.y - pressRaw.y;
             const locked = axisLockRef.current;
             if (locked?.id === e.overlay.id) {
-              e.chart.overrideOverlay({
-                id: e.overlay.id,
-                points: lockPointsToAxis(before.points, live, locked.axis),
-              });
+              setLiveOverlayPoints(
+                e.overlay,
+                lockPointsToAxis(before.points, live, locked.axis),
+              );
             } else if (
               Math.abs(dxPx) > AXIS_LOCK_MIN_PX ||
               Math.abs(dyPx) > AXIS_LOCK_MIN_PX
             ) {
               const axis = dominantAxis(dxPx, dyPx);
               axisLockRef.current = { id: e.overlay.id, axis };
-              e.chart.overrideOverlay({
-                id: e.overlay.id,
-                points: lockPointsToAxis(before.points, live, axis),
-              });
+              setLiveOverlayPoints(
+                e.overlay,
+                lockPointsToAxis(before.points, live, axis),
+              );
             }
           }
         } else if (axisLockRef.current?.id === e.overlay.id) {
@@ -3796,7 +3876,7 @@ export function createDrawingController(
           // Position followers need no special case any more: the
           // box's left edge is p0, so shifting the points shifts
           // the whole box (vertical follow preserved).
-          e.chart.overrideOverlay({ id, points });
+          setLiveOverlayPoints(followerLive, points);
           syncTextAnnotation(id);
         }
         syncTextAnnotation(e.overlay.id);
