@@ -2112,6 +2112,17 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       ...buildAppearanceStyles(appearance),
       ...buildThemeChartStyles(theme),
     });
+    // 2026-12-13 (Ryan: crosshair still pops out): on
+    // coarse-pointer devices the library's built-in crosshair
+    // must stay off — it pops out on every no-tool press/hold
+    // (the touch overlay only hides it while the overlay itself
+    // is visible, and with the long-press crosshair disabled
+    // the overlay never shows without a tool). The touch
+    // overlay is the only crosshair there (tool aiming).
+    // Desktop hover crosshair is untouched.
+    if (isCoarsePointerDevice()) {
+      chart.setStyles({ crosshair: { show: false } });
+    }
     applyPriceAxisType(chart, appearance.yAxisType);
   }, [appearance, theme]);
 
@@ -2790,6 +2801,19 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       }
       return;
     }
+    // Hybrid mouse+touch: a touch press hid the built-in
+    // crosshair (2026-12-13); mouse hover wants it back. Only
+    // when the touch overlay is not showing (it hides the
+    // built-in itself while aiming).
+    if (
+      e.pointerType === 'mouse' &&
+      !touchCrosshairRef.current?.isVisible()
+    ) {
+      const chart = engineRef.current?.getChart() ?? null;
+      if (chart && chart.getStyles().crosshair.show === false) {
+        chart.setStyles({ crosshair: { show: true } });
+      }
+    }
     const wrapper = wrapperRef.current;
     if (!wrapper) return;
     // Mid-drag freeze: during a Resizing drag the stored points lag
@@ -2985,6 +3009,10 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       lineColor: () => appearanceRef.current.crosshairColor,
       formatTime: (ts) =>
         formatTouchTime(ts, INTERVAL_MS[intervalRef.current] ?? 0),
+      // 2026-12-13: never restore the built-in crosshair on
+      // coarse-pointer devices (it pops out on no-tool presses);
+      // the appearance effect keeps it off there.
+      allowBuiltinRestore: () => !isCoarsePointerDevice(),
     });
     touchCrosshairRef.current = tc;
     return () => {
@@ -3243,6 +3271,15 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       }
     }
     if (e.pointerType === 'touch') {
+      // 2026-12-13: a touch press must never pop the library's
+      // built-in crosshair. The appearance effect keeps it off
+      // on coarse-pointer devices; this also covers hybrid
+      // mouse+touch devices and any chart recreation that
+      // re-applied the theme styles (show: true). Mouse move
+      // restores it for desktop hover (handleContainerPointerMove).
+      engineRef.current
+        ?.getChart()
+        ?.setStyles({ crosshair: { show: false } });
       touchTapStartRef.current = {
         pointerId: e.pointerId,
         x: e.clientX,

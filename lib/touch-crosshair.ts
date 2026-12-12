@@ -55,6 +55,14 @@ export interface TouchCrosshairDeps {
   lineColor: () => string;
   /** Time label text for a candle timestamp. */
   formatTime: (timestamp: number) => string;
+  /**
+   * Whether hide() may restore the built-in crosshair. False on
+   * coarse-pointer devices (2026-12-13, Ryan: crosshair still
+   * pops out): there the touch overlay is the only crosshair and
+   * the library's own must stay off, or it pops out on every
+   * no-tool press/hold. Defaults to true.
+   */
+  allowBuiltinRestore?: () => boolean;
 }
 
 export interface TouchCrosshair {
@@ -219,6 +227,10 @@ export function createTouchCrosshair(
 
   const restoreBuiltin = (): void => {
     if (!builtinHidden) return;
+    // Coarse-pointer devices: never restore (see
+    // allowBuiltinRestore) — the built-in crosshair popping out
+    // on no-tool presses is exactly what Ryan asked to remove.
+    if (deps.allowBuiltinRestore && !deps.allowBuiltinRestore()) return;
     builtinHidden = false;
     const chart = deps.getChart();
     if (!chart) return;
