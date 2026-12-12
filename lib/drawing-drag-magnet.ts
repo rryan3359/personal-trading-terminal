@@ -3,7 +3,8 @@
  *
  * Single magnet (2026-12-10, Ryan's decision): one on/off magnet,
  * no weak/strong split. Snap target is the OHLC price nearest the
- * raw cursor value across all loaded candles (nearestOhlcToValue);
+ * raw cursor value across the visible candles plus a margin
+ * (nearestOhlcToValue; visible pool added 2026-12-12, see below);
  * the snap distance is a single 24px (the old strong drag gate's
  * enter distance). No hysteresis: the gate is a pure distance
  * test, evaluated fresh every frame. The old weak (8/10px) and
@@ -44,8 +45,8 @@
  * - Body drags (whole-overlay translate, position included):
  *   the object translates rigidly by the raw press -> cursor
  *   delta plus a snap shift (bodyDragSnapShift): when the raw
- *   cursor value is within 24px of its nearest OHLC (all loaded
- *   candles, same target as every other drag snap), the whole
+ *   cursor value is within 24px of its nearest OHLC (visible
+ *   pool, same target as every other drag snap), the whole
  *   object shifts by (OHLC - raw cursor value), so the grabbed
  *   point lands on the OHLC exactly as a drawn / control point
  *   would. Added 2026-12-12 (Ryan: objects only interacted with
@@ -66,6 +67,21 @@
  * picked (and then stuck to in turn). The dragged point visibly
  * dwells on each level, then steps to the next — the same feel
  * as the draw snap.
+ *
+ * Visible pool (2026-12-12, Ryan after the sticky fix: "still
+ * weird, can't say why"; discussed with Codex): sticky dwell
+ * levels picked from all ~500 loaded candles are arbitrary
+ * old-candle OHLC values — invisible levels Ryan cannot relate
+ * to (live check of his scenario dwelled at 47441.15 /
+ * 47510.12 / 47578.51, none of them the visible high 47427.19
+ * he was aiming at), while drawing sticks to a visible level.
+ * Drag snap targets therefore come from the candles in the
+ * chart's visible time range plus a margin of 25% of the
+ * visible bar count on each side (visiblePoolBounds), applied
+ * to every drag path via nearestOhlcToValue. Sticky retention
+ * holds the target by value until the cursor leaves the 24px
+ * gate, so a level cannot vanish mid-drag; the margin keeps
+ * just-off-screen levels reachable.
  *
  * Draws use the library's own strong snap (overlay mode
  * 'strong_magnet' while the magnet is on): a point being placed
@@ -180,18 +196,56 @@ export function dragMagnetTarget(
 }
 
 /**
- * Nearest OHLC price to a raw cursor value, across all loaded
- * candles. For a horizontal-ray anchor drag the timestamp is
- * pinned to the press candle, so the value must be an OHLC price
- * near the raw cursor value — not the OHLC of one fixed candle.
- * The press candle alone saturates at its high/low (drag up from
- * the high and the value cannot move, looking stuck); the
- * cursor's candle alone can sit far below/above the raw value
- * when the cursor moves many bars, so its nearest OHLC goes the
- * wrong way (drag up, value down). The nearest OHLC in price is
- * direction-correct by construction and always a real OHLC. The
- * px distance is measured against the cursor Y via the cursor
- * candle's timestamp (the y-axis maps value -> pixel
+ * Visible-pool bounds (2026-12-12, Ryan + Codex): drag snap
+ * targets come from candles in the chart's visible time range
+ * plus a margin of 25% of the visible bar count on each side —
+ * not all ~500 loaded candles, whose sticky dwell levels are
+ * invisible old-candle prices (see the file header). The margin
+ * keeps just-off-screen levels reachable; sticky retention
+ * holds an engaged target by value until the cursor leaves the
+ * 24px gate, so a level cannot vanish mid-drag even if the
+ * visible range shifts. Falls back to the full list when the
+ * visible range is unavailable or degenerate.
+ */
+function visiblePoolBounds(
+  chart: Chart,
+  listLength: number,
+): { lo: number; hi: number } {
+  const full = { lo: 0, hi: listLength - 1 };
+  let range: { from: number; to: number } | null = null;
+  try {
+    range = chart.getVisibleRange();
+  } catch {
+    range = null;
+  }
+  if (
+    range === null ||
+    !Number.isFinite(range.from) ||
+    !Number.isFinite(range.to)
+  ) {
+    return full;
+  }
+  const visibleCount = Math.max(1, range.to - range.from + 1);
+  const margin = Math.ceil(visibleCount * 0.25);
+  const lo = Math.max(0, Math.floor(range.from) - margin);
+  const hi = Math.min(listLength - 1, Math.ceil(range.to) + margin);
+  return lo <= hi ? { lo, hi } : full;
+}
+
+/**
+ * Nearest OHLC price to a raw cursor value, across the visible
+ * pool (visible candles + 25% margin, visiblePoolBounds). For a
+ * horizontal-ray anchor drag the timestamp is pinned to the
+ * press candle, so the value must be an OHLC price near the raw
+ * cursor value — not the OHLC of one fixed candle. The press
+ * candle alone saturates at its high/low (drag up from the high
+ * and the value cannot move, looking stuck); the cursor's
+ * candle alone can sit far below/above the raw value when the
+ * cursor moves many bars, so its nearest OHLC goes the wrong
+ * way (drag up, value down). The nearest OHLC in price is
+ * direction-correct by construction and always a real, visible
+ * OHLC. The px distance is measured against the cursor Y via
+ * the cursor candle's timestamp (the y-axis maps value -> pixel
  * independently of timestamp). Null when no candle converts.
  */
 export function nearestOhlcToValue(
@@ -202,9 +256,13 @@ export function nearestOhlcToValue(
 ): DragMagnetTarget | null {
   if (!Number.isFinite(rawValue)) return null;
   const list = chart.getDataList() ?? [];
+  if (list.length === 0) return null;
+  const { lo, hi } = visiblePoolBounds(chart, list.length);
   let best: number | null = null;
   let bestDist = Infinity;
-  for (const candle of list) {
+  for (let i = lo; i <= hi; i++) {
+    const candle = list[i];
+    if (candle === undefined) continue;
     const ohlc = [candle.open, candle.high, candle.low, candle.close];
     for (const v of ohlc) {
       const d = Math.abs(v - rawValue);
@@ -252,7 +310,7 @@ export function createStickyMagnet(): StickyMagnet {
  * Sticky snap value for a raw cursor (pane coords): if the drag
  * is already stuck to an OHLC and the cursor is still within
  * MAGNET_SNAP_PX of it, keep returning that OHLC (the dwell);
- * otherwise pick the nearest OHLC across all loaded candles
+ * otherwise pick the nearest OHLC across the visible pool
  * under the same 24px gate and stick to it. Outside the gate
  * the raw value is returned and the stick is cleared. Null
  * when the cursor does not convert to a value/timestamp.
@@ -373,8 +431,8 @@ export function stepDragMagnet(
  * Returns the target when the release cursor is in the snap zone,
  * else null.
  *
- * The target is the OHLC nearest the raw release value across ALL
- * loaded candles (nearestOhlcToValue) — the same target as the live
+ * The target is the OHLC nearest the raw release value across
+ * the visible pool (nearestOhlcToValue) — the same target as the live
  * drag snaps (ray anchor, position, generic control-point override).
  * The cursor's candle alone can sit far from the raw value when the
  * drag crosses many bars, so its nearest OHLC goes the wrong way —
@@ -445,7 +503,7 @@ export function dragMagnetRawPressPoint(
 
 /**
  * Position drags: snap a raw cursor value to the nearest OHLC
- * price across ALL loaded candles under the single 24px gate.
+ * price across the visible pool under the single 24px gate.
  * Returns the value to feed computePoints (the OHLC when
  * engaged, else the raw value). Callers pass the
  * already-converted cursor and its pane Y.
@@ -457,7 +515,7 @@ export function dragMagnetRawPressPoint(
  * -> 60163 -> 60206 -> 59647 -> 59464 -> 60136 for one straight
  * horizontal drag) and the entry line's label jumps with it
  * while the (undragged) ray beside it stays fixed — the 22:28
- * video. The nearest OHLC in price across all candles is
+ * video. The nearest OHLC in price across the pool is
  * direction-correct by construction (same fix as the ray anchor
  * drag, nearestOhlcToValue, bf293215): a horizontal drag holds
  * one OHLC, a vertical drag tracks the raw value. The press
@@ -500,7 +558,7 @@ export function snapDragMagnetCursor(
  * Body-drag snap shift (2026-12-12): the value shift to add to a
  * whole-overlay rigid translate so the grabbed point lands on an
  * OHLC. The reference is the raw cursor value (pane coords x/y):
- * when its nearest OHLC across all loaded candles is within the
+ * when its nearest OHLC across the visible pool is within the
  * single 24px gate, the shift is (OHLC - raw cursor value) —
  * the same target and gate as the control-point / position /
  * release snaps, so a body drag sticks at exactly the levels a

@@ -3416,8 +3416,8 @@ export function createDrawingController(
             // position control-point drags (entry / target / stop
             // lines). The library's move is discarded and
             // computePoints rebuilds from this cursor, so snap the
-            // cursor value to the nearest OHLC across all loaded
-            // candles within 24px. Magnet off: raw cursor.
+            // cursor value to the nearest OHLC across the visible
+            // pool within 24px. Magnet off: raw cursor.
             if (session.controlId !== 'body' && session.magnetOn) {
               cursor.value = snapDragMagnetCursor(
                 e.chart,
@@ -3521,7 +3521,7 @@ export function createDrawingController(
           // value.)
           // Anchor drag (Resizing) with magnet: snap the value to
           // the OHLC price nearest the raw cursor value, across
-          // all loaded candles. The value must be an OHLC price
+          // the visible pool. The value must be an OHLC price
           // near the raw cursor value — not the OHLC of one fixed
           // candle. The press candle alone saturates at its
           // high/low (drag up from the high and the value cannot
@@ -3563,7 +3563,7 @@ export function createDrawingController(
         }
         // Generic control-point drags (segment, rectangle, fib, …):
         // snap the dragged point's value to the OHLC nearest the raw
-        // cursor value, across all loaded candles — the same target
+        // cursor value, across the visible pool — the same target
         // as the ray anchor and position drags. Before this the live
         // value came from the library's own snap (cursor-candle
         // OHLC, strong clamping to high/low at any distance), so
