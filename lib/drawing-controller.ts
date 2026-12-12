@@ -1437,6 +1437,7 @@ export function createDrawingController(
     const value = pixelToValue(chart, { x, y });
     if (value === null) return;
     state.display = value;
+    state.raw = value;
     state.lastStepAt = performance.now();
   };
 
@@ -3417,6 +3418,7 @@ export function createDrawingController(
             // Smooth glide seed (2026-12-13): rendered value
             // starts at the press cursor, glides into the snap.
             positionSticky.display = pressCursor.value;
+            positionSticky.raw = pressCursor.value;
             positionSticky.lastStepAt = performance.now();
             positionDragRef.current = {
               id: e.overlay.id,

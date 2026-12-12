@@ -89,11 +89,16 @@
  * one level, then jumped ~24px to the next when the cursor left
  * the gate (stay-jump-stay-jump at any FPS). The exact snap
  * target selection above is unchanged, but the RENDERED value
- * now chases the exact target with pixel-space exponential
- * easing (glideMagnetValue: time constant MAGNET_GLIDE_TAU_MS,
- * per-frame travel capped at MAGNET_GLIDE_MAX_STEP_PX during a
- * slow drag). Move handlers only record the target; the
- * controller's rAF tick steps the glide once per rendered
+ * is the raw cursor value plus an eased snap offset
+ * (glideMagnetValue: time constant MAGNET_GLIDE_TAU_MS,
+ * per-frame offset travel capped at MAGNET_GLIDE_MAX_STEP_PX
+ * during a slow drag). Only the snap offset (exact - raw,
+ * bounded by the 24px gate) is eased; raw cursor motion is
+ * followed instantly, so a fast drag never trails the cursor
+ * (the first glide version eased the whole rendered value and
+ * lagged a fast mouse by ~150px — Ryan's desktop video
+ * 2026-12-13 10:24). Move handlers only record the target;
+ * the controller's rAF tick steps the glide once per rendered
  * frame, so the object settles onto the level in ~100ms and
  * then dwells exactly as before. Release
  * never uses the gliding value: every path commits the exact
@@ -121,16 +126,15 @@ export const MAGNET_SNAP_PX = 24;
 
 /**
  * Smooth-glide tuning (2026-12-13, Ryan feel feedback adjusts
- * these): the rendered drag value chases the exact snap target
- * with exponential easing. TAU is the time constant in ms —
- * smaller settles faster / feels harder, larger floats more.
- * MAX_STEP_PX caps rendered travel per 16.7ms frame during a
- * slow drag, so a sticky target switch glides over ~5 frames
- * instead of jumping in one; a gap beyond two gate widths
- * (fast cursor) raises the cap so the object never trails
- * the cursor by more than about two gate widths. SETTLE_PX is
- * the distance at which the rendered value snaps exactly onto
- * the target and the glide stops.
+ * these): the rendered snap offset chases the exact offset
+ * (exact - raw) with exponential easing. TAU is the time
+ * constant in ms — smaller settles faster / feels harder,
+ * larger floats more. MAX_STEP_PX caps offset travel per
+ * 16.7ms frame during a slow drag, so a sticky target switch
+ * glides over ~5 frames instead of jumping in one; raw cursor
+ * motion is never capped, so the object cannot trail a fast
+ * cursor. SETTLE_PX is the distance at which the rendered
+ * value snaps exactly onto the target and the glide stops.
  */
 export const MAGNET_GLIDE_TAU_MS = 30;
 export const MAGNET_GLIDE_MAX_STEP_PX = 6;
@@ -341,20 +345,28 @@ export function dragMagnetEngaged(
  * instance per drag (control gate / body-drag record / position
  * session); discarded at move end.
  *
- * Glide fields (2026-12-13): `display` is the rendered value,
- * chasing the exact `target` (snap OHLC inside the gate, raw
- * cursor value outside it) with the easing in glideMagnetValue;
- * both null until the first live step of the drag. `pxPerUnit`
- * is the y-axis scale near the cursor (for the px-space step
- * cap), refreshed whenever the exact target differs from the
- * raw cursor value; `lastStepAt` is the performance.now() of
- * the last glide step, so move events and rAF ticks share one
- * clock and neither double-steps.
+ * Glide fields (2026-12-13): `display` is the rendered value
+ * = raw cursor value + eased snap offset; `target` is the
+ * exact value (snap OHLC inside the gate, raw cursor value
+ * outside it) and `raw` the last raw cursor value, so a move
+ * can shift `display` by the raw delta instantly and only the
+ * offset (target - raw, gate-bounded) eases on rAF ticks.
+ * All three null until the first live step of the drag.
+ * `pxPerUnit` is the y-axis scale near the cursor (for the
+ * px-space step cap), refreshed whenever the exact target
+ * differs from the raw cursor value; `lastStepAt` is the
+ * performance.now() of the last glide step, so move events
+ * and rAF ticks share one clock and neither double-steps.
  */
 export interface StickyMagnet {
   ohlc: number | null;
   display: number | null;
   target: number | null;
+  raw: number | null;
+  /** |raw delta| of the last move in px (offset cap budget). */
+  rawStepPx: number;
+  /** Live moves recorded this drag (first-move engage cap). */
+  moves: number;
   pxPerUnit: number | null;
   lastStepAt: number;
 }
@@ -364,6 +376,9 @@ export function createStickyMagnet(): StickyMagnet {
     ohlc: null,
     display: null,
     target: null,
+    raw: null,
+    rawStepPx: 0,
+    moves: 0,
     pxPerUnit: null,
     lastStepAt: 0,
   };
@@ -403,29 +418,61 @@ function pxPerUnitBetween(
 }
 
 /**
- * Record the exact target for the glide and return the
- * current rendered value WITHOUT stepping. Live move handlers
- * call this; only the controller's rAF tick steps
- * (stepMagnetGlide), once per rendered frame. Stepping in
- * both places let a move step and a tick step land in the
- * same painted frame, each claiming a full frame of travel
- * (observed 12px frame steps = 2x the cap). The rendered
- * value a move writes is at most one frame stale, which the
- * tick then advances before the next paint. An unseeded
- * display starts exact (nothing to glide from).
+ * Record the exact target + raw cursor value for the glide
+ * and return the current rendered value WITHOUT easing.
+ * Raw cursor motion is applied to the rendered value
+ * instantly (display += raw delta, keeping the eased offset);
+ * only the offset toward (exact - raw) eases, on the
+ * controller's rAF tick (stepMagnetGlide), once per rendered
+ * frame. Easing the whole rendered value instead trailed a
+ * fast cursor by the full easing lag (~150px in Ryan's
+ * 2026-12-13 desktop video) because raw motion was capped
+ * too; easing only the gate-bounded offset cannot trail.
+ * An unseeded display starts at the raw cursor (offset 0)
+ * and glides into the snap; a display seeded at the press
+ * cursor (state.raw still null) treats the seed as the press
+ * raw value.
  */
 export function recordMagnetGlideTarget(
   state: StickyMagnet,
   exact: number,
   pxPerUnit: number | null,
+  rawValue: number,
   now: number = performance.now(),
 ): number {
   state.target = exact;
   if (pxPerUnit !== null) state.pxPerUnit = pxPerUnit;
   if (state.display === null || !Number.isFinite(state.display)) {
-    state.display = exact;
+    state.display = rawValue;
     state.lastStepAt = now;
+  } else {
+    const prevRaw = state.raw ?? state.display;
+    let rawDelta = rawValue - prevRaw;
+    // First-move engage cap: a touch drag's first pressed-move
+    // carries the whole sub-threshold finger travel at once
+    // (~16px observed), which raw-instant rendering would jump
+    // in one frame (the old whole-value glide masked it).
+    // Apply at most one slow-drag step now; the remainder is
+    // offset error the tick eases over the next frames. Later
+    // moves apply raw in full, however fast.
+    if (state.moves === 0 && state.pxPerUnit !== null) {
+      const cap = MAGNET_GLIDE_MAX_STEP_PX / state.pxPerUnit;
+      if (Math.abs(rawDelta) > cap) {
+        rawDelta = Math.sign(rawDelta) * cap;
+      }
+    }
+    state.display += rawDelta;
+    // Budget for the tick's offset step: raw motion already
+    // moved the rendered value this frame, so the offset cap
+    // shrinks by the raw step and the TOTAL rendered step
+    // stays at the slow-drag cap instead of raw + offset.
+    state.rawStepPx =
+      state.pxPerUnit !== null
+        ? Math.abs(rawValue - prevRaw) * state.pxPerUnit
+        : 0;
   }
+  state.raw = rawValue;
+  state.moves += 1;
   return state.display;
 }
 
@@ -475,14 +522,25 @@ function glideMagnetValue(
     // sticky target switch during a slow drag can put the new
     // exact up to ~48px from the settled display (old level
     // 24px behind the cursor, new level 24px ahead), and that
-    // glide must stay at the slow-drag step cap; a faster
-    // cursor opens a wider gap and gets followed promptly.
+    // glide must stay at the slow-drag step cap. Wider gaps
+    // cannot arise from cursor speed any more (raw motion is
+    // applied instantly in recordMagnetGlideTarget, so the
+    // gap is only the offset error); the raised cap remains
+    // as a safety net for axis-rescale discontinuities.
+    const offsetCapPx = Math.max(
+      2,
+      MAGNET_GLIDE_MAX_STEP_PX - Math.min(state.rawStepPx, 4),
+    );
     const capPx =
-      (MAGNET_GLIDE_MAX_STEP_PX +
-        Math.max(0, gapPx - 2 * MAGNET_SNAP_PX) * 0.5) *
+      (offsetCapPx + Math.max(0, gapPx - 2 * MAGNET_SNAP_PX) * 0.5) *
       frames;
     const cap = capPx / scale;
     if (Math.abs(step) > cap) step = Math.sign(step) * cap;
+    // Decay the raw-step budget: while moves keep coming it is
+    // refreshed every move; once the cursor holds still the
+    // offset cap grows back to the full slow-drag cap so the
+    // settle does not crawl.
+    state.rawStepPx *= 0.5;
   }
   state.display += step;
   return state.display;
@@ -582,6 +640,7 @@ export function stickyMagnetValue(
       resolved.exact,
       resolved.rawValue,
     ),
+    resolved.rawValue,
   );
 }
 
@@ -806,6 +865,7 @@ export function snapDragMagnetCursor(
           state,
           exact,
           pxPerUnitBetween(chart, cursor.timestamp, exact, cursor.value),
+          cursor.value,
         )
       : exact;
   return { value, exactValue: exact };
@@ -863,6 +923,7 @@ export function bodyDragSnapShift(
         resolved.exact,
         resolved.rawValue,
       ),
+      resolved.rawValue,
     );
     return {
       shift: display - first.value,
