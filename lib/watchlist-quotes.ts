@@ -1,5 +1,22 @@
 'use client';
 
+/**
+ * watchlist-quotes.ts — watchlist quote feeds (Binance tickers, OKX
+ * tickers, Yahoo stock quotes) behind an external store.
+ *
+ * 2026-12-12 drawing-lag round 2: the quotes used to be React state
+ * in app/page.tsx, so every Binance ticker frame (24 symbols, each
+ * ~1/s, delivered separately) re-rendered the whole page tree —
+ * Chart included — and collided with drag frames (measured body
+ * drag 16.5 FPS ticks-on vs 48.3 FPS ticks-off, 6x CPU throttle,
+ * one rectangle). Now the page only owns the stable store object;
+ * Watchlist / MobileWatchlistPage subscribe directly, and ticker
+ * updates are batched into one store flush per 500ms (each symbol
+ * ticks ~1/s, so no per-symbol update is dropped, display lag is
+ * at most 500ms; the chart's own candle/price-line feed is a
+ * separate socket and stays real-time).
+ */
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { STORAGE_KEYS, loadJSON, saveJSON } from '@/lib/store';
 import type { StockQuote } from '@/lib/stock-tickers';
@@ -9,6 +26,8 @@ import { toOkxInstId } from '@/lib/datasources/okx';
 
 export const TICKER_POLL_MS = 5000;
 export const STOCK_QUOTE_POLL_MS = 30_000;
+/** Ticker display batching window (see header). */
+const TICKER_FLUSH_MS = 500;
 
 export interface TickerPrice { price: number; change: number }
 
@@ -16,8 +35,19 @@ export interface WatchlistQuotes {
   prices: Record<string, TickerPrice>;
   stockQuotes: Record<string, StockQuote>;
   okxPrices: Record<string, TickerPrice>;
-  refreshStockQuote: (ticker: string) => void;
 }
+
+export interface WatchlistQuotesStore {
+  subscribe: (fn: () => void) => () => void;
+  getSnapshot: () => WatchlistQuotes;
+  getServerSnapshot: () => WatchlistQuotes;
+}
+
+const EMPTY_SNAPSHOT: WatchlistQuotes = {
+  prices: {},
+  stockQuotes: {},
+  okxPrices: {},
+};
 
 function validStockQuotes(value: unknown): Record<string, StockQuote> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return {};
@@ -37,20 +67,98 @@ function validStockQuotes(value: unknown): Record<string, StockQuote> {
   return valid;
 }
 
+interface QuotesStoreInternal extends WatchlistQuotesStore {
+  update: (fn: (prev: WatchlistQuotes) => WatchlistQuotes) => void;
+  queuePrices: (ticks: Array<{ symbol: string; price: number; change: number }>) => void;
+  queueOkxPrice: (symbol: string, price: number, change: number) => void;
+}
+
+function createQuotesStore(): QuotesStoreInternal {
+  let snapshot: WatchlistQuotes = {
+    prices: {},
+    stockQuotes:
+      typeof window === 'undefined'
+        ? {}
+        : validStockQuotes(loadJSON<unknown>(STORAGE_KEYS.lastStockQuotes, {})),
+    okxPrices: {},
+  };
+  const listeners = new Set<() => void>();
+  const pendingPrices = new Map<string, TickerPrice>();
+  const pendingOkx = new Map<string, TickerPrice>();
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const emit = () => {
+    for (const fn of listeners) fn();
+  };
+
+  const update = (fn: (prev: WatchlistQuotes) => WatchlistQuotes) => {
+    const next = fn(snapshot);
+    if (next === snapshot) return;
+    const stockChanged = next.stockQuotes !== snapshot.stockQuotes;
+    snapshot = next;
+    if (stockChanged && Object.keys(next.stockQuotes).length > 0) {
+      saveJSON(STORAGE_KEYS.lastStockQuotes, next.stockQuotes);
+    }
+    emit();
+  };
+
+  const flush = () => {
+    flushTimer = null;
+    if (pendingPrices.size === 0 && pendingOkx.size === 0) return;
+    const prices = pendingPrices.size
+      ? { ...snapshot.prices, ...Object.fromEntries(pendingPrices) }
+      : snapshot.prices;
+    const okxPrices = pendingOkx.size
+      ? { ...snapshot.okxPrices, ...Object.fromEntries(pendingOkx) }
+      : snapshot.okxPrices;
+    pendingPrices.clear();
+    pendingOkx.clear();
+    snapshot = { ...snapshot, prices, okxPrices };
+    emit();
+  };
+
+  const scheduleFlush = () => {
+    if (flushTimer === null) flushTimer = setTimeout(flush, TICKER_FLUSH_MS);
+  };
+
+  return {
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    getSnapshot: () => snapshot,
+    getServerSnapshot: () => EMPTY_SNAPSHOT,
+    update,
+    queuePrices(ticks) {
+      for (const tick of ticks) {
+        pendingPrices.set(tick.symbol, { price: tick.price, change: tick.change });
+      }
+      scheduleFlush();
+    },
+    queueOkxPrice(symbol, price, change) {
+      pendingOkx.set(symbol, { price, change });
+      scheduleFlush();
+    },
+  };
+}
+
 export function useWatchlistQuotes(
   symbols: string[],
   stockSymbols: string[],
   okxSymbols: string[] = [],
-): WatchlistQuotes {
-  const [prices, setPrices] = useState<Record<string, TickerPrice>>({});
-  const [stockQuotes, setStockQuotes] = useState<Record<string, StockQuote>>(() =>
-    typeof window === 'undefined'
-      ? {}
-      : validStockQuotes(loadJSON<unknown>(STORAGE_KEYS.lastStockQuotes, {})),
-  );
-  const [okxPrices, setOkxPrices] = useState<Record<string, TickerPrice>>({});
+): { store: WatchlistQuotesStore; refreshStockQuote: (ticker: string) => void } {
+  const [store] = useState<QuotesStoreInternal>(createQuotesStore);
   const [okxWsStatus, setOkxWsStatus] = useState<'connecting' | 'live' | 'reconnecting' | 'closed'>('connecting');
   const [okxHasTick, setOkxHasTick] = useState(false);
+  const okxHasTickRef = useRef(false);
+  const markOkxTick = useCallback(() => {
+    if (!okxHasTickRef.current) {
+      okxHasTickRef.current = true;
+      setOkxHasTick(true);
+    }
+  }, []);
   const binanceSocket = useRef<BinanceTickerSocket | null>(null);
   const okxSocket = useRef<OkxPublicSocket | null>(null);
   const okxSubscriptions = useRef<string[]>([]);
@@ -67,11 +175,11 @@ export function useWatchlistQuotes(
         if (!res.ok) return;
         const json = (await res.json()) as { tickers?: Array<{ symbol: string; lastPrice: number; priceChangePercent: number }> };
         if (cancelled || !Array.isArray(json.tickers)) return;
-        setPrices((prev) => {
-          const next: Record<string, TickerPrice> = {};
-          for (const symbol of symbols) if (prev[symbol]) next[symbol] = prev[symbol];
-          for (const ticker of json.tickers ?? []) next[ticker.symbol] = { price: ticker.lastPrice, change: ticker.priceChangePercent };
-          return next;
+        store.update((prev) => {
+          const prices: Record<string, TickerPrice> = {};
+          for (const symbol of symbols) if (prev.prices[symbol]) prices[symbol] = prev.prices[symbol];
+          for (const ticker of json.tickers ?? []) prices[ticker.symbol] = { price: ticker.lastPrice, change: ticker.priceChangePercent };
+          return { ...prev, prices };
         });
       } catch { /* Keep last-known values and retry on the next fallback poll. */ }
     };
@@ -83,15 +191,12 @@ export function useWatchlistQuotes(
       startFallback();
       socket.connect((ticks) => {
         gotTick = true; stopFallback();
-        setPrices((prev) => {
-          const next = { ...prev };
-          for (const tick of ticks) next[tick.symbol] = { price: tick.price, change: tick.change };
-          return next;
-        });
+        store.queuePrices(ticks);
       }, (status) => { if (cancelled) return; if (status === 'reconnecting' || status === 'closed') { gotTick = false; startFallback(); } });
       socket.setSymbols(symbols);
     }
     return () => { cancelled = true; stopFallback(); socket.disconnect(); binanceSocket.current = null; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbols.join(',')]);
 
   useEffect(() => {
@@ -101,7 +206,10 @@ export function useWatchlistQuotes(
     socket.connect((status) => {
       if (cancelled) return;
       setOkxWsStatus(status);
-      if (status === 'reconnecting' || status === 'closed') setOkxHasTick(false);
+      if (status === 'reconnecting' || status === 'closed') {
+        okxHasTickRef.current = false;
+        setOkxHasTick(false);
+      }
     });
     return () => { cancelled = true; socket.disconnect(); okxSocket.current = null; okxSubscriptions.current = []; };
   }, []);
@@ -113,15 +221,19 @@ export function useWatchlistQuotes(
     const added = next.filter((id) => !previous.includes(id));
     if (removed.length) okxSocket.current?.unsubscribeTickers(removed);
     if (added.length) okxSocket.current?.subscribeTickers(added, (tick) => {
-      setOkxHasTick(true);
+      markOkxTick();
       const symbol = okxSymbols.find((s) => toOkxInstId(s) === tick.instId);
-      if (symbol) setOkxPrices((prev) => ({ ...prev, [symbol]: { price: tick.price, change: tick.changePct } }));
+      if (symbol) store.queueOkxPrice(symbol, tick.price, tick.changePct);
     });
     okxSubscriptions.current = next;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [okxSymbols.join(',')]);
 
   useEffect(() => {
-    if (!okxSymbols.length) { queueMicrotask(() => setOkxPrices({})); return; }
+    if (!okxSymbols.length) {
+      queueMicrotask(() => store.update((prev) => ({ ...prev, okxPrices: {} })));
+      return;
+    }
     let cancelled = false;
     let timer: ReturnType<typeof setInterval> | null = null;
     const load = async () => {
@@ -130,11 +242,11 @@ export function useWatchlistQuotes(
         if (!res.ok) return;
         const json = (await res.json()) as { quotes?: Array<{ symbol: string; price: number; changePct: number | null }> };
         if (cancelled || !Array.isArray(json.quotes)) return;
-        setOkxPrices((prev) => {
-          const next: Record<string, TickerPrice> = {};
-          for (const symbol of okxSymbols) if (prev[symbol]) next[symbol] = prev[symbol];
-          for (const quote of json.quotes ?? []) if (quote.changePct !== null) next[quote.symbol] = { price: quote.price, change: quote.changePct };
-          return next;
+        store.update((prev) => {
+          const okxPrices: Record<string, TickerPrice> = {};
+          for (const symbol of okxSymbols) if (prev.okxPrices[symbol]) okxPrices[symbol] = prev.okxPrices[symbol];
+          for (const quote of json.quotes ?? []) if (quote.changePct !== null) okxPrices[quote.symbol] = { price: quote.price, change: quote.changePct };
+          return { ...prev, okxPrices };
         });
       } catch { /* REST fallback retries; current quotes remain available. */ }
     };
@@ -145,15 +257,15 @@ export function useWatchlistQuotes(
     // proves the feed is flowing and stops fallback polling for this set.
     const instIds = okxSymbols.map(toOkxInstId).filter((v): v is string => v !== null);
     okxSocket.current?.subscribeTickers(instIds, (tick) => {
-      setOkxHasTick(true);
+      markOkxTick();
       if (timer !== null) clearInterval(timer);
       timer = null;
       const symbol = okxSymbols.find((s) => toOkxInstId(s) === tick.instId);
-      if (symbol) setOkxPrices((prev) => ({ ...prev, [symbol]: { price: tick.price, change: tick.changePct } }));
+      if (symbol) store.queueOkxPrice(symbol, tick.price, tick.changePct);
     });
     return () => { cancelled = true; if (timer !== null) clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [okxSymbols.join(','), okxWsStatus, okxHasTick]);
-
 
   const refreshStockQuote = useCallback((ticker: string) => {
     const clean = ticker.trim().toUpperCase();
@@ -163,20 +275,28 @@ export function useWatchlistQuotes(
       .then((json) => {
         const quote = json?.quotes?.find((item) => item.symbol === clean);
         if (!quote) return;
-        setStockQuotes((prev) => {
-          const next = { ...prev, [clean]: { price: quote.price, change: quote.change, changePct: quote.changePct } };
-          saveJSON(STORAGE_KEYS.lastStockQuotes, next);
-          return next;
-        });
+        store.update((prev) => ({
+          ...prev,
+          stockQuotes: {
+            ...prev.stockQuotes,
+            [clean]: { price: quote.price, change: quote.change, changePct: quote.changePct },
+          },
+        }));
       })
       .catch(() => { /* Keep the last-known quote. */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     let cancelled = false;
     const cached = validStockQuotes(loadJSON<unknown>(STORAGE_KEYS.lastStockQuotes, {}));
     queueMicrotask(() => {
-      if (!cancelled) setStockQuotes((prev) => ({ ...cached, ...prev }));
+      if (!cancelled) {
+        store.update((prev) => ({
+          ...prev,
+          stockQuotes: { ...cached, ...prev.stockQuotes },
+        }));
+      }
     });
     const fillMissing = async () => {
       const missing = stockSymbols.filter((ticker) => cached[ticker] === undefined);
@@ -186,29 +306,26 @@ export function useWatchlistQuotes(
         if (!res.ok) return;
         const json = (await res.json()) as { quotes?: Array<StockQuote & { symbol: string }> };
         if (cancelled || !Array.isArray(json.quotes)) return;
-        setStockQuotes((prev) => {
-          const next = { ...prev };
-          for (const quote of json.quotes ?? []) next[quote.symbol] = { price: quote.price, change: quote.change, changePct: quote.changePct };
-          return next;
+        store.update((prev) => {
+          const stockQuotes = { ...prev.stockQuotes };
+          for (const quote of json.quotes ?? []) stockQuotes[quote.symbol] = { price: quote.price, change: quote.change, changePct: quote.changePct };
+          return { ...prev, stockQuotes };
         });
       } catch { /* Cached quotes remain available; a row tap refreshes. */ }
     };
     void fillMissing();
     return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stockSymbols]);
 
   useEffect(() => {
-    queueMicrotask(() => setStockQuotes((prev) => {
-      const next: Record<string, StockQuote> = {};
-      for (const ticker of stockSymbols) if (prev[ticker] !== undefined) next[ticker] = prev[ticker];
-      return next;
+    queueMicrotask(() => store.update((prev) => {
+      const stockQuotes: Record<string, StockQuote> = {};
+      for (const ticker of stockSymbols) if (prev.stockQuotes[ticker] !== undefined) stockQuotes[ticker] = prev.stockQuotes[ticker];
+      return { ...prev, stockQuotes };
     }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stockSymbols]);
 
-  useEffect(() => {
-    if (Object.keys(stockQuotes).length === 0) return;
-    saveJSON(STORAGE_KEYS.lastStockQuotes, stockQuotes);
-  }, [stockQuotes]);
-
-  return { prices, stockQuotes, okxPrices, refreshStockQuote };
+  return { store, refreshStockQuote };
 }

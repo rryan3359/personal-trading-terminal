@@ -19,8 +19,9 @@
  * CandleCountdown.tsx is now unreferenced; do not re-add the
  * countdown without Ryan.
  */
-import { memo, useEffect, useState } from 'react';
-import type { Chart, KLineData } from 'klinecharts';
+import { memo, useEffect, useState, useSyncExternalStore } from 'react';
+import type { Chart } from 'klinecharts';
+import { legendLiveStore } from '@/lib/legend-live-store';
 import type { Interval, DataSourceId } from '@/lib/types';
 import { INTERVAL_LABELS } from '@/lib/types';
 import { formatPrice } from '@/lib/format';
@@ -45,8 +46,6 @@ interface ChartLegendProps {
   source: DataSourceId;
   /** Indicator names currently enabled, e.g. ["MA", "VOL"]. */
   indicators: string[];
-  /** Last loaded / live candle (legend fallback when not hovering). */
-  lastKline: KLineData | null;
   loadError: string | null;
   /** Stable accessor for the chart instance (reads Chart's own ref
    * inside the callback, never a ref read during Legend's render). */
@@ -67,7 +66,6 @@ interface ChartLegendProps {
    * survives if Ryan wants the status back.
    */
   connectionStatus?: BinanceSocketStatus;
-  lastTickAt?: number | null;
   okxTransport?: 'ws' | 'rest' | null;
   /**
    * Bumps whenever the indicators effect (re)creates indicators, so
@@ -95,15 +93,21 @@ const ChartLegend = memo(function ChartLegend({
   interval,
   source,
   indicators,
-  lastKline,
   loadError,
   getChart,
   subscribeHover,
   upColor = '#26a69a',
   downColor = '#ef5350',
   labelColor = '#787b86',
-  lastTickAt = null,
 }: ChartLegendProps) {
+  // Live candle + last-tick clock from the external store: tick
+  // updates re-render only this legend, never Chart/page
+  // (2026-12-12 drawing-lag round 2).
+  const { lastKline, lastTickAt } = useSyncExternalStore(
+    legendLiveStore.subscribe,
+    legendLiveStore.getSnapshot,
+    legendLiveStore.getServerSnapshot,
+  );
   // Hover starts empty: no crosshair event can precede this mount,
   // and symbol switches clear it through the subscription below.
   const [hover, setHover] = useState<HoverTarget>({

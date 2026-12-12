@@ -22,10 +22,10 @@
 
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { SymbolInfo } from '@/lib/symbols';
 import type { DataSourceId } from '@/lib/types';
-import type { WatchlistQuotes } from '@/lib/watchlist-quotes';
+import type { WatchlistQuotesStore } from '@/lib/watchlist-quotes';
 import {
   GROUP_LABELS,
   isStockRowActive,
@@ -44,9 +44,9 @@ import {
 } from '@/lib/watchlists';
 
 export interface MobileWatchlistPageProps {
-  prices: WatchlistQuotes['prices'];
-  stockQuotes: WatchlistQuotes['stockQuotes'];
-  okxPrices: WatchlistQuotes['okxPrices'];
+  /** Quote store (lib/watchlist-quotes.ts): subscribed here so tick
+   *  updates re-render only this page, never the chart tree. */
+  quotesStore: WatchlistQuotesStore;
   lists: WatchlistList[];
   activeList: WatchlistList;
   activeSymbol: string;
@@ -104,9 +104,7 @@ interface DragState {
 }
 
 export default function MobileWatchlistPage({
-  prices,
-  stockQuotes,
-  okxPrices,
+  quotesStore,
   lists,
   activeList,
   activeSymbol,
@@ -129,6 +127,11 @@ export default function MobileWatchlistPage({
   onCategoryChange,
   leaving = false,
 }: MobileWatchlistPageProps) {
+  const { prices, stockQuotes, okxPrices } = useSyncExternalStore(
+    quotesStore.subscribe,
+    quotesStore.getSnapshot,
+    quotesStore.getServerSnapshot,
+  );
   const split = useMemo(
     () => splitEntries(activeList.entries),
     [activeList.entries],

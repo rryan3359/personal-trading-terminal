@@ -60,6 +60,7 @@ import ChartContextMenu, {
   type ContextMenuItem,
 } from '@/components/ChartContextMenu';
 import ChartLegend from '@/components/ChartLegend';
+import { legendLiveStore } from '@/lib/legend-live-store';
 import ReplayBar, { IDLE_REPLAY } from '@/components/ReplayBar';
 import DrawingSelectionToolbar, {
   BarGearIcon,
@@ -313,21 +314,13 @@ export interface ChartProps {
    */
   onOkxTransport?: (transport: 'ws' | 'rest' | null) => void;
   /**
-   * Called when a live tick arrives (throttled to at most once per
-   * second inside Chart): the page shows it as the last-tick time
-   * in the legend (next to the symbol). Never called while the
-   * socket is down.
-   */
-  onLastTick?: (atMs: number) => void;
-  /**
    * Live-feed status for the legend (2026-12-11, Ryan): moved here
-   * from the deleted status bar. Chart already reports these to
-   * the page through onConnectionStatus / onLastTick /
-   * onOkxTransport; the page passes the same values back in so the
-   * legend can render them next to the symbol name.
+   * from the deleted status bar. The last-tick clock and last
+   * candle no longer round-trip through page/Chart state — the
+   * engine writes them to lib/legend-live-store.ts and only the
+   * legend subscribes (2026-12-12 drawing-lag round 2).
    */
   connectionStatus?: BinanceSocketStatus;
-  lastTickAt?: number | null;
   okxTransport?: 'ws' | 'rest' | null;
   /** Keep the tool armed after each drawing (double-click / Shift-click). */
   continuousDraw?: boolean;
@@ -474,10 +467,8 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
     chartActionsSlotRef,
     onResetView,
     onConnectionStatus,
-    onLastTick,
     onOkxTransport,
     connectionStatus,
-    lastTickAt,
     okxTransport,
     continuousDraw = false,
     onHistoryChange,
@@ -516,7 +507,6 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   const onToggleHideAllRef = useRef(onToggleHideAll);
   const globalDrawingRef = useRef(globalDrawing);
   const onConnectionStatusRef = useRef(onConnectionStatus);
-  const onLastTickRef = useRef(onLastTick);
   const onOkxTransportRef = useRef(onOkxTransport);
   const activeToolRef = useRef(activeTool);
   const continuousDrawRef = useRef(continuousDraw);
@@ -551,7 +541,6 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
   onToggleHideAllRef.current = onToggleHideAll;
   globalDrawingRef.current = globalDrawing;
   onConnectionStatusRef.current = onConnectionStatus;
-  onLastTickRef.current = onLastTick;
   onOkxTransportRef.current = onOkxTransport;
   activeToolRef.current = activeTool;
   continuousDrawRef.current = continuousDraw;
@@ -833,12 +822,11 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
    * cleared by the next verified successful persist.
    */
   const [saveWarning, setSaveWarning] = useState<string | null>(null);
-  /** Last loaded / live candle, shown in the top-left legend overlay. */
-  const [lastKline, setLastKline] = useState<KLineData | null>(null);
-  /** Ref mirror so the once-created context-menu controller (Step 4)
-   *  always reads the latest candle for its price/time fallback. */
+  /** Last loaded / live candle: written to the legend store (only
+   *  ChartLegend re-renders per tick) and mirrored in this ref so
+   *  the once-created context-menu controller (Step 4) always reads
+   *  the latest candle for its price/time fallback. */
   const lastKlineRef = useRef<KLineData | null>(null);
-  lastKlineRef.current = lastKline;
   /**
    * Crosshair hover state (Phase 3 Step 1): owned by the
    * CrosshairController in lib/chart-crosshair.ts (origin: Phase 1
@@ -1415,11 +1403,14 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       initialAppearance: appearance,
       initialTheme: theme,
       crosshair,
-      onLastTick: (atMs) => onLastTickRef.current?.(atMs),
+      onLastTick: (atMs) => legendLiveStore.setLastTickAt(atMs),
       onConnectionStatus: (status) => onConnectionStatusRef.current?.(status),
       onOkxTransport: (t) => onOkxTransportRef.current?.(t),
       onLoadError: setLoadError,
-      onLastKline: setLastKline,
+      onLastKline: (kline) => {
+        lastKlineRef.current = kline;
+        legendLiveStore.setLastKline(kline);
+      },
       onReplayState: (s) => {
         setReplay(s);
         onReplayStateChangeRef.current?.(s);
@@ -3605,7 +3596,6 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         interval={interval}
         source={source}
         indicators={indicators}
-        lastKline={lastKline}
         loadError={loadError}
         getChart={getChart}
         subscribeHover={crosshair.subscribe}
@@ -3614,7 +3604,6 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         labelColor={appearance.axisTextColor}
         indicatorTick={indicatorTick}
         connectionStatus={connectionStatus}
-        lastTickAt={lastTickAt}
         okxTransport={okxTransport}
       />
       {/* K-line replay controls (bottom centre while picking /

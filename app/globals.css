@@ -258,3 +258,23 @@ body {
 [data-resize-cursor='nesw-resize'] [data-testid='chart-container'] * {
   cursor: nesw-resize !important;
 }
+
+/* Mobile backdrop-blur cost (2026-12-12 drawing-lag round 2):
+   backdrop-blur-xl is blur(24px) and every frosted surface over
+   the chart (floating drawing bar, selection toolbar, hint bar,
+   capsules, off-screen watchlist drawer) re-blurs the canvas
+   behind it on every drag frame. Measured headless 6x throttle,
+   one rectangle, ticks on: blur off = 53-55 FPS vs 17-20 FPS
+   with blur(24px). iOS GPU blur is cheaper than headless
+   software raster but still per-frame over a redrawn canvas.
+   Cap the radius on phones; the frosted look stays, the
+   per-frame cost drops. Desktop keeps blur(24px). */
+@media (max-width: 767px) {
+  .backdrop-blur-xl,
+  .max-md\:backdrop-blur-xl {
+    --tw-backdrop-blur: blur(8px);
+  }
+  .backdrop-blur {
+    --tw-backdrop-blur: blur(4px);
+  }
+}

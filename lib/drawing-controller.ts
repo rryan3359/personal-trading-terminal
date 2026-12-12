@@ -2481,7 +2481,10 @@ export function createDrawingController(
           }
         : {}),
       mode: currentOverlayMode(),
-      needDefaultYAxisFigure: priceLabel,
+      // Rectangle axis labels are custom figures (chart-theme.ts);
+      // the library default would draw one label per stored point
+      // (six, stacked). ext.priceLabel gates the custom figure.
+      needDefaultYAxisFigure: saved.name === 'rectangle' ? false : priceLabel,
       // simpleTag's built-in template has no point figure (OverlayImp
       // default false) and the text annotation's template turns it off
       // for companions — both need one as standalone drawings, or they
@@ -4942,7 +4945,7 @@ export function createDrawingController(
       ),
       lock: next.lock,
       visible: next.visible,
-      needDefaultYAxisFigure: next.priceLabel,
+      needDefaultYAxisFigure: next.name === 'rectangle' ? false : next.priceLabel,
       extendData: ext,
       zLevel: next.zLevel,
       fixedZLevel: true,
@@ -6228,7 +6231,7 @@ export function createDrawingController(
         styles,
         lock: draft.lock,
         visible: draft.visible,
-        needDefaultYAxisFigure: draft.priceLabel,
+        needDefaultYAxisFigure: o.name === 'rectangle' ? false : draft.priceLabel,
         extendData: ext,
         zLevel: o.zLevel ?? 0,
         fixedZLevel: true,

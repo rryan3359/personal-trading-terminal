@@ -48,6 +48,7 @@ import Toolbar from '@/components/Toolbar';
 import DrawingBar from '@/components/DrawingBar';
 import Watchlist, { normalizeStockTicker } from '@/components/Watchlist';
 import { useWatchlistQuotes } from '@/lib/watchlist-quotes';
+import { startBuildVersionGuard } from '@/lib/build-version';
 import RangeBar from '@/components/RangeBar';
 import PeakLogo from '@/components/PeakLogo';
 import ChartAppearanceDialog from '@/components/ChartAppearanceDialog';
@@ -197,7 +198,7 @@ export default function Home() {
   const quoteSymbols = useMemo(() => [...new Set([...watchlist, ...activeEntries.crypto].filter((entry) => entry.source === 'binance').map((entry) => entry.symbol))], [watchlist, activeEntries]);
   const quoteStocks = useMemo(() => [...new Set([...stockWatchlist, ...activeEntries.stocks])], [stockWatchlist, activeEntries]);
   const quoteOkxSymbols = useMemo(() => [...new Set([...watchlist, ...activeEntries.crypto].filter((entry) => entry.source === 'okx').map((entry) => entry.symbol))], [watchlist, activeEntries]);
-  const { prices, stockQuotes, okxPrices, refreshStockQuote } = useWatchlistQuotes(quoteSymbols, quoteStocks, quoteOkxSymbols);
+  const { store: quotesStore, refreshStockQuote } = useWatchlistQuotes(quoteSymbols, quoteStocks, quoteOkxSymbols);
   /** Mobile watchlist category filter (2026-12-05, Ryan: the chart
    *  symbol swipe stays inside the category the pill row is on).
    *  Owned by the page so the bottom capsule's swipe can use it;
@@ -304,8 +305,6 @@ export default function Home() {
   /** OKX chart transport for the legend label ('ws' / 'rest' /
    *  null). Reported by the chart engine's OKX branch. */
   const [okxTransport, setOkxTransport] = useState<'ws' | 'rest' | null>(null);
-  /** Wall-clock ms of the last live tick (legend), or null yet. */
-  const [lastTickAt, setLastTickAt] = useState<number | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [mobileWatchlistOpen, setMobileWatchlistOpen] = useState(false);
   /** Mobile tab: watchlist (home) / chart / menu. NOT persisted —
@@ -372,6 +371,11 @@ export default function Home() {
     router.replace('/login');
     router.refresh();
   }, [router]);
+
+  // Stale-JS guard: a home-screen / suspended page resumed from
+  // memory keeps its old bundle across deploys; reload once when
+  // the server build differs (lib/build-version.ts).
+  useEffect(() => startBuildVersionGuard(), []);
 
   // Load persisted state once on the client (localStorage is not available
   // during server rendering).
@@ -1324,10 +1328,8 @@ export default function Home() {
               chartActionsSlotRef={chartActionsSlotRef}
               onResetView={() => setActiveRange('1M')}
               onConnectionStatus={setConnectionStatus}
-              onLastTick={setLastTickAt}
               onOkxTransport={setOkxTransport}
               connectionStatus={connectionStatus}
-              lastTickAt={lastTickAt}
               okxTransport={okxTransport}
               continuousDraw={drawContinuous || keepDrawing}
               onHistoryChange={handleHistoryChange}
@@ -1416,9 +1418,7 @@ export default function Home() {
               whole bar goes rather than an empty strip. */}
         </main>
         <Watchlist
-          prices={prices}
-          stockQuotes={stockQuotes}
-          okxPrices={okxPrices}
+          quotesStore={quotesStore}
           cryptoEntries={watchlist}
           activeSymbol={symbol}
           symbolList={symbolList}
@@ -1450,9 +1450,7 @@ export default function Home() {
           Desktop never renders this (the page root is md:hidden). */}
       {mobileTab === 'watchlist' && (
         <MobileWatchlistPage
-          prices={prices}
-          stockQuotes={stockQuotes}
-          okxPrices={okxPrices}
+          quotesStore={quotesStore}
           lists={watchlists.lists}
           activeList={activeWatchlist}
           activeSymbol={symbol}
@@ -1594,8 +1592,7 @@ export default function Home() {
               source={source}
               interval={interval}
               symbolList={symbolList}
-              cryptoTick={prices[symbol]}
-              stockQuote={stockQuotes[symbol]}
+              quotesStore={quotesStore}
               onTap={() => switchMobileTab('chart')}
             />
           </div>

@@ -20,13 +20,12 @@
 
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import CryptoIcon from '@/components/CryptoIcon';
 import { baseAssetOf } from '@/lib/crypto-icons';
 import { iconColorFor } from '@/lib/watchlist-ui';
 import { formatPrice } from '@/lib/format';
-import type { StockQuote } from '@/lib/stock-tickers';
-import type { TickerPrice } from '@/lib/watchlist-quotes';
+import type { WatchlistQuotesStore } from '@/lib/watchlist-quotes';
 import type { SymbolInfo } from '@/lib/symbols';
 import type { DataSourceId, Interval } from '@/lib/types';
 
@@ -51,18 +50,25 @@ export default function MobileMiniQuoteBar({
   source,
   interval,
   symbolList,
-  cryptoTick,
-  stockQuote,
+  quotesStore,
   onTap,
 }: {
   symbol: string;
   source: DataSourceId;
   interval: Interval;
   symbolList: SymbolInfo[] | null;
-  cryptoTick: TickerPrice | undefined;
-  stockQuote: StockQuote | undefined;
+  /** Quote store: subscribed here so ticks re-render only this
+   *  bar, never the page (2026-12-12 drawing-lag round 2). */
+  quotesStore: WatchlistQuotesStore;
   onTap: () => void;
 }) {
+  const quotes = useSyncExternalStore(
+    quotesStore.subscribe,
+    quotesStore.getSnapshot,
+    quotesStore.getServerSnapshot,
+  );
+  const cryptoTick = quotes.prices[symbol];
+  const stockQuote = quotes.stockQuotes[symbol];
   const [closes, setCloses] = useState<number[]>([]);
 
   // Sparkline: last ~30 closes of the current interval.

@@ -13,7 +13,7 @@
 
 'use client';
 
-import type { CSSProperties, ReactNode, Ref } from 'react';
+import { memo, type CSSProperties, type ReactNode, type Ref } from 'react';
 import type { SymbolInfo } from '@/lib/symbols';
 import { formatPrice } from '@/lib/format';
 import CryptoIcon from '@/components/CryptoIcon';
@@ -66,7 +66,7 @@ interface RowExtras {
   rowRef?: Ref<HTMLDivElement>;
 }
 
-export function WatchlistCryptoRow({
+export const WatchlistCryptoRow = memo(function WatchlistCryptoRow({
   symbol,
   active,
   tick,
@@ -158,9 +158,9 @@ export function WatchlistCryptoRow({
       </button>
     </div>
   );
-}
+});
 
-export function WatchlistStockRow({
+export const WatchlistStockRow = memo(function WatchlistStockRow({
   ticker,
   active,
   quote,
@@ -245,7 +245,7 @@ export function WatchlistStockRow({
       </button>
     </div>
   );
-}
+});
 
 /** Column headers (fig 1): 商品 / 最新價 / 漲跌%. */
 export function WatchlistColumnHeader() {

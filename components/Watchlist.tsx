@@ -37,13 +37,13 @@
  * the restyle covers both.
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import type { SymbolInfo } from '@/lib/symbols';
 import {
   classifyTicker,
   type StockGroup,
 } from '@/lib/stock-tickers';
-import type { WatchlistQuotes } from '@/lib/watchlist-quotes';
+import type { WatchlistQuotesStore } from '@/lib/watchlist-quotes';
 import type { WatchlistEntry } from '@/lib/watchlists';
 import {
   GROUP_LABELS,
@@ -59,9 +59,9 @@ import type { DataSourceId } from '@/lib/types';
 export { normalizeStockTicker } from '@/lib/stock-tickers';
 
 export interface WatchlistProps {
-  prices: WatchlistQuotes['prices'];
-  stockQuotes: WatchlistQuotes['stockQuotes'];
-  okxPrices: WatchlistQuotes['okxPrices'];
+  /** Quote store (lib/watchlist-quotes.ts): subscribed here so tick
+   *  updates re-render only this panel, never the page/Chart. */
+  quotesStore: WatchlistQuotesStore;
   /** Crypto entries (Binance + OKX, in list order, source included
    *  so the same symbol on both exchanges stays distinct). */
   cryptoEntries: WatchlistEntry[];
@@ -97,9 +97,7 @@ export interface WatchlistProps {
 
 export default function Watchlist({
   cryptoEntries,
-  prices,
-  stockQuotes,
-  okxPrices,
+  quotesStore,
   activeSymbol,
   onSelect,
   onAdd,
@@ -117,6 +115,11 @@ export default function Watchlist({
   category,
   onCategoryChange,
 }: WatchlistProps) {
+  const { prices, stockQuotes, okxPrices } = useSyncExternalStore(
+    quotesStore.subscribe,
+    quotesStore.getSnapshot,
+    quotesStore.getServerSnapshot,
+  );
   const [dialogOpen, setDialogOpen] = useState(false);
   const binanceSymbols = useMemo(() => cryptoEntries.filter((entry) => entry.source === 'binance').map((entry) => entry.symbol), [cryptoEntries]);
   const okxSymbols = useMemo(() => cryptoEntries.filter((entry) => entry.source === 'okx').map((entry) => entry.symbol), [cryptoEntries]);

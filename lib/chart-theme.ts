@@ -403,6 +403,31 @@ export function registerCrossLineOverlay(): void {
  * rectMiddleLine (default false), text (OverlayText-like, rendered
  * as an in-box label).
  */
+/**
+ * Whether the rectangle's axis labels should draw: the same rule
+ * the library defaults used (only for the clicked/selected
+ * overlay), via the controller's selected-id mirror plus the
+ * library click info as a fallback. Guarded like lineStatsVisible.
+ */
+function rectangleAxisLabelsVisible(
+  chart: Chart,
+  overlay: Overlay,
+): boolean {
+  if (selectedOverlayIdForPoints === overlay.id) return true;
+  try {
+    const store = (
+      chart as unknown as {
+        getChartStore?: () => {
+          getClickOverlayInfo?: () => { overlay?: { id?: string } | null };
+        };
+      }
+    ).getChartStore?.();
+    return store?.getClickOverlayInfo?.()?.overlay?.id === overlay.id;
+  } catch {
+    return false;
+  }
+}
+
 export function registerRectangleOverlay(): void {
   if (rectangleRegistered) return;
   rectangleRegistered = true;
@@ -413,8 +438,95 @@ export function registerRectangleOverlay(): void {
     onRightClick: preventOverlayRightClickDelete,
     totalStep: 3,
     needDefaultPointFigure: false,
-    needDefaultXAxisFigure: true,
-    needDefaultYAxisFigure: true,
+    // Axis labels are custom (below), NOT the library defaults: the
+    // default figures draw one label per stored point, and a
+    // rectangle stores six points (2 corners + 4 edge midpoints),
+    // so the price axis showed up to six stacked blue labels at
+    // three heights and the time axis six garbled dates at three
+    // x positions (Ryan's video 2026-12-12 23:33). The custom
+    // figures draw only the two edge prices / two edge dates.
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createYAxisFigures: ({ chart, overlay, coordinates, bounding, yAxis }) => {
+      const ext = (overlay.extendData ?? {}) as Record<string, unknown>;
+      if (ext.priceLabel === false) return [];
+      if (!rectangleAxisLabelsVisible(chart, overlay)) return [];
+      const values = overlay.points
+        .map((pt) => pt.value)
+        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+      if (values.length < 2 || coordinates.length < 2) return [];
+      const topValue = Math.max(...values);
+      const bottomValue = Math.min(...values);
+      const ys = coordinates.map((c) => c.y);
+      const topY = Math.min(...ys);
+      const bottomY = Math.max(...ys);
+      const isFromZero = yAxis?.isFromZero() ?? false;
+      const align = isFromZero ? 'left' : 'right';
+      const x = isFromZero ? 0 : bounding.width;
+      const precision = chart.getSymbol()?.pricePrecision ?? 2;
+      const fmt = (v: number) =>
+        v.toLocaleString('en-US', {
+          minimumFractionDigits: precision,
+          maximumFractionDigits: precision,
+        });
+      const figures: Array<Record<string, unknown>> = [
+        {
+          type: 'rect',
+          attrs: { x: 0, y: topY, width: bounding.width, height: bottomY - topY },
+          ignoreEvent: true,
+        },
+        {
+          type: 'text',
+          attrs: { x, y: topY, text: fmt(topValue), align, baseline: 'middle' },
+          ignoreEvent: true,
+        },
+      ];
+      if (bottomY - topY > 1) {
+        figures.push({
+          type: 'text',
+          attrs: { x, y: bottomY, text: fmt(bottomValue), align, baseline: 'middle' },
+          ignoreEvent: true,
+        });
+      }
+      return figures as never;
+    },
+    createXAxisFigures: ({ chart, overlay, coordinates, bounding }) => {
+      if (!rectangleAxisLabelsVisible(chart, overlay)) return [];
+      const stamps = overlay.points
+        .map((pt) => pt.timestamp)
+        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+      if (stamps.length < 2 || coordinates.length < 2) return [];
+      const leftTs = Math.min(...stamps);
+      const rightTs = Math.max(...stamps);
+      const xs = coordinates.map((c) => c.x);
+      const leftX = Math.min(...xs);
+      const rightX = Math.max(...xs);
+      const fmt = (ts: number) => {
+        const d = new Date(ts);
+        const pad = (n: number) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      };
+      const figures: Array<Record<string, unknown>> = [
+        {
+          type: 'rect',
+          attrs: { x: leftX, y: 0, width: rightX - leftX, height: bounding.height },
+          ignoreEvent: true,
+        },
+        {
+          type: 'text',
+          attrs: { x: leftX, y: 0, text: fmt(leftTs), align: 'center' },
+          ignoreEvent: true,
+        },
+      ];
+      if (rightX - leftX > 1) {
+        figures.push({
+          type: 'text',
+          attrs: { x: rightX, y: 0, text: fmt(rightTs), align: 'center' },
+          ignoreEvent: true,
+        });
+      }
+      return figures as never;
+    },
     createPointFigures: ({ chart, coordinates, bounding, overlay }) => {
       // ---- Same-frame draft coordinates. `coordinates` is computed
       // by the library BEFORE this callback runs, so the write-backs
