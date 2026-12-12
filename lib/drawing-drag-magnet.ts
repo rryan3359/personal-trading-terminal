@@ -52,6 +52,21 @@
  *   the magnet when first drawn; dragging them afterward had no
  *   magnet effect — body drags were magnet-free by the old spec).
  *
+ * Sticky target (2026-12-12 follow-up, Ryan's video after the
+ * body-drag fix: "still the same"): re-picking the nearest OHLC
+ * every frame gives no dwell — with ~500 loaded candles the
+ * nearest OHLC to any raw value is only a few price units away,
+ * so the snapped value tracks the cursor almost 1:1 and the
+ * magnet is invisible, unlike drawing (library strong snap to
+ * the cursor candle's OHLC sticks to a visible level). Every
+ * drag path therefore carries a StickyMagnet state for the
+ * duration of one drag: once engaged on an OHLC, that OHLC
+ * stays the target while the cursor remains within 24px of it;
+ * only when the cursor leaves that zone is a new nearest OHLC
+ * picked (and then stuck to in turn). The dragged point visibly
+ * dwells on each level, then steps to the next — the same feel
+ * as the draw snap.
+ *
  * Draws use the library's own strong snap (overlay mode
  * 'strong_magnet' while the magnet is on): a point being placed
  * wants a hard snap to the cursor candle's OHLC. The draw path
@@ -219,6 +234,61 @@ export function dragMagnetEngaged(
   return target.distPx <= MAGNET_SNAP_PX;
 }
 
+/**
+ * Per-drag sticky magnet state (2026-12-12 follow-up): the OHLC
+ * the current drag is stuck to, or null when not engaged. One
+ * instance per drag (control gate / body-drag record / position
+ * session); discarded at move end.
+ */
+export interface StickyMagnet {
+  ohlc: number | null;
+}
+
+export function createStickyMagnet(): StickyMagnet {
+  return { ohlc: null };
+}
+
+/**
+ * Sticky snap value for a raw cursor (pane coords): if the drag
+ * is already stuck to an OHLC and the cursor is still within
+ * MAGNET_SNAP_PX of it, keep returning that OHLC (the dwell);
+ * otherwise pick the nearest OHLC across all loaded candles
+ * under the same 24px gate and stick to it. Outside the gate
+ * the raw value is returned and the stick is cleared. Null
+ * when the cursor does not convert to a value/timestamp.
+ */
+export function stickyMagnetValue(
+  chart: Chart,
+  x: number,
+  y: number,
+  state: StickyMagnet,
+): number | null {
+  const raw = chart.convertFromPixel([{ x, y }]);
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (
+    typeof first?.value !== 'number' ||
+    typeof first?.timestamp !== 'number'
+  ) {
+    return null;
+  }
+  if (state.ohlc !== null) {
+    const px = chart.convertToPixel([
+      { timestamp: first.timestamp, value: state.ohlc },
+    ]);
+    const p = Array.isArray(px) ? px[0] : px;
+    if (typeof p?.y === 'number' && Math.abs(p.y - y) <= MAGNET_SNAP_PX) {
+      return state.ohlc;
+    }
+    state.ohlc = null;
+  }
+  const target = nearestOhlcToValue(chart, first.value, y, first.timestamp);
+  if (target !== null && dragMagnetEngaged(target)) {
+    state.ohlc = target.ohlc;
+    return target.ohlc;
+  }
+  return first.value;
+}
+
 export interface DragMagnetGate {
   id: string;
   engaged: boolean;
@@ -245,6 +315,8 @@ export interface DragMagnetGate {
    * before onPressedMoving runs).
    */
   snappedLive: boolean;
+  /** Sticky target for this drag (2026-12-12 follow-up). */
+  sticky: StickyMagnet;
 }
 
 export function createDragMagnetGate(
@@ -252,7 +324,14 @@ export function createDragMagnetGate(
   pressX: number,
   pressY: number,
 ): DragMagnetGate {
-  return { id, engaged: false, snappedLive: false, pressX, pressY };
+  return {
+    id,
+    engaged: false,
+    snappedLive: false,
+    pressX,
+    pressY,
+    sticky: createStickyMagnet(),
+  };
 }
 
 /**
@@ -307,6 +386,7 @@ export function dragMagnetReleaseTarget(
   chart: Chart,
   x: number,
   y: number,
+  state?: StickyMagnet,
 ): DragMagnetTarget | null {
   const raw = chart.convertFromPixel([{ x, y }]);
   const first = Array.isArray(raw) ? raw[0] : raw;
@@ -315,6 +395,19 @@ export function dragMagnetReleaseTarget(
     typeof first?.timestamp !== 'number'
   ) {
     return null;
+  }
+  // Sticky target (2026-12-12 follow-up): a drag stuck to an
+  // OHLC releases on that same OHLC while the release cursor is
+  // still within the gate — re-picking the nearest would jump
+  // the final geometry off the level it dwelled on.
+  if (state !== undefined && state.ohlc !== null) {
+    const px = chart.convertToPixel([
+      { timestamp: first.timestamp, value: state.ohlc },
+    ]);
+    const p = Array.isArray(px) ? px[0] : px;
+    if (typeof p?.y === 'number' && Math.abs(p.y - y) <= MAGNET_SNAP_PX) {
+      return { ohlc: state.ohlc, distPx: Math.abs(p.y - y) };
+    }
   }
   const target = nearestOhlcToValue(chart, first.value, y, first.timestamp);
   if (target === null) return null;
@@ -374,7 +467,21 @@ export function snapDragMagnetCursor(
   chart: Chart,
   cursor: { timestamp: number; value: number },
   cursorYPx: number,
+  state?: StickyMagnet,
 ): number {
+  if (state !== undefined && state.ohlc !== null) {
+    const px = chart.convertToPixel([
+      { timestamp: cursor.timestamp, value: state.ohlc },
+    ]);
+    const p = Array.isArray(px) ? px[0] : px;
+    if (
+      typeof p?.y === 'number' &&
+      Math.abs(p.y - cursorYPx) <= MAGNET_SNAP_PX
+    ) {
+      return state.ohlc;
+    }
+    state.ohlc = null;
+  }
   const target = nearestOhlcToValue(
     chart,
     cursor.value,
@@ -382,7 +489,11 @@ export function snapDragMagnetCursor(
     cursor.timestamp,
   );
   const engaged = dragMagnetEngaged(target);
-  return engaged && target !== null ? target.ohlc : cursor.value;
+  if (engaged && target !== null) {
+    if (state !== undefined) state.ohlc = target.ohlc;
+    return target.ohlc;
+  }
+  return cursor.value;
 }
 
 /**
@@ -404,6 +515,7 @@ export function bodyDragSnapShift(
   chart: Chart,
   x: number,
   y: number,
+  state?: StickyMagnet,
 ): number {
   const raw = chart.convertFromPixel([{ x, y }]);
   const first = Array.isArray(raw) ? raw[0] : raw;
@@ -412,6 +524,10 @@ export function bodyDragSnapShift(
     typeof first?.timestamp !== 'number'
   ) {
     return 0;
+  }
+  if (state !== undefined) {
+    const value = stickyMagnetValue(chart, x, y, state);
+    return value === null ? 0 : value - first.value;
   }
   const target = nearestOhlcToValue(chart, first.value, y, first.timestamp);
   if (target === null || !dragMagnetEngaged(target)) return 0;

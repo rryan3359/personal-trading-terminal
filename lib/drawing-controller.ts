@@ -106,14 +106,16 @@ import {
 import {
   bodyDragSnapShift,
   createDragMagnetGate,
+  createStickyMagnet,
   dragMagnetEngaged,
   dragMagnetRawPressPoint,
   dragMagnetReleaseTarget,
   dragMagnetTarget,
-  nearestOhlcToValue,
   snapDragMagnetCursor,
   stepDragMagnet,
+  stickyMagnetValue,
   type DragMagnetGate,
+  type StickyMagnet,
 } from '@/lib/drawing-drag-magnet';
 import {
   POSITION_DEFAULTS,
@@ -758,7 +760,9 @@ export function createDrawingController(
    * Position body drags read the session's magnetOn instead.
    * Deleted at move end and on removal.
    */
-  const dragBodyMagnetRef: { current: Map<string, boolean> } = {
+  const dragBodyMagnetRef: {
+    current: Map<string, { on: boolean; sticky: StickyMagnet }>;
+  } = {
     current: new Map(),
   };
   /**
@@ -822,6 +826,8 @@ export function createDrawingController(
      * (2026-12-12).
      */
     magnetOn: boolean;
+    /** Sticky magnet target for this drag (2026-12-12 follow-up). */
+    sticky: StickyMagnet;
   }
   const positionDragRef: { current: PositionDragSession | null } = {
     current: null,
@@ -3122,7 +3128,10 @@ export function createDrawingController(
           !isPositionTool(saved.name) &&
           saved.name !== MEASURE_NAME
         ) {
-          dragBodyMagnetRef.current.set(e.overlay.id, magnetOn);
+          dragBodyMagnetRef.current.set(e.overlay.id, {
+            on: magnetOn,
+            sticky: createStickyMagnet(),
+          });
         }
         // Position v2: begin the drag session (rules 1-2) — snapshot
         // the points, resolve the control point from the pressed
@@ -3184,6 +3193,7 @@ export function createDrawingController(
               draftPoints: null,
               cancelled: false,
               magnetOn: deps.getMagnetMode() === 'on',
+              sticky: createStickyMagnet(),
             };
             markPositionDragStart(e.overlay.id, controlId);
           }
@@ -3409,7 +3419,12 @@ export function createDrawingController(
             // cursor value to the nearest OHLC across all loaded
             // candles within 24px. Magnet off: raw cursor.
             if (session.controlId !== 'body' && session.magnetOn) {
-              cursor.value = snapDragMagnetCursor(e.chart, cursor, e.y);
+              cursor.value = snapDragMagnetCursor(
+                e.chart,
+                cursor,
+                e.y,
+                session.sticky,
+              );
             }
             let draft = computePoints(
               session.startPoints,
@@ -3426,7 +3441,12 @@ export function createDrawingController(
             // geometry too (same one-frame property as control
             // drags). Magnet off: raw draft.
             if (session.controlId === 'body' && session.magnetOn) {
-              const shift = bodyDragSnapShift(e.chart, e.x, e.y);
+              const shift = bodyDragSnapShift(
+                e.chart,
+                e.x,
+                e.y,
+                session.sticky,
+              );
               if (shift !== 0) {
                 draft = draft.map((p) => ({
                   ...p,
@@ -3528,15 +3548,9 @@ export function createDrawingController(
                 typeof first?.value === 'number' &&
                 typeof first?.timestamp === 'number'
               ) {
-                const target = nearestOhlcToValue(
-                  e.chart,
-                  first.value,
-                  e.y,
-                  first.timestamp,
-                );
-                const engaged = dragMagnetEngaged(target);
                 const value =
-                  engaged && target !== null ? target.ohlc : first.value;
+                  stickyMagnetValue(e.chart, e.x, e.y, gate.sticky) ??
+                  first.value;
                 const snapped = live.map((p) => ({ ...p, value }));
                 e.chart.overrideOverlay({
                   id: e.overlay.id,
@@ -3618,15 +3632,9 @@ export function createDrawingController(
                 typeof first?.value === 'number' &&
                 typeof first?.timestamp === 'number'
               ) {
-                const target = nearestOhlcToValue(
-                  e.chart,
-                  first.value,
-                  e.y,
-                  first.timestamp,
-                );
-                const engaged = dragMagnetEngaged(target);
                 const value =
-                  engaged && target !== null ? target.ohlc : first.value;
+                  stickyMagnetValue(e.chart, e.x, e.y, gate.sticky) ??
+                  first.value;
                 const snapped = live.map((p, i) =>
                   i === targetIndex ? { ...p, value } : { ...p },
                 );
@@ -3681,9 +3689,12 @@ export function createDrawingController(
             const pressVal = pixelToValue(e.chart, pressRaw);
             const curVal = pixelToValue(e.chart, { x: e.x, y: e.y });
             if (pressVal !== null && curVal !== null) {
+              const bodyMagnet = dragBodyMagnetRef.current.get(
+                e.overlay.id,
+              );
               const snapShift =
-                dragBodyMagnetRef.current.get(e.overlay.id) === true
-                  ? bodyDragSnapShift(e.chart, e.x, e.y)
+                bodyMagnet?.on === true
+                  ? bodyDragSnapShift(e.chart, e.x, e.y, bodyMagnet.sticky)
                   : 0;
               const dValue = curVal - pressVal + snapShift;
               const corrected = live.map((p, i) => {
@@ -3807,8 +3818,10 @@ export function createDrawingController(
         // Body-drag magnet (2026-12-12): take the press-time flag
         // out first, same reason — the release compensation below
         // reads it, and it must not linger into the next drag.
-        const bodyMagnetAtRelease =
-          dragBodyMagnetRef.current.get(e.overlay.id) === true;
+        const bodyMagnetRecord = dragBodyMagnetRef.current.get(
+          e.overlay.id,
+        );
+        const bodyMagnetAtRelease = bodyMagnetRecord?.on === true;
         dragBodyMagnetRef.current.delete(e.overlay.id);
         // Position v2: take the drag session out first (the early
         // returns below must not leave it behind). A cancelled
@@ -3982,7 +3995,12 @@ export function createDrawingController(
           !axisXLocked &&
           releaseMovedPx >= 5
         ) {
-          const target = dragMagnetReleaseTarget(e.chart, e.x, e.y);
+          const target = dragMagnetReleaseTarget(
+            e.chart,
+            e.x,
+            e.y,
+            dragGateAtRelease.sticky,
+          );
           if (target !== null) {
             if (
               saved.name === 'rectangle' &&
@@ -4081,7 +4099,12 @@ export function createDrawingController(
               Math.abs(e.x - pressRaw.x) + Math.abs(e.y - pressRaw.y);
             const bodySnapShift =
               bodyMagnetAtRelease && bodyMovedPx >= 5
-                ? bodyDragSnapShift(e.chart, e.x, e.y)
+                ? bodyDragSnapShift(
+                    e.chart,
+                    e.x,
+                    e.y,
+                    bodyMagnetRecord?.sticky,
+                  )
                 : 0;
             applyDragReleaseCompensation(
               e.chart,
