@@ -66,7 +66,13 @@
  * only when the cursor leaves that zone is a new nearest OHLC
  * picked (and then stuck to in turn). The dragged point visibly
  * dwells on each level, then steps to the next — the same feel
- * as the draw snap.
+ * as the draw snap. Hand-off (2026-12-13, Ryan high-zoom
+ * video): retention also yields when another pool OHLC is
+ * nearer the cursor by more than
+ * MAGNET_STICKY_SWITCH_MARGIN_PX, because at high zoom the
+ * aimed-at level can lie inside the stuck level's own 24px
+ * band and pure gate retention would block it forever
+ * (stickyRetainedValue).
  *
  * Visible pool (2026-12-12, Ryan after the sticky fix: "still
  * weird, can't say why"; discussed with Codex): sticky dwell
@@ -123,6 +129,26 @@ import type { Chart, KLineData, OverlayMode } from 'klinecharts';
  * with the weak/strong split (2026-12-10).
  */
 export const MAGNET_SNAP_PX = 24;
+
+/**
+ * Sticky hand-off margin (2026-12-13, Ryan desktop video at
+ * high zoom: dragging a rectangle's bottom edge up to a candle
+ * bottom, the edge stayed ~15px below and would not snap up).
+ * Pure gate retention locks onto the first level inside 24px
+ * and keeps it while the cursor stays within 24px of it — at
+ * high zoom the level the user is aiming at can sit INSIDE
+ * that same 24px band, so the cursor reaches it, holds, even
+ * releases there, and the edge never leaves the lower level.
+ * Retention therefore also yields when another pool OHLC is
+ * nearer the cursor than the stuck level by more than this
+ * margin: the cursor has demonstrably arrived at the nearer
+ * level. The margin preserves the dwell at normal zoom, where
+ * OHLC spacing is a few px and the nearest level's advantage
+ * over the stuck one can never exceed ~half the spacing
+ * (< margin), so no hand-off fires and the object still
+ * dwells level to level as before.
+ */
+export const MAGNET_STICKY_SWITCH_MARGIN_PX = 4;
 
 /**
  * Smooth-glide tuning (2026-12-13, Ryan feel feedback adjusts
@@ -566,6 +592,50 @@ export function magnetGlideSettled(state: StickyMagnet): boolean {
 }
 
 /**
+ * Sticky retention with hand-off (2026-12-13): the exact value
+ * a drag stuck to `state.ohlc` should use at this cursor, or
+ * null when there is no stick (never engaged, or the cursor
+ * left the 24px gate — the stick is cleared and the caller
+ * picks a fresh nearest). While the cursor stays within the
+ * gate of the stuck level that level is kept (the dwell),
+ * UNLESS another pool OHLC is nearer the cursor by more than
+ * MAGNET_STICKY_SWITCH_MARGIN_PX — then the stick hands off
+ * to that nearer level, so a level the cursor has reached is
+ * never permanently blocked by an earlier lock inside the
+ * same gate band (Ryan's high-zoom snap-up video). The
+ * nearest scan runs every move now, not only on engage; the
+ * pool is the visible candles + margin, so it stays a few
+ * hundred arithmetic iterations.
+ */
+function stickyRetainedValue(
+  chart: Chart,
+  rawValue: number,
+  y: number,
+  timestamp: number,
+  state: StickyMagnet,
+): number | null {
+  if (state.ohlc === null) return null;
+  const px = chart.convertToPixel([{ timestamp, value: state.ohlc }]);
+  const p = Array.isArray(px) ? px[0] : px;
+  if (typeof p?.y !== 'number' || Math.abs(p.y - y) > MAGNET_SNAP_PX) {
+    state.ohlc = null;
+    return null;
+  }
+  const stickyDistPx = Math.abs(p.y - y);
+  const nearest = nearestOhlcToValue(chart, rawValue, y, timestamp);
+  if (
+    nearest !== null &&
+    nearest.ohlc !== state.ohlc &&
+    dragMagnetEngaged(nearest) &&
+    nearest.distPx < stickyDistPx - MAGNET_STICKY_SWITCH_MARGIN_PX
+  ) {
+    state.ohlc = nearest.ohlc;
+    return nearest.ohlc;
+  }
+  return state.ohlc;
+}
+
+/**
  * Exact sticky snap value for a raw cursor (pane coords): if
  * the drag is already stuck to an OHLC and the cursor is still
  * within MAGNET_SNAP_PX of it, keep returning that OHLC (the
@@ -593,13 +663,9 @@ function stickyMagnetExactValue(
   }
   const rawValue = first.value;
   const timestamp = first.timestamp;
-  if (state.ohlc !== null) {
-    const px = chart.convertToPixel([{ timestamp, value: state.ohlc }]);
-    const p = Array.isArray(px) ? px[0] : px;
-    if (typeof p?.y === 'number' && Math.abs(p.y - y) <= MAGNET_SNAP_PX) {
-      return { exact: state.ohlc, rawValue, timestamp };
-    }
-    state.ohlc = null;
+  const retained = stickyRetainedValue(chart, rawValue, y, timestamp, state);
+  if (retained !== null) {
+    return { exact: retained, rawValue, timestamp };
   }
   const target = nearestOhlcToValue(chart, rawValue, y, timestamp);
   if (target !== null && dragMagnetEngaged(target)) {
@@ -754,14 +820,27 @@ export function dragMagnetReleaseTarget(
   // Sticky target (2026-12-12 follow-up): a drag stuck to an
   // OHLC releases on that same OHLC while the release cursor is
   // still within the gate — re-picking the nearest would jump
-  // the final geometry off the level it dwelled on.
-  if (state !== undefined && state.ohlc !== null) {
-    const px = chart.convertToPixel([
-      { timestamp: first.timestamp, value: state.ohlc },
-    ]);
-    const p = Array.isArray(px) ? px[0] : px;
-    if (typeof p?.y === 'number' && Math.abs(p.y - y) <= MAGNET_SNAP_PX) {
-      return { ohlc: state.ohlc, distPx: Math.abs(p.y - y) };
+  // the final geometry off the level it dwelled on. Hand-off
+  // (2026-12-13): if the release cursor has reached a nearer
+  // level inside the same gate band, release commits that one
+  // (stickyRetainedValue), matching the live drag.
+  if (state !== undefined) {
+    const retained = stickyRetainedValue(
+      chart,
+      first.value,
+      y,
+      first.timestamp,
+      state,
+    );
+    if (retained !== null) {
+      const px = chart.convertToPixel([
+        { timestamp: first.timestamp, value: retained },
+      ]);
+      const p = Array.isArray(px) ? px[0] : px;
+      return {
+        ohlc: retained,
+        distPx: typeof p?.y === 'number' ? Math.abs(p.y - y) : 0,
+      };
     }
   }
   const target = nearestOhlcToValue(chart, first.value, y, first.timestamp);
@@ -827,19 +906,14 @@ export function snapDragMagnetCursor(
   state?: StickyMagnet,
 ): { value: number; exactValue: number } {
   let exact: number | null = null;
-  if (state !== undefined && state.ohlc !== null) {
-    const px = chart.convertToPixel([
-      { timestamp: cursor.timestamp, value: state.ohlc },
-    ]);
-    const p = Array.isArray(px) ? px[0] : px;
-    if (
-      typeof p?.y === 'number' &&
-      Math.abs(p.y - cursorYPx) <= MAGNET_SNAP_PX
-    ) {
-      exact = state.ohlc;
-    } else {
-      state.ohlc = null;
-    }
+  if (state !== undefined) {
+    exact = stickyRetainedValue(
+      chart,
+      cursor.value,
+      cursorYPx,
+      cursor.timestamp,
+      state,
+    );
   }
   if (exact === null) {
     const target = nearestOhlcToValue(
