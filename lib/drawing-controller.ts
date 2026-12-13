@@ -112,7 +112,6 @@ import {
   createDragMagnetGate,
   createStickyMagnet,
   dragMagnetCandle,
-  dragMagnetEngaged,
   dragMagnetReleaseTarget,
   dragMagnetTarget,
   magnetGlideSettled,
@@ -1324,21 +1323,17 @@ export function createDrawingController(
   };
 
   /**
-   * Draw-time magnet gate (rect-magnet-fix, 2026-12-10): the
-   * library's strong_magnet snaps a placed point to the cursor
-   * candle's OHLC at ANY distance — aiming mid-gap between OHLCs
-   * lands the point up to half the gap away (probe, ZEC 15m:
-   * +8.40 / -7.92; Ryan's video ~+16). The 24px drag gate does
-   * not apply to draws, and snapDrawPoint mirrors the same
-   * ungated strong rule. So the draw mode is gated live:
-   * strong_magnet only when the cursor is within 24px of the
-   * cursor candle's nearest OHLC (dragMagnetTarget scope — the
-   * same bar, so both distance AND time are near); otherwise
-   * 'normal' and the point lands raw. No candle under the cursor
-   * (empty future area) -> 'normal', which matches the library
-   * (it skips the magnet block without a candle). Returns null
-   * when the event carries no cursor position; the caller then
-   * keeps the ungated mode.
+   * Draw-time magnet gate (Ryan 2026-12-13): strong snap only
+   * while the cursor is over/near a loaded candle horizontally.
+   * When dragMagnetTarget finds that cursor candle, the library's
+   * strong_magnet snaps to its nearest OHLC regardless of vertical
+   * distance (the former 24px vertical draw gate is removed).
+   * In blank/future area, or anywhere with no loaded candle under
+   * the cursor, mode is 'normal' and the point lands raw — the
+   * magnet never reaches across the chart to a distant candle.
+   * Drag magnet keeps its separate 24px sticky/glide rule.
+   * Returns null when the event carries no cursor position; the
+   * caller then keeps the ungated mode.
    */
   const drawMagnetMode = (
     chart: Chart,
@@ -1347,8 +1342,7 @@ export function createDrawingController(
   ): OverlayMode | null => {
     if (typeof x !== 'number' || typeof y !== 'number') return null;
     const target = dragMagnetTarget(chart, x, y);
-    if (target === null) return 'normal';
-    return dragMagnetEngaged(target) ? 'strong_magnet' : 'normal';
+    return target === null ? 'normal' : 'strong_magnet';
   };
 
   // One-entry gate memo (2026-12-12 drag-lag profile): a driven
@@ -1432,11 +1426,10 @@ export function createDrawingController(
    * goes through the same snap as a click-click preview: mode
    * 'normal' -> the raw value; 'strong_magnet' -> the nearest OHLC
    * inside the candle's [low, high] range, high / low outside it.
-   * Rect-magnet draw gate (2026-12-10): the strong rule snaps at
-   * ANY distance, so this replica is gated by the same 24px rule
-   * as the mode flip (drawMagnetMode) — strong only when the
-   * cursor is within 24px of the cursor candle's nearest OHLC,
-   * else the raw value. The gate has to live here, not only in
+   * Draw magnet gate (Ryan 2026-12-13): this replica follows
+   * drawMagnetMode — strong at any vertical distance while a
+   * loaded candle is under the cursor, raw in blank/future area.
+   * The gate has to live here, not only in
    * the mode flip: the press-drag's capture-phase pointerdown
    * derives its first point through this function BEFORE the
    * React pointerdown gate runs, so an ungated replica would
@@ -1471,9 +1464,10 @@ export function createDrawingController(
     // no second getOverlays scan per move (2026-12-12 drag-lag).
     const mode = overlay.mode;
     if (mode === 'normal' || !mode) return point;
-    // Rect-magnet draw gate: same 24px rule as the mode flip.
-    // Without this, a press-drag / touch preview derived here
-    // snaps mid-gap even when the live mode predates the
+    // Draw magnet gate: same candle-presence rule as the mode
+    // flip. Without this, a press-drag / touch preview derived
+    // here could snap in blank area even when the live mode
+    // predates the
     // pointerdown gate (see the docstring above). Record the
     // result so onDrawing's applyDrawMagnetMode reuses it for
     // this same pixel instead of re-evaluating the gate.
@@ -2760,10 +2754,11 @@ export function createDrawingController(
         // switch (or Ctrl press/release) applies to the rest of
         // the draw. Only when the live mode differs, so there is
         // no per-frame override cost.
-        // Rect-magnet draw gate: a strong_magnet base is gated by
-        // drawMagnetMode — strong only when the cursor is within
-        // 24px of the cursor candle's nearest OHLC, else normal
-        // so the point lands raw. The library reads o.mode per
+        // Draw magnet gate: a strong_magnet base is gated by
+        // drawMagnetMode — strong while a loaded candle is under
+        // the cursor (any vertical distance), else normal so the
+        // point lands raw in blank/future area. The library reads
+        // o.mode per
         // frame, so this flip governs the next preview point and
         // the click that places it; the click uses the mode from
         // the last mousemove, which is the click pixel (the mouse
@@ -2802,9 +2797,9 @@ export function createDrawingController(
         // swallow the first real onMouseEnter onto it — clear the
         // stale click + hover records now (see resetChartClickOverlay).
         resetChartClickOverlay();
-        // Rect-magnet draw gate: the draw leaves the overlay mode
-        // at the last gated value ('normal' when the final click
-        // was far from any OHLC). Restore the canonical mode so
+        // Draw magnet gate: the draw leaves the overlay mode at
+        // the last gated value ('normal' when the final click was
+        // in blank/future area). Restore the canonical mode so
         // the finished overlay's stored mode is the same as
         // before the gate existed (strong_magnet when the magnet
         // is on) — the drag press-start saves/restores this mode,
@@ -4204,7 +4199,7 @@ export function createDrawingController(
         // drag). Body-drag magnet (2026-12-12): when the magnet
         // was on at press time, dValue also carries the body
         // snap shift, so the grabbed point sticks to its nearest
-        // OHLC within 24px — the same target/gate as drawing and
+        // OHLC within 24px — the same drag target/gate as
         // control-point drags (body drags were magnet-free by
         // the old spec, which is why a drawn object lost its
         // magnet as soon as Ryan dragged it). The Shift axis
