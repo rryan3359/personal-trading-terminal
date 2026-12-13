@@ -212,11 +212,12 @@ export function computePoints(
       ];
     }
     case 'entryStart': {
-      // 時間吸附到 K 線（以 tEnd 為錨對齊 bar 格）；只改 tStart。
+      // 時間連續（2026-12-13，Ryan：橫拖硬性跟著 K 棒跳格）；
+      // 只保留最小寬度 clamp（tStart ≤ tEnd − 1 根），不再對齊
+      // bar 格。只改 tStart。
       // Phase B §4.3：加垂直自由度——游標價改進場價（TP／SL 不動）。
       let t = cursor.timestamp;
       if (barMs > 0) {
-        t = p1.timestamp - Math.round((p1.timestamp - t) / barMs) * barMs;
         t = Math.min(t, p1.timestamp - barMs);
       }
       return [
@@ -226,11 +227,11 @@ export function computePoints(
       ];
     }
     case 'entryEnd': {
-      // 時間吸附到 K 線（以 tStart 為錨對齊 bar 格）；p1/p2 時間戳同步。
+      // 時間連續（2026-12-13）；只保留最小寬度 clamp
+      //（tEnd ≥ tStart + 1 根），不再對齊 bar 格。p1/p2 時間戳同步。
       // Phase B §4.3：加垂直自由度——游標價改進場價（TP／SL 不動）。
       let t = cursor.timestamp;
       if (barMs > 0) {
-        t = p0.timestamp + Math.round((t - p0.timestamp) / barMs) * barMs;
         t = Math.max(t, p0.timestamp + barMs);
       }
       return [
@@ -243,11 +244,9 @@ export function computePoints(
       if (!pressCursor) {
         return startPoints.map((p) => ({ ...p }));
       }
-      // 時間位移取整根數；價格位移取整 tick 數；不 clamp。
-      let dtMs = cursor.timestamp - pressCursor.timestamp;
-      if (barMs > 0) {
-        dtMs = Math.round(dtMs / barMs) * barMs;
-      }
+      // 時間位移連續（2026-12-13，橫拖不再跳格）；價格位移取
+      // 整 tick 數；不 clamp。
+      const dtMs = cursor.timestamp - pressCursor.timestamp;
       const dv = snapToTick(cursor.value - pressCursor.value, tick);
       return startPoints.map((p) => ({
         timestamp: p.timestamp + dtMs,

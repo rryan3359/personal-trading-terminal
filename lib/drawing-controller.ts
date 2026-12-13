@@ -104,12 +104,15 @@ import {
   type PositionSettings,
 } from '@/lib/position-calc';
 import {
+  continuousPointsToPixels,
+  msPerPixelX,
+} from '@/lib/continuous-x';
+import {
   bodyDragSnapShift,
   createDragMagnetGate,
   createStickyMagnet,
   dragMagnetCandle,
   dragMagnetEngaged,
-  dragMagnetRawPressPoint,
   dragMagnetReleaseTarget,
   dragMagnetTarget,
   magnetGlideSettled,
@@ -853,18 +856,113 @@ export function createDrawingController(
       intervalMs: INTERVAL_MS[deps.getInterval()] ?? 0,
     };
   };
-  /** Position v2: raw cursor { timestamp, value } at pane pixel (x, y). */
+  /**
+   * Continuous horizontal drag (2026-12-13, Ryan desktop video:
+   * dragging a rectangle body left/right at high zoom, the box
+   * jumped rigidly candle to candle — "硬性跟著k棒跑"). Root
+   * cause is the library's step-mode time axis: for a 'step'
+   * overlay, _coordinateToPoint snaps the cursor to the nearest
+   * bar (integer dataIndex / bar timestamp), eventPressedOtherMove
+   * translates by whole bars, and rendering maps a point's
+   * timestamp back through timestampToDataIndex (integer), so
+   * horizontal movement quantizes to barSpace steps no matter
+   * what timestamps we store. The library already has the
+   * sub-bar path for freehand ('continuous') overlays: float
+   * dataIndex in coordinate conversion, pressed-move translate
+   * and rendering (timestampToFloatIndex). A completed overlay
+   * never draws again, so flipping its drawingMode to
+   * 'continuous' after creation (draw end / restore / clone /
+   * paste / recreate) changes only drag + render precision —
+   * drawing placement stays step/bar-snapped because the flip
+   * happens after the draw finishes. Direct write, same pattern
+   * as the o.mode flips (overrideOverlay cannot set drawingMode;
+   * OverlayCreate excludes it). Never flip the in-progress draw.
+   */
+  const markOverlayContinuous = (
+    overlay: Overlay | null | undefined,
+  ): void => {
+    if (overlay && overlay.drawingMode !== 'continuous') {
+      overlay.drawingMode = 'continuous';
+    }
+  };
+  const markOverlayContinuousById = (chart: Chart, id: string): void => {
+    markOverlayContinuous(chart.getOverlays({ id })[0]);
+  };
+  /**
+   * Continuous (sub-bar) point at a pane pixel: float dataIndex +
+   * interpolated timestamp + raw value. convertFromPixel only
+   * yields the bar-snapped point, so interpolate between the
+   * cursor bar's centre pixel and the next bar's. Used where the
+   * app itself converts the cursor for a drag (position cursor,
+   * rectangle release delta, press re-anchor) so those paths are
+   * as continuous as the library's float-index drag. Null when
+   * the pixel does not convert.
+   */
+  const continuousPointAt = (
+    chart: Chart,
+    x: number,
+    y: number,
+  ): { timestamp: number; dataIndex: number; value: number } | null => {
+    const raw = chart.convertFromPixel([{ x, y }]);
+    const first = Array.isArray(raw) ? raw[0] : raw;
+    if (
+      typeof first?.timestamp !== 'number' ||
+      typeof first?.value !== 'number' ||
+      typeof first?.dataIndex !== 'number'
+    ) {
+      return null;
+    }
+    const barMs = INTERVAL_MS[deps.getInterval()] ?? 0;
+    const list = chart.getDataList?.() ?? [];
+    const nextTs =
+      list[first.dataIndex + 1]?.timestamp ??
+      (barMs > 0 ? first.timestamp + barMs : null);
+    if (nextTs === null || nextTs === first.timestamp) {
+      return {
+        timestamp: first.timestamp,
+        dataIndex: first.dataIndex,
+        value: first.value,
+      };
+    }
+    const pxRaw = chart.convertToPixel([
+      { timestamp: first.timestamp, value: first.value },
+      { timestamp: nextTs, value: first.value },
+    ]);
+    const pxArr = Array.isArray(pxRaw) ? pxRaw : [pxRaw];
+    const centreX = pxArr[0]?.x;
+    const nextX = pxArr[1]?.x;
+    if (
+      typeof centreX !== 'number' ||
+      typeof nextX !== 'number' ||
+      nextX === centreX
+    ) {
+      return {
+        timestamp: first.timestamp,
+        dataIndex: first.dataIndex,
+        value: first.value,
+      };
+    }
+    const frac = (x - centreX) / (nextX - centreX);
+    return {
+      timestamp: Math.round(
+        first.timestamp + frac * (nextTs - first.timestamp),
+      ),
+      dataIndex: first.dataIndex + frac,
+      value: first.value,
+    };
+  };
+  /** Position v2: raw cursor { timestamp, value } at pane pixel
+   * (x, y). Timestamp is continuous (sub-bar, 2026-12-13) so a
+   * position body / entry-edge drag follows the cursor instead
+   * of stepping candle to candle. */
   const pixelToPositionCursor = (
     chart: Chart,
     x: number,
     y: number,
   ): PositionCursor | null => {
-    const point = chart.convertFromPixel([{ x, y }]);
-    const p = Array.isArray(point) ? point[0] : point;
-    if (p?.timestamp === undefined || p?.value === undefined) {
-      return null;
-    }
-    return { timestamp: p.timestamp, value: p.value };
+    const point = continuousPointAt(chart, x, y);
+    if (point === null) return null;
+    return { timestamp: point.timestamp, value: point.value };
   };
   /**
    * Position v2: visible price range (min low / max high of the
@@ -1200,6 +1298,9 @@ export function createDrawingController(
       const followerLive = chart.getOverlays({ id })[0];
       if (!followerLive) continue;
       if (followerLive.lock === true) continue;
+      // Continuous X (2026-12-13): the delta is sub-bar now, so
+      // the follower must render sub-bar too.
+      markOverlayContinuous(followerLive);
       const points = shiftPoints(
         followerBefore.points,
         delta.dtMs,
@@ -1441,16 +1542,15 @@ export function createDrawingController(
     state.lastStepAt = performance.now();
   };
 
-  /** Raw (bar-snapped) timestamp at a pane point, the time-side
-   * mirror of pixelToValue. Null when the conversion yields no
-   * numeric timestamp. */
+  /** Continuous (sub-bar) timestamp at a pane point, the
+   * time-side mirror of pixelToValue. Null when the conversion
+   * yields no numeric timestamp. */
   const pixelToTimestamp = (
     chart: Chart,
     pt: { x: number; y: number },
   ): number | null => {
-    const raw = chart.convertFromPixel([{ x: pt.x, y: pt.y }]);
-    const first = Array.isArray(raw) ? raw[0] : raw;
-    return typeof first?.timestamp === 'number' ? first.timestamp : null;
+    const point = continuousPointAt(chart, pt.x, pt.y);
+    return point === null ? null : point.timestamp;
   };
 
   /**
@@ -1996,6 +2096,9 @@ export function createDrawingController(
             ? 'italic'
             : 'normal';
     if (existing) {
+      // Continuous X (2026-12-13): midpoint timestamp is sub-bar
+      // once the main line has been body-dragged.
+      markOverlayContinuous(existing);
       const ep = existing.points[0];
       const samePoint =
         ep !== undefined &&
@@ -2034,6 +2137,7 @@ export function createDrawingController(
       needDefaultYAxisFigure: false,
       extendData: { text },
     });
+    markOverlayContinuousById(chart, annId);
   };
 
   /** Rebuild every text annotation from its main line (after restore /
@@ -2673,6 +2777,12 @@ export function createDrawingController(
       },
       onDrawEnd: (e) => {
         if (deps.restoringRef.current) return;
+        // Continuous X (2026-12-13): the draw is finished, so
+        // flip to the library's sub-bar drag/render path — body
+        // and control drags then follow the cursor horizontally
+        // instead of stepping candle to candle. Placement above
+        // already happened bar-snapped (step mode), unchanged.
+        markOverlayContinuous(e.overlay);
         // Stage B: mark the completing click so handleContainerClick
         // does not treat it as an eraser click on the line it just
         // created (or, for a failed draw, on a nearby line). Only
@@ -2975,6 +3085,33 @@ export function createDrawingController(
       },
       onPressedMoveStart: (e) => {
         if (deps.restoringRef.current) return;
+        // Continuous X safety net (2026-12-13): every completed
+        // overlay is flipped at draw end / restore / clone, but
+        // an overlay created by any missed path would still drag
+        // bar-quantized. Flip here and re-anchor the library's
+        // press point (captured bar-snapped before this callback)
+        // to the continuous press point, so the first move does
+        // not jump by the sub-bar press offset. Skipped for the
+        // in-progress draw (its press places the next point).
+        if (
+          drawingIdRef.current !== e.overlay.id &&
+          e.overlay.drawingMode !== 'continuous' &&
+          typeof e.x === 'number' &&
+          typeof e.y === 'number'
+        ) {
+          markOverlayContinuous(e.overlay);
+          const contPoint = continuousPointAt(e.chart, e.x, e.y);
+          if (contPoint !== null) {
+            const imp = e.overlay as unknown as {
+              startPressedMove?: (p: {
+                timestamp?: number;
+                dataIndex?: number;
+                value?: number;
+              }) => void;
+            };
+            imp.startPressedMove?.(contPoint);
+          }
+        }
         if (saved.name === MEASURE_NAME) return;
         // P1(a) (2026-12-10, mobile drag-jump fix): a press on an
         // existing overlay while a tool is armed (mode Drawing)
@@ -3051,10 +3188,9 @@ export function createDrawingController(
             if (p?.timestamp === undefined || p?.value === undefined) {
               continue;
             }
-            const raw = e.chart.convertToPixel([
+            const c = continuousPointsToPixels(e.chart, [
               { timestamp: p.timestamp, value: p.value },
-            ]);
-            const c = Array.isArray(raw) ? raw[0] : raw;
+            ])[0];
             if (typeof c?.x !== 'number' || typeof c?.y !== 'number') {
               continue;
             }
@@ -3106,10 +3242,9 @@ export function createDrawingController(
             for (let i = 0; i < 4; i += 1) {
               const p = positionControlPoint(storedPts, i);
               if (!p) continue;
-              const raw = e.chart.convertToPixel([
+              const c = continuousPointsToPixels(e.chart, [
                 { timestamp: p.timestamp, value: p.value },
-              ]);
-              const c = Array.isArray(raw) ? raw[0] : raw;
+              ])[0];
               if (typeof c?.x !== 'number' || typeof c?.y !== 'number') {
                 continue;
               }
@@ -3122,13 +3257,13 @@ export function createDrawingController(
             if (positionPointIndexFromPixels === null) {
               // Line segments in pane pixels: entry (x0..x1,
               // entryY), target / stop (x0..x1, tpY / stopY).
-              const rawPx = e.chart.convertToPixel(
+              const pxArr = continuousPointsToPixels(
+                e.chart,
                 storedPts.map((p) => ({
                   timestamp: p.timestamp,
                   value: p.value,
                 })),
               );
-              const pxArr = Array.isArray(rawPx) ? rawPx : [rawPx];
               if (
                 pxArr.length >= 3 &&
                 pxArr.every(
@@ -3291,7 +3426,11 @@ export function createDrawingController(
           typeof e.x === 'number' &&
           typeof e.y === 'number'
         ) {
-          const rawPoint = dragMagnetRawPressPoint(e.chart, e.x, e.y);
+          // Continuous press point (2026-12-13): the anchor's
+          // timestamp/dataIndex must be sub-bar like the moves
+          // that follow, or the dragged point carries the press
+          // quantization as a constant X offset.
+          const rawPoint = continuousPointAt(e.chart, e.x, e.y);
           if (rawPoint !== null) {
             const imp = e.overlay as unknown as {
               startPressedMove?: (p: {
@@ -3538,6 +3677,7 @@ export function createDrawingController(
             };
             const cloneId = e.chart.createOverlay(overlayCreate(clone));
             if (typeof cloneId === 'string') {
+              markOverlayContinuousById(e.chart, cloneId);
               syncTextAnnotation(cloneId);
               cloneDragRef.current = {
                 cloneId,
@@ -4947,6 +5087,7 @@ export function createDrawingController(
       return;
     }
     if (presetPoints) {
+      markOverlayContinuousById(chart, id);
       // Complete on creation: select it (like draw-end auto-select)
       // and persist — copySelected's pattern, not the draw flow.
       // Stage C: the global flags apply to the new overlay, and it
@@ -5011,6 +5152,7 @@ export function createDrawingController(
       for (const o of list) {
         try {
           chart.createOverlay(overlayCreate(o));
+          if (o.id) markOverlayContinuousById(chart, o.id);
         } catch (err) {
           // One bad entry must not abort the rest of the restore.
           console.warn(
@@ -5437,6 +5579,7 @@ export function createDrawingController(
     };
     const id = chart.createOverlay(overlayCreate(copy));
     if (typeof id !== 'string') return null;
+    markOverlayContinuousById(chart, id);
     syncTextAnnotation(id);
     return id;
   };
@@ -5482,13 +5625,10 @@ export function createDrawingController(
           p.timestamp !== undefined && p.value !== undefined,
       );
       if (pts.length < 2) continue;
-      const raw = chart.convertToPixel(
+      const coords = continuousPointsToPixels(
+        chart,
         pts.map((p) => ({ timestamp: p.timestamp, value: p.value })),
       );
-      const coords = (Array.isArray(raw) ? raw : [raw]) as Array<{
-        x?: number;
-        y?: number;
-      }>;
       if (coords.length < 2 || coords[0].x === undefined || coords[1].x === undefined) continue;
       const lines = measureStatsLines(
         chart,
@@ -5554,9 +5694,12 @@ export function createDrawingController(
 
   /**
    * Shift a saved overlay's points by a pixel offset (Ctrl+V):
-   * points are round-tripped through convertToPixel /
-   * convertFromPixel (pane-relative, no filter). Returns null when
-   * the points cannot be shifted (empty, or unusable coordinates).
+   * the time shift is continuous (offset px * ms-per-pixel, so a
+   * sub-bar point stays sub-bar instead of snapping to the
+   * nearest candle through a convertToPixel/convertFromPixel
+   * round-trip, 2026-12-13); the value shift round-trips through
+   * pixel Y. Returns null when the points cannot be shifted
+   * (empty, or unusable coordinates).
    */
   const shiftSavedPoints = (
     chart: Chart,
@@ -5570,17 +5713,17 @@ export function createDrawingController(
     ) {
       return null;
     }
-    const px = chart.convertToPixel(
+    const coords = continuousPointsToPixels(
+      chart,
       src.map((p) => ({
         timestamp: p.timestamp as number,
         value: p.value as number,
       })),
     );
-    const coords = (Array.isArray(px) ? px : [px]) as Array<{
-      x?: number;
-      y?: number;
-    }>;
     if (coords.length !== src.length) return null;
+    const msPerPx = msPerPixelX(chart);
+    if (msPerPx === null) return null;
+    const dtMs = Math.round(offsetPx.x * msPerPx);
     const shifted = coords.map((c) => ({
       x: (c.x ?? 0) + offsetPx.x,
       y: (c.y ?? 0) + offsetPx.y,
@@ -5592,7 +5735,7 @@ export function createDrawingController(
     }>;
     if (backArr.length !== src.length) return null;
     return backArr.map((p, i) => ({
-      timestamp: p.timestamp ?? (src[i].timestamp as number),
+      timestamp: (src[i].timestamp as number) + dtMs,
       value: p.value ?? (src[i].value as number),
     }));
   };
@@ -5677,6 +5820,7 @@ export function createDrawingController(
       };
       const id = chart.createOverlay(overlayCreate(copy));
       if (typeof id === 'string') {
+        markOverlayContinuousById(chart, id);
         syncTextAnnotation(id);
         newIds.push(id);
       }
@@ -6611,6 +6755,7 @@ export function createDrawingController(
       chart.removeOverlay({ groupId: cur.id });
       deps.suppressSaveRef.current = false;
       chart.createOverlay(overlayCreate(recreate));
+      markOverlayContinuousById(chart, cur.id);
       syncTextAnnotation(cur.id);
     } else {
       chart.overrideOverlay({

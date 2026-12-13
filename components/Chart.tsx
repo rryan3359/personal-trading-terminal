@@ -132,6 +132,7 @@ import {
   type GlobalDrawingFlags,
 } from '@/lib/drawing-global-state';
 import { DrawingMultiSelect } from '@/lib/drawing-multiselect';
+import { continuousPointsToPixels } from '@/lib/continuous-x';
 import type { CursorMode } from '@/lib/cursor-mode';
 import {
   rectangleControlPoint,
@@ -989,6 +990,13 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
       chart.removeOverlay();
       for (const o of snapshot.filter((o) => isInView(o, interval))) {
         chart.createOverlay(drawingController.overlayCreate(o));
+        // Continuous X (2026-12-13): completed overlays drag /
+        // render sub-bar; see markOverlayContinuous in
+        // lib/drawing-controller.ts.
+        const live = o.id ? chart.getOverlays({ id: o.id })[0] : undefined;
+        if (live && live.drawingMode !== 'continuous') {
+          live.drawingMode = 'continuous';
+        }
       }
       drawingController.syncAllTextAnnotations();
       drawingController.resetChartClickOverlay();
@@ -2447,11 +2455,11 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
           p.timestamp !== undefined && p.value !== undefined,
       );
       if (pts.length === 0) continue;
-      const raw = chart.convertToPixel(
+      const coords = continuousPointsToPixels(
+        chart,
         pts.map((p) => ({ timestamp: p.timestamp, value: p.value })),
         { absolute: true },
-      );
-      const coords = (Array.isArray(raw) ? raw : [raw]).filter(
+      ).filter(
         (c): c is { x: number; y: number } =>
           typeof c?.x === 'number' &&
           typeof c?.y === 'number' &&
@@ -2649,11 +2657,11 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
           p.timestamp !== undefined && p.value !== undefined,
       );
       if (pts.length < 2) continue;
-      const raw = chart.convertToPixel(
+      const coords = continuousPointsToPixels(
+        chart,
         pts.map((p) => ({ timestamp: p.timestamp, value: p.value })),
         { absolute: true },
-      );
-      const coords = (Array.isArray(raw) ? raw : [raw]).filter(
+      ).filter(
         (c): c is { x: number; y: number } =>
           typeof c?.x === 'number' &&
           typeof c?.y === 'number' &&
@@ -2696,11 +2704,11 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         }
       }
       if (controls.length === 0) continue;
-      const rawC = chart.convertToPixel(
+      const pxArr = continuousPointsToPixels(
+        chart,
         controls.map((c) => ({ timestamp: c.timestamp, value: c.value })),
         { absolute: true },
       );
-      const pxArr = Array.isArray(rawC) ? rawC : [rawC];
       const cx = (leftX + rightX) / 2;
       const cy = (topY + botY) / 2;
       // Plain for loop (not forEach): the `best` narrowing below
@@ -2896,13 +2904,13 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
           p.timestamp !== undefined && p.value !== undefined,
       );
       if (pts.length < 3) continue;
-      const raw = chart.convertToPixel(
+      const coords = continuousPointsToPixels(
+        chart,
         pts
           .slice(0, 3)
           .map((p) => ({ timestamp: p.timestamp, value: p.value })),
         { absolute: true },
-      );
-      const coords = (Array.isArray(raw) ? raw : [raw]).filter(
+      ).filter(
         (c): c is { x: number; y: number } =>
           typeof c?.x === 'number' &&
           typeof c?.y === 'number' &&
@@ -2941,11 +2949,11 @@ const Chart = forwardRef<ChartHandle, ChartProps>(function Chart(
         }
       }
       if (controls.length === 0) continue;
-      const rawC = chart.convertToPixel(
+      const pxArr = continuousPointsToPixels(
+        chart,
         controls.map((c) => ({ timestamp: c.timestamp, value: c.value })),
         { absolute: true },
       );
-      const pxArr = Array.isArray(rawC) ? rawC : [rawC];
       // Plain for loop (not forEach): the `best` narrowing below
       // only stays sound in straight-line control flow.
       for (let j = 0; j < controls.length; j++) {

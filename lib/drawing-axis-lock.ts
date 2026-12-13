@@ -70,8 +70,8 @@ export function shiftPoints(
 /**
  * The whole-drag delta between a snapshot's points and the live
  * points: first point pair with both timestamps defined wins
- * (timestamps are bar-quantised by the library, so the delta is an
- * exact multiple of the bar size). Returns null when no pair can
+ * (timestamps are continuous/sub-bar since 2026-12-13, so the
+ * delta is the exact cursor displacement). Returns null when no pair can
  * supply it (e.g. the drag ran past the loaded data and the live
  * points lost their timestamps); the caller skips the frame.
  */

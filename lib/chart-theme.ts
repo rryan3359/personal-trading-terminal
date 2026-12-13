@@ -148,6 +148,7 @@ import {
   type StatsLabelMode,
 } from '@/lib/chart-config';
 import { calcPosition, readPositionSettings } from '@/lib/position-calc';
+import { continuousPointsToPixels } from '@/lib/continuous-x';
 import type { ResolvedTheme } from '@/lib/theme';
 import {
   positionDrawTargets,
@@ -753,10 +754,14 @@ export function registerRectangleOverlay(): void {
       // library's coordinates are already exact there and this is
       // skipped.
       if (draftWritten) {
-        const raw = chart.convertToPixel(
+        // Continuous X (2026-12-13): convertToPixel quantizes the
+        // timestamp to the nearest bar; the draft points are
+        // sub-bar during a drag, so interpolate or the box edge
+        // jumps candle to candle while the points move smoothly.
+        const arr = continuousPointsToPixels(
+          chart,
           pts as Array<{ timestamp: number; value: number }>,
-        );
-        const arr = (Array.isArray(raw) ? raw : [raw]).filter(
+        ).filter(
           (c): c is { x: number; y: number } =>
             typeof c?.x === 'number' &&
             typeof c?.y === 'number' &&
@@ -866,8 +871,7 @@ export function registerRectangleOverlay(): void {
         // free there and must not move the guide's start point.
         let dragPos = controlPixelPositions(effectiveCoords)[dp];
         if (dragCursor !== null) {
-          const raw = chart.convertToPixel([dragCursor]);
-          const c = Array.isArray(raw) ? raw[0] : raw;
+          const c = continuousPointsToPixels(chart, [dragCursor])[0];
           if (
             c !== undefined &&
             typeof c.x === 'number' &&
