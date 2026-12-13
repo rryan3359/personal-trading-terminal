@@ -943,11 +943,19 @@ export function createDrawingController(
       };
     }
     const frac = (x - centreX) / (nextX - centreX);
+    // Library float-index semantics: coordinateToFloatIndex at a
+    // bar centre is index + 0.5 (dataIndexToCoordinate(i) is the
+    // centre, and the float index there is i + 0.5), and
+    // floatIndexToTimestamp interpolates from there. Matching it
+    // exactly matters for the press re-anchor: half a bar off
+    // here shifts the whole control drag by half a barSpace
+    // (live probe: 28.8px first step, release compensation
+    // pulling back ~20px).
     return {
       timestamp: Math.round(
-        first.timestamp + frac * (nextTs - first.timestamp),
+        first.timestamp + (0.5 + frac) * (nextTs - first.timestamp),
       ),
-      dataIndex: first.dataIndex + frac,
+      dataIndex: first.dataIndex + 0.5 + frac,
       value: first.value,
     };
   };
