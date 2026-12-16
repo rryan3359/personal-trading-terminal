@@ -15,6 +15,13 @@
  * ticks ~1/s, so no per-symbol update is dropped, display lag is
  * at most 500ms; the chart's own candle/price-line feed is a
  * separate socket and stays real-time).
+ *
+ * 2026-12-17 polling diet (Ryan): both REST fallbacks (Binance
+ * /api/tickers, OKX /api/quotes) pause while the document is
+ * hidden and refetch immediately on visible; tickers fallback
+ * cadence 5s -> 15s. Sockets and the chart feed are untouched.
+ * (Chart REST polling was already visibility-gated in Chart.tsx /
+ * chart-engine setChartVisible.)
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -24,7 +31,14 @@ import { BinanceTickerSocket } from '@/lib/ws/binance-tickers';
 import { OkxPublicSocket } from '@/lib/ws/okx';
 import { toOkxInstId } from '@/lib/datasources/okx';
 
-export const TICKER_POLL_MS = 5000;
+/**
+ * REST fallback poll cadence for /api/tickers (only runs while the
+ * Binance ticker socket has produced no tick). 15s since 2026-12-17
+ * (Ryan): 5s fallback across open tabs burned the Vercel Hobby
+ * function-invocation quota; the socket is the real-time path and
+ * the chart feed is unaffected.
+ */
+export const TICKER_POLL_MS = 15_000;
 export const STOCK_QUOTE_POLL_MS = 30_000;
 /** Ticker display batching window (see header). */
 const TICKER_FLUSH_MS = 500;
@@ -184,9 +198,17 @@ export function useWatchlistQuotes(
       } catch { /* Keep last-known values and retry on the next fallback poll. */ }
     };
     const startFallback = () => {
-      if (timer === null && !gotTick && symbols.length) { void load(); timer = setInterval(() => { if (!gotTick) void load(); }, TICKER_POLL_MS); }
+      // No REST polling while the tab is hidden (2026-12-17): a
+      // background tab must not burn server invocations. Becoming
+      // visible restarts the fallback with an immediate refetch.
+      if (timer === null && !gotTick && symbols.length && !document.hidden) { void load(); timer = setInterval(() => { if (!gotTick) void load(); }, TICKER_POLL_MS); }
     };
     const stopFallback = () => { if (timer !== null) clearInterval(timer); timer = null; };
+    const onVisibilityChange = () => {
+      if (document.hidden) stopFallback();
+      else startFallback();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     if (symbols.length) {
       startFallback();
       socket.connect((ticks) => {
@@ -195,7 +217,7 @@ export function useWatchlistQuotes(
       }, (status) => { if (cancelled) return; if (status === 'reconnecting' || status === 'closed') { gotTick = false; startFallback(); } });
       socket.setSymbols(symbols);
     }
-    return () => { cancelled = true; stopFallback(); socket.disconnect(); binanceSocket.current = null; };
+    return () => { cancelled = true; document.removeEventListener('visibilitychange', onVisibilityChange); stopFallback(); socket.disconnect(); binanceSocket.current = null; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbols.join(',')]);
 
@@ -251,19 +273,26 @@ export function useWatchlistQuotes(
       } catch { /* REST fallback retries; current quotes remain available. */ }
     };
     const shouldFallback = okxWsStatus !== 'live' || !okxHasTick;
-    const start = () => { if (shouldFallback && timer === null) { void load(); timer = setInterval(() => { if (shouldFallback) void load(); }, STOCK_QUOTE_POLL_MS); } };
+    const stop = () => { if (timer !== null) clearInterval(timer); timer = null; };
+    // Same hidden-tab rule as the Binance fallback: no REST polling
+    // while hidden; visible restarts with an immediate refetch.
+    const start = () => { if (shouldFallback && timer === null && !document.hidden) { void load(); timer = setInterval(() => { if (shouldFallback) void load(); }, STOCK_QUOTE_POLL_MS); } };
+    const onVisibilityChange = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     start();
     // Reconnect status is observed by the socket; a successful ticker frame
     // proves the feed is flowing and stops fallback polling for this set.
     const instIds = okxSymbols.map(toOkxInstId).filter((v): v is string => v !== null);
     okxSocket.current?.subscribeTickers(instIds, (tick) => {
       markOkxTick();
-      if (timer !== null) clearInterval(timer);
-      timer = null;
+      stop();
       const symbol = okxSymbols.find((s) => toOkxInstId(s) === tick.instId);
       if (symbol) store.queueOkxPrice(symbol, tick.price, tick.changePct);
     });
-    return () => { cancelled = true; if (timer !== null) clearInterval(timer); };
+    return () => { cancelled = true; document.removeEventListener('visibilitychange', onVisibilityChange); stop(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [okxSymbols.join(','), okxWsStatus, okxHasTick]);
 
